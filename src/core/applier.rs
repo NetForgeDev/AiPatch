@@ -1,6 +1,7 @@
 use crate::config::AppConfig;
 use crate::core::backup::{self, BackupRecord, OperationRecord};
 use crate::core::model::{EditBlock, EditTarget, FindPattern, PatchDocument, PatchOp};
+use crate::core::parser;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -207,47 +208,7 @@ pub fn apply_plan(
 
     for p in &plan.previews {
         if let Some(action) = &p.action {
-            let res = match action {
-                PlannedAction::WriteFile {
-                    abs_path,
-                    new_content,
-                    ..
-                } => {
-                    if let Some(parent) = abs_path.parent() {
-                        if let Err(e) = fs::create_dir_all(parent) {
-                            Err(format!("Failed to create folder: {e}"))
-                        } else {
-                            fs::write(abs_path, new_content)
-                                .map_err(|e| format!("Failed to write file: {e}"))
-                        }
-                    } else {
-                        fs::write(abs_path, new_content)
-                            .map_err(|e| format!("Failed to write file: {e}"))
-                    }
-                }
-                PlannedAction::DeletePath { abs_path, .. } => {
-                    if abs_path.is_dir() {
-                        fs::remove_dir_all(abs_path)
-                            .map_err(|e| format!("Failed to delete folder: {e}"))
-                    } else if abs_path.is_file() {
-                        fs::remove_file(abs_path)
-                            .map_err(|e| format!("Failed to delete file: {e}"))
-                    } else {
-                        Ok(())
-                    }
-                }
-                PlannedAction::MovePath {
-                    from_abs, to_abs, ..
-                } => {
-                    if let Some(parent) = to_abs.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    fs::rename(from_abs, to_abs)
-                        .map_err(|e| format!("Failed to move/rename: {e}"))
-                }
-            };
-
-            match res {
+            match execute_planned_action(action) {
                 Ok(()) => applied_count += 1,
                 Err(e) => errors.push(format!("{}: {e}", p.title)),
             }
@@ -265,6 +226,112 @@ pub fn apply_plan(
         backup,
         errors,
     })
+}
+
+fn execute_planned_action(action: &PlannedAction) -> Result<(), String> {
+    match action {
+        PlannedAction::WriteFile {
+            abs_path,
+            new_content,
+            ..
+        } => {
+            if let Some(parent) = abs_path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create folder: {e}"))?;
+            }
+            fs::write(abs_path, new_content).map_err(|e| format!("Failed to write file: {e}"))
+        }
+        PlannedAction::DeletePath { abs_path, .. } => {
+            if abs_path.is_dir() {
+                fs::remove_dir_all(abs_path).map_err(|e| format!("Failed to delete folder: {e}"))
+            } else if abs_path.is_file() {
+                fs::remove_file(abs_path).map_err(|e| format!("Failed to delete file: {e}"))
+            } else {
+                Ok(())
+            }
+        }
+        PlannedAction::MovePath {
+            from_abs, to_abs, ..
+        } => {
+            if let Some(parent) = to_abs.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            fs::rename(from_abs, to_abs).map_err(|e| format!("Failed to move/rename: {e}"))
+        }
+    }
+}
+
+/// Safely re-applies a RESTORED snapshot by validating its raw_patch against current disk files
+pub fn reapply_snapshot(record: &BackupRecord, cfg: &AppConfig) -> Result<usize, String> {
+    if record.manifest.raw_patch.trim().is_empty() {
+        return Err(format!(
+            "Snapshot '{}' cannot be re-applied because it was created by an older version without raw_patch data.",
+            record.manifest.id
+        ));
+    }
+
+    let project_root = PathBuf::from(&record.manifest.project_root);
+    if !project_root.is_dir() {
+        return Err(format!(
+            "Project directory '{}' no longer exists.",
+            project_root.display()
+        ));
+    }
+
+    let doc = parser::parse_patch(&record.manifest.raw_patch, cfg.block_lazy_placeholders)
+        .map_err(|e| {
+            format!(
+                "Failed to parse stored patch for snapshot '{}': {e}",
+                record.manifest.id
+            )
+        })?;
+
+    let plan = build_plan(&doc, &project_root, cfg);
+    if plan.previews.is_empty() {
+        return Err("Stored patch contains no operations to re-apply.".into());
+    }
+
+    if plan.has_errors {
+        let reasons: Vec<String> = plan
+            .previews
+            .iter()
+            .filter_map(|p| match &p.status {
+                OpStatus::Error(err) => Some(format!("[{}] {}: {err}", p.badge, p.title)),
+                _ => None,
+            })
+            .collect();
+        return Err(format!(
+            "Cannot re-apply '{}' because project files changed or no longer match:\n{}",
+            record.manifest.summary,
+            reasons.join("\n")
+        ));
+    }
+
+    let mut updated = record.clone();
+    backup::refresh_snapshot_files(&mut updated)?;
+
+    let mut applied_count = 0usize;
+    let mut errors = Vec::new();
+    for p in &plan.previews {
+        if let Some(action) = &p.action {
+            match execute_planned_action(action) {
+                Ok(()) => applied_count += 1,
+                Err(e) => errors.push(format!("{}: {e}", p.title)),
+            }
+        }
+    }
+
+    if errors.is_empty() {
+        backup::update_snapshot_status(&mut updated, "APPLIED", Vec::new())?;
+        Ok(applied_count)
+    } else {
+        let _ = backup::update_snapshot_status(&mut updated, "PARTIAL", errors.clone());
+        Err(format!(
+            "Partially re-applied '{}' ({applied_count} ok), errors:\n{}",
+            record.manifest.summary,
+            errors.join("\n")
+        ))
+    }
 }
 
 /// Validates that a relative path stays strictly inside the project sandbox and protects the executable
@@ -1138,6 +1205,26 @@ brand new
 
         assert_eq!(fs::read_to_string(&f1).unwrap(), "original");
         assert!(!dir.join("b.txt").exists());
+
+        // Re-apply and verify it restores back to modified + detects drift conflicts
+        let refreshed_snap = BackupRecord {
+            dir: snap.dir.clone(),
+            manifest: serde_json::from_str(
+                &fs::read_to_string(snap.dir.join("manifest.json")).unwrap(),
+            )
+            .unwrap(),
+        };
+        assert_eq!(refreshed_snap.manifest.status, "RESTORED");
+        reapply_snapshot(&refreshed_snap, &cfg).unwrap();
+        assert_eq!(fs::read_to_string(&f1).unwrap(), "modified");
+        assert!(dir.join("b.txt").exists());
+
+        // Simulate manual edit causing conflict on re-apply after restore
+        backup::restore_snapshot(&refreshed_snap).unwrap();
+        fs::write(&f1, "completely_different_code").unwrap();
+        let err = reapply_snapshot(&refreshed_snap, &cfg).unwrap_err();
+        assert!(err.contains("no longer match"));
+
         let _ = fs::remove_dir_all(&snap.dir);
         let _ = fs::remove_dir_all(&dir);
     }

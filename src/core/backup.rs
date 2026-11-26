@@ -197,7 +197,21 @@ pub fn list_snapshots(cfg: &AppConfig) -> Vec<BackupRecord> {
 }
 
 pub fn restore_snapshot(record: &BackupRecord) -> Result<usize, String> {
+    if record.manifest.entries.is_empty() {
+        return Err(format!(
+            "Snapshot '{}' contains no recorded file entries to restore.",
+            record.manifest.id
+        ));
+    }
+
     let project_root = PathBuf::from(&record.manifest.project_root);
+    if !project_root.is_dir() {
+        return Err(format!(
+            "Project directory '{}' no longer exists.",
+            project_root.display()
+        ));
+    }
+
     let files_dir = record.dir.join("files");
     let mut restored_count = 0;
 
@@ -206,27 +220,50 @@ pub fn restore_snapshot(record: &BackupRecord) -> Result<usize, String> {
         match &entry.kind {
             BackupEntryKind::DidNotExist => {
                 if target.is_file() {
-                    let _ = fs::remove_file(&target);
+                    fs::remove_file(&target).map_err(|e| {
+                        format!("Failed to remove '{}': {e}", entry.relative_path)
+                    })?;
                     restored_count += 1;
                 } else if target.is_dir() {
-                    let _ = fs::remove_dir_all(&target);
+                    fs::remove_dir_all(&target).map_err(|e| {
+                        format!("Failed to remove dir '{}': {e}", entry.relative_path)
+                    })?;
+                    restored_count += 1;
+                } else {
+                    // Already absent on disk; count as consistent with pre-patch state
                     restored_count += 1;
                 }
             }
             BackupEntryKind::OriginalFile { stored_name } => {
+                let backup_file = files_dir.join(stored_name);
+                if !backup_file.is_file() {
+                    return Err(format!(
+                        "Backup payload missing for '{}' ({}).",
+                        entry.relative_path, stored_name
+                    ));
+                }
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent)
                         .map_err(|e| format!("Failed to recreate parent dir: {e}"))?;
                 }
-                fs::copy(files_dir.join(stored_name), &target)
+                fs::copy(&backup_file, &target)
                     .map_err(|e| format!("Failed to restore '{}': {e}", entry.relative_path))?;
                 restored_count += 1;
             }
             BackupEntryKind::OriginalDir { stored_name } => {
-                if target.exists() {
-                    let _ = fs::remove_dir_all(&target);
+                let backup_dir = files_dir.join(stored_name);
+                if !backup_dir.is_dir() {
+                    return Err(format!(
+                        "Backup directory payload missing for '{}' ({}).",
+                        entry.relative_path, stored_name
+                    ));
                 }
-                copy_dir_recursive(&files_dir.join(stored_name), &target)
+                if target.exists() {
+                    fs::remove_dir_all(&target).map_err(|e| {
+                        format!("Failed to clear dir '{}': {e}", entry.relative_path)
+                    })?;
+                }
+                copy_dir_recursive(&backup_dir, &target)
                     .map_err(|e| format!("Failed to restore dir '{}': {e}", entry.relative_path))?;
                 restored_count += 1;
             }
@@ -234,9 +271,54 @@ pub fn restore_snapshot(record: &BackupRecord) -> Result<usize, String> {
     }
 
     let mut updated = record.clone();
-    let _ = update_snapshot_status(&mut updated, "RESTORED", Vec::new());
+    update_snapshot_status(&mut updated, "RESTORED", Vec::new())?;
 
     Ok(restored_count)
+}
+
+/// Refreshes a snapshot's stored backup files from disk before re-applying it
+pub fn refresh_snapshot_files(record: &mut BackupRecord) -> Result<(), String> {
+    let project_root = PathBuf::from(&record.manifest.project_root);
+    let files_dir = record.dir.join("files");
+    if files_dir.exists() {
+        let _ = fs::remove_dir_all(&files_dir);
+    }
+    fs::create_dir_all(&files_dir)
+        .map_err(|e| format!("Failed to prepare backup files dir: {e}"))?;
+
+    let mut new_entries = Vec::with_capacity(record.manifest.entries.len());
+    for (idx, entry) in record.manifest.entries.iter().enumerate() {
+        let abs = project_root.join(&entry.relative_path);
+        if !abs.exists() {
+            new_entries.push(BackupEntry {
+                relative_path: entry.relative_path.clone(),
+                kind: BackupEntryKind::DidNotExist,
+            });
+        } else if abs.is_file() {
+            let stored_name = format!("f_{idx}.bak");
+            fs::copy(&abs, files_dir.join(&stored_name))
+                .map_err(|e| format!("Failed to refresh backup for '{}': {e}", entry.relative_path))?;
+            new_entries.push(BackupEntry {
+                relative_path: entry.relative_path.clone(),
+                kind: BackupEntryKind::OriginalFile { stored_name },
+            });
+        } else if abs.is_dir() {
+            let stored_name = format!("d_{idx}");
+            copy_dir_recursive(&abs, &files_dir.join(&stored_name)).map_err(|e| {
+                format!(
+                    "Failed to refresh dir backup for '{}': {e}",
+                    entry.relative_path
+                )
+            })?;
+            new_entries.push(BackupEntry {
+                relative_path: entry.relative_path.clone(),
+                kind: BackupEntryKind::OriginalDir { stored_name },
+            });
+        }
+    }
+
+    record.manifest.entries = new_entries;
+    write_manifest(&record.dir, &record.manifest)
 }
 
 pub fn delete_snapshot(record: &BackupRecord) -> Result<(), String> {
