@@ -450,6 +450,129 @@ pub fn accent_swatch(
     resp.on_hover_text(tooltip).clicked()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckState {
+    Unchecked,
+    Partial,
+    Checked,
+}
+
+/// Vector-painted expand/collapse triangle for folder tree rows
+pub fn folder_arrow_button(ui: &mut egui::Ui, expanded: bool, p: &FluentPalette) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(4), p.surface_hover);
+        }
+        let c = rect.center();
+        let col = if resp.hovered() {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
+        let pts = if expanded {
+            vec![
+                egui::pos2(c.x - 4.0, c.y - 2.0),
+                egui::pos2(c.x + 4.0, c.y - 2.0),
+                egui::pos2(c.x, c.y + 3.0),
+            ]
+        } else {
+            vec![
+                egui::pos2(c.x - 2.0, c.y - 4.0),
+                egui::pos2(c.x + 3.0, c.y),
+                egui::pos2(c.x - 2.0, c.y + 4.0),
+            ]
+        };
+        ui.painter()
+            .add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+    }
+    resp.clicked()
+}
+
+/// Windows 11 Fluent tri-state rounded-square checkbox (Unchecked / Partial / Checked)
+pub fn fluent_tristate_checkbox(
+    ui: &mut egui::Ui,
+    state: CheckState,
+    text: impl Into<egui::WidgetText>,
+    p: &FluentPalette,
+) -> bool {
+    let widget_text: egui::WidgetText = text.into();
+    let has_label = !widget_text.text().is_empty();
+
+    let inner = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        let (rect, box_resp) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::click());
+        let mut hovered = box_resp.hovered();
+        let mut clicked = box_resp.clicked();
+
+        if has_label {
+            let lbl_resp = ui.add(
+                egui::Label::new(widget_text)
+                    .selectable(false)
+                    .sense(egui::Sense::click()),
+            );
+            hovered |= lbl_resp.hovered();
+            clicked |= lbl_resp.clicked();
+        }
+
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+
+        if ui.is_rect_visible(rect) {
+            let radius = CornerRadius::same(4);
+            match state {
+                CheckState::Checked | CheckState::Partial => {
+                    ui.painter().rect_filled(rect, radius, p.accent);
+                    if hovered {
+                        ui.painter().rect_stroke(
+                            rect,
+                            radius,
+                            Stroke::new(1.0_f32, p.text_primary),
+                            StrokeKind::Outside,
+                        );
+                    }
+                    let c = rect.center();
+                    let mark_stroke = Stroke::new(2.0_f32, p.accent_text);
+                    if state == CheckState::Checked {
+                        ui.painter().line_segment(
+                            [egui::pos2(c.x - 4.2, c.y + 0.3), egui::pos2(c.x - 1.1, c.y + 3.4)],
+                            mark_stroke,
+                        );
+                        ui.painter().line_segment(
+                            [egui::pos2(c.x - 1.1, c.y + 3.4), egui::pos2(c.x + 4.4, c.y - 3.1)],
+                            mark_stroke,
+                        );
+                    } else {
+                        ui.painter().line_segment(
+                            [egui::pos2(c.x - 4.0, c.y), egui::pos2(c.x + 4.0, c.y)],
+                            mark_stroke,
+                        );
+                    }
+                }
+                CheckState::Unchecked => {
+                    ui.painter().rect_filled(rect, radius, p.control_bg);
+                    let border_col = if hovered { p.accent } else { p.control_border };
+                    ui.painter().rect_stroke(
+                        rect,
+                        radius,
+                        Stroke::new(1.5_f32, border_col),
+                        StrokeKind::Inside,
+                    );
+                }
+            }
+        }
+
+        clicked
+    });
+
+    inner.inner
+}
+
 /// Windows 11 Fluent Design 2 rounded-square checkbox with theme accent color
 pub fn fluent_checkbox(
     ui: &mut egui::Ui,

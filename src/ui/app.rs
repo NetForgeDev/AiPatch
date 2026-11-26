@@ -7,7 +7,7 @@ use crate::prompt::MAGIC_PROMPT;
 use crate::ui::theme::{self, FluentPalette};
 use crate::updater::{self, ReleaseInfo, APP_VERSION};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -25,6 +25,105 @@ enum ActiveTab {
 enum HistoryDetailTab {
     BeforeAfter,
     RawPatch,
+}
+
+#[derive(Debug, Clone)]
+enum PackRow {
+    Folder {
+        full_path: String,
+        name: String,
+        depth: usize,
+        expanded: bool,
+        file_indices: Vec<usize>,
+        total_tokens: usize,
+    },
+    File {
+        file_idx: usize,
+        name: String,
+        depth: usize,
+    },
+}
+
+struct PackTreeNode {
+    subfolders: BTreeMap<String, PackTreeNode>,
+    files: Vec<(String, usize)>,
+}
+
+impl PackTreeNode {
+    fn new() -> Self {
+        Self {
+            subfolders: BTreeMap::new(),
+            files: Vec::new(),
+        }
+    }
+
+    fn insert(&mut self, rel_path: &str, file_idx: usize) {
+        let mut parts = rel_path.split('/').peekable();
+        let mut cur = self;
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
+                cur.files.push((part.to_string(), file_idx));
+            } else {
+                cur = cur
+                    .subfolders
+                    .entry(part.to_string())
+                    .or_insert_with(PackTreeNode::new);
+            }
+        }
+    }
+
+    fn collect_stats(&self, files: &[ProjectFileItem]) -> (Vec<usize>, usize) {
+        let mut indices = Vec::new();
+        let mut tokens = 0usize;
+        for child in self.subfolders.values() {
+            let (ci, ct) = child.collect_stats(files);
+            indices.extend(ci);
+            tokens += ct;
+        }
+        for &(_, idx) in &self.files {
+            indices.push(idx);
+            tokens += files[idx].est_tokens;
+        }
+        (indices, tokens)
+    }
+
+    fn flatten(
+        &self,
+        prefix: &str,
+        depth: usize,
+        force_expand: bool,
+        collapsed: &HashSet<String>,
+        files: &[ProjectFileItem],
+        out: &mut Vec<PackRow>,
+    ) {
+        for (dir_name, child) in &self.subfolders {
+            let full_path = if prefix.is_empty() {
+                dir_name.clone()
+            } else {
+                format!("{prefix}/{dir_name}")
+            };
+            let expanded = force_expand || !collapsed.contains(&full_path);
+            let (file_indices, total_tokens) = child.collect_stats(files);
+            out.push(PackRow::Folder {
+                full_path: full_path.clone(),
+                name: dir_name.clone(),
+                depth,
+                expanded,
+                file_indices,
+                total_tokens,
+            });
+            if expanded {
+                child.flatten(&full_path, depth + 1, force_expand, collapsed, files, out);
+            }
+        }
+        for (file_name, file_idx) in &self.files {
+            out.push(PackRow::File {
+                file_idx: *file_idx,
+                name: file_name.clone(),
+                depth,
+            });
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +189,7 @@ pub struct AiPatchApp {
     // Context Pack tab state
     project_files: Vec<ProjectFileItem>,
     file_filter: String,
+    collapsed_pack_folders: HashSet<String>,
     files_loaded: bool,
     scanning_files: bool,
     scan_generation: u64,
@@ -126,6 +226,7 @@ pub struct AiPatchApp {
     toast: Option<Toast>,
     theme_applied: Option<(bool, AccentPreset)>,
     applied_always_on_top: Option<bool>,
+    applied_ui_scale: f32,
 }
 
 impl AiPatchApp {
@@ -177,6 +278,7 @@ impl AiPatchApp {
         let prompt_draft = config.active_prompt().to_string();
         let theme_key = (config.dark_mode, config.accent_color);
         let check_on_start = config.check_updates_on_startup;
+        let initial_scale = config.ui_scale;
 
         let (bg_tx, bg_rx) = mpsc::channel();
 
@@ -198,6 +300,7 @@ impl AiPatchApp {
             last_backup: None,
             project_files: Vec::new(),
             file_filter: String::new(),
+            collapsed_pack_folders: HashSet::new(),
             files_loaded: false,
             prompt_edit_mode: false,
             prompt_draft,
@@ -219,6 +322,7 @@ impl AiPatchApp {
             toast: None,
             theme_applied: Some(theme_key),
             applied_always_on_top: None,
+            applied_ui_scale: initial_scale,
             scanning_files: false,
             scan_generation: 0,
             expanded_snapshot_id: None,
@@ -864,6 +968,7 @@ impl AiPatchApp {
                         self.project_root = AppConfig::exe_dir();
                         self.config.last_project_dir = None;
                         self.save_config();
+                        self.collapsed_pack_folders.clear();
                         self.files_loaded = false;
                         self.refresh_preview();
                         self.notify("Switched to EXE directory.", false);
@@ -878,6 +983,7 @@ impl AiPatchApp {
                                 Some(dir.to_string_lossy().to_string());
                             self.save_config();
                             self.project_root = dir;
+                            self.collapsed_pack_folders.clear();
                             self.files_loaded = false;
                             self.refresh_preview();
                         }
@@ -1667,6 +1773,20 @@ impl AiPatchApp {
             .map(|(idx, _)| idx)
             .collect();
 
+        let mut tree = PackTreeNode::new();
+        for &idx in &visible_indices {
+            tree.insert(&self.project_files[idx].rel_path, idx);
+        }
+        let mut pack_rows = Vec::new();
+        tree.flatten(
+            "",
+            0,
+            !q.is_empty(),
+            &self.collapsed_pack_folders,
+            &self.project_files,
+            &mut pack_rows,
+        );
+
         let avail_h = (ui.available_height() - 62.0).max(160.0);
         theme::fluent_card(p).show(ui, |ui| {
             if self.scanning_files && self.project_files.is_empty() {
@@ -1677,7 +1797,7 @@ impl AiPatchApp {
                             .color(p.text_secondary),
                     );
                 });
-            } else if visible_indices.is_empty() {
+            } else if pack_rows.is_empty() {
                 ui.label(
                     RichText::new("No matching text files found in current folder.")
                         .color(p.text_secondary),
@@ -1686,29 +1806,99 @@ impl AiPatchApp {
                 let row_height = 24.0;
                 egui::ScrollArea::vertical()
                     .max_height(avail_h)
-                    .show_rows(ui, row_height, visible_indices.len(), |ui, row_range| {
-                        for vis_i in row_range {
-                            let f = &mut self.project_files[visible_indices[vis_i]];
-                            ui.horizontal(|ui| {
-                                theme::fluent_checkbox(
-                                    ui,
-                                    &mut f.selected,
-                                    RichText::new(&f.rel_path).monospace(),
-                                    p,
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "~{} tok  ({} B)",
-                                                f.est_tokens, f.size_bytes
-                                            ))
-                                            .size(11.5)
-                                            .color(p.text_secondary),
+                    .show_rows(ui, row_height, pack_rows.len(), |ui, row_range| {
+                        for r_idx in row_range {
+                            ui.push_id(r_idx, |ui| match &pack_rows[r_idx] {
+                                PackRow::Folder {
+                                    full_path,
+                                    name,
+                                    depth,
+                                    expanded,
+                                    file_indices,
+                                    total_tokens,
+                                } => {
+                                    let sel_in_dir = file_indices
+                                        .iter()
+                                        .filter(|&&i| self.project_files[i].selected)
+                                        .count();
+                                    let total_in_dir = file_indices.len();
+                                    let state = if sel_in_dir == 0 {
+                                        theme::CheckState::Unchecked
+                                    } else if sel_in_dir == total_in_dir {
+                                        theme::CheckState::Checked
+                                    } else {
+                                        theme::CheckState::Partial
+                                    };
+
+                                    ui.horizontal(|ui| {
+                                        if *depth > 0 {
+                                            ui.add_space(*depth as f32 * 18.0);
+                                        }
+                                        if theme::folder_arrow_button(ui, *expanded, p) {
+                                            if *expanded {
+                                                self.collapsed_pack_folders
+                                                    .insert(full_path.clone());
+                                            } else {
+                                                self.collapsed_pack_folders.remove(full_path);
+                                            }
+                                        }
+                                        if theme::fluent_tristate_checkbox(
+                                            ui,
+                                            state,
+                                            RichText::new(format!("{name}/"))
+                                                .monospace()
+                                                .strong()
+                                                .color(p.accent),
+                                            p,
+                                        ) {
+                                            let target = state != theme::CheckState::Checked;
+                                            for &i in file_indices {
+                                                self.project_files[i].selected = target;
+                                            }
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{sel_in_dir}/{total_in_dir} files  |  ~{total_tokens} tok"
+                                                    ))
+                                                    .size(11.5)
+                                                    .color(p.text_secondary),
+                                                );
+                                            },
                                         );
-                                    },
-                                );
+                                    });
+                                }
+                                PackRow::File {
+                                    file_idx,
+                                    name,
+                                    depth,
+                                } => {
+                                    let f = &mut self.project_files[*file_idx];
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(*depth as f32 * 18.0 + 22.0);
+                                        theme::fluent_checkbox(
+                                            ui,
+                                            &mut f.selected,
+                                            RichText::new(name).monospace(),
+                                            p,
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "~{} tok  ({} B)",
+                                                        f.est_tokens, f.size_bytes
+                                                    ))
+                                                    .size(11.5)
+                                                    .color(p.text_secondary),
+                                                );
+                                            },
+                                        );
+                                    });
+                                }
                             });
                         }
                     });
@@ -3751,7 +3941,12 @@ impl eframe::App for AiPatchApp {
             self.applied_always_on_top = Some(self.config.always_on_top);
         }
 
-        ctx.set_zoom_factor(self.config.ui_scale);
+        // Apply zoom factor only after pointer release so dragging the UI Scale slider stays smooth
+        let pointer_down = ctx.input(|i| i.pointer.any_down());
+        if !pointer_down && (self.applied_ui_scale - self.config.ui_scale).abs() > 0.001 {
+            ctx.set_zoom_factor(self.config.ui_scale);
+            self.applied_ui_scale = self.config.ui_scale;
+        }
         self.poll_clipboard_if_enabled(ctx);
 
         let p = FluentPalette::for_theme(self.config.dark_mode, self.config.accent_color);
