@@ -11,7 +11,7 @@ use eframe::egui;
 use std::sync::Arc;
 
 fn main() -> eframe::Result<()> {
-    // پاک‌سازی بی‌صدای فایل .old پس از آپدیت خودکار
+    // Silently clean up any leftover .old executable after an in-place update
     updater::cleanup_old_exe();
 
     let app_icon = Arc::new(egui::IconData {

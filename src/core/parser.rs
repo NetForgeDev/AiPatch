@@ -1,6 +1,6 @@
 use crate::core::model::{EditBlock, EditTarget, FindPattern, ParseError, PatchDocument, PatchOp};
 
-/// بررسی سریع برای رصدگر کلیپ‌بورد (بدون خطای کاذب روی کپی‌های معمولی)
+/// Fast clipboard check to detect valid @@ patches without false positives on normal text
 pub fn is_likely_patch(input: &str) -> bool {
     let has_marker = input.lines().any(|line| {
         let t = line.trim_end();
@@ -17,9 +17,9 @@ pub fn is_likely_patch(input: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// پارس کردن متن خروجی AI به لیست دستورات ساختاری
+/// Parses raw AI patch text into structured patch operations
 pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<PatchDocument, ParseError> {
-    // یکسان‌سازی CRLF به LF در لایه پارسر (موتور Applier فرمت اصلی هر فایل را حفظ می‌کند)
+    // Normalize CRLF to LF during parsing (the applier preserves each target file's original line endings)
     let normalized = raw_input.replace("\r\n", "\n");
     let cleaned = strip_outer_markdown_fence(&normalized);
     let lines: Vec<&str> = cleaned.split('\n').collect();
@@ -123,7 +123,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                     let (start, end) = parse_line_range(range_str, cur_line_no)?;
                     i += 1;
 
-                    // رد کردن خطوط خالی احتمالی تا رسیدن به @@WITH
+                    // Skip optional blank lines before @@WITH
                     while i < lines.len() && lines[i].trim().is_empty() {
                         i += 1;
                     }
@@ -190,7 +190,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
             operations.push(PatchOp::Move { from, to });
             i += 1;
         } else {
-            // متن‌های اضافه بیرون از بلوک‌های پچ را با بخشندگی نادیده می‌گیریم
+            // Gracefully ignore prose or commentary outside patch directives
             i += 1;
         }
     }
@@ -298,7 +298,7 @@ fn clean_path(raw: &str, line_no: usize) -> Result<String, ParseError> {
     Ok(p.replace('\\', "/"))
 }
 
-/// نگهبان ضد تنبلی هوش مصنوعی (جلوگیری از پاک شدن کد واقعی در @@WITH و @@NEW)
+/// Anti-lazy AI guard: prevents accidental code loss from @@... placeholders inside @@WITH or @@NEW
 fn check_lazy_placeholder(content: &str, line_no: usize, path: &str) -> Result<(), ParseError> {
     for line in content.lines() {
         if line.trim() == "@@..." {
@@ -313,11 +313,11 @@ fn check_lazy_placeholder(content: &str, line_no: usize, path: &str) -> Result<(
     Ok(())
 }
 
-/// حذف بکتیک‌های بیرونی مارک‌داون (``` یا ````) اگر کل پچ داخل آن باشد
+/// Strips outer Markdown code fences (``` or ````) wrapping the patch block
 fn strip_outer_markdown_fence(input: &str) -> String {
     let lines: Vec<&str> = input.lines().collect();
 
-    // پیدا کردن اولین خطی که با ``` یا ```` شروع می‌شود و بعدش دستور @@ وجود دارد
+    // Locate the first opening fence (``` or ````) preceding patch directives
     let mut start_fence: Option<(usize, usize)> = None;
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
@@ -326,7 +326,7 @@ fn strip_outer_markdown_fence(input: &str) -> String {
             start_fence = Some((idx, backticks));
             break;
         }
-        // اگر قبل از هر فنس، مستقیم دستور @@ دیدیم یعنی بدون فنس است
+        // If a directive appears before any fence, treat input as unfenced
         if trimmed.starts_with("@@NEW ")
             || trimmed.starts_with("@@EDIT ")
             || trimmed.starts_with("@@DEL ")
@@ -338,13 +338,13 @@ fn strip_outer_markdown_fence(input: &str) -> String {
 
     if let Some((start_idx, fence_len)) = start_fence {
         let closing_marker = "`".repeat(fence_len);
-        // پیدا کردن آخرین خط بستن فنس هم‌طول
+        // Locate the matching closing fence of equal length
         for end_idx in (start_idx + 1..lines.len()).rev() {
             if lines[end_idx].trim() == closing_marker {
                 return lines[start_idx + 1..end_idx].join("\n");
             }
         }
-        // اگر فنس پایانی جا افتاده بود، از بعد فنس شروع برمی‌گردانیم
+        // If the closing fence was omitted, return everything after the opening fence
         return lines[start_idx + 1..].join("\n");
     }
 

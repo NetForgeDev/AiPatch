@@ -1,15 +1,15 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FindPattern {
-    /// تطابق دقیق خطوط (برای تغییرات کوچک ۱ تا ۴ خطی)
+    /// Exact line sequence match (for small 1-4 line edits)
     Exact(String),
-    /// لنگر اول و آخر با @@... (برای جایگزینی بلوک‌های بزرگ بدون تولید مجدد کد قدیمی)
+    /// Start/end anchor range using @@... wildcard (replaces large blocks without repeating old code)
     Range { start: String, end: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditTarget {
     Find(FindPattern),
-    /// بازه شماره خط (۱-مبنا و شامل هر دو سر بازه: start..=end)
+    /// Inclusive 1-based line range (start..=end)
     LineRange { start: usize, end: usize },
 }
 

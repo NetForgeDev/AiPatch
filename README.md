@@ -19,6 +19,14 @@
 
 ---
 
+## Preview
+
+<div align="center">
+  <img src="assets/screenshot.png" alt="AiPatch Windows 11 Fluent UI" width="880" />
+</div>
+
+---
+
 ## Why AiPatch?
 
 When coding with web AI chats (ChatGPT, Claude, Gemini, DeepSeek), the biggest waste of tokens and message limits is asking the AI to rewrite an entire 400-line file just to change a single function — or manually copy-pasting scattered edits across multiple files.

@@ -63,7 +63,7 @@ pub fn backups_root(cfg: &AppConfig) -> PathBuf {
     cfg.data_dir().join("backups")
 }
 
-/// تبدیل timestamp به تاریخ و ساعت محلی خوانا
+/// Formats a Unix timestamp into human-readable local date and time
 pub fn format_timestamp(secs: u64) -> String {
     if let Some(dt) = Local.timestamp_opt(secs as i64, 0).single() {
         dt.format("%Y-%m-%d  %H:%M:%S").to_string()
@@ -72,7 +72,7 @@ pub fn format_timestamp(secs: u64) -> String {
     }
 }
 
-/// گرفتن اسنپ‌شات کامل شامل فایل‌ها، متن اصلی پچ AI و پیش‌نمایش قبل/بعد
+/// Creates a full snapshot containing touched files, raw AI patch text, and before/after previews
 pub fn create_snapshot(
     cfg: &AppConfig,
     project_root: &Path,
@@ -144,7 +144,7 @@ pub fn create_snapshot(
     })
 }
 
-/// به‌روزرسانی وضعیت نهایی اسنپ‌شات (مثلاً PARTIAL یا RESTORED)
+/// Updates a snapshot's persisted status (e.g. PARTIAL or RESTORED)
 pub fn update_snapshot_status(
     record: &mut BackupRecord,
     status: &str,

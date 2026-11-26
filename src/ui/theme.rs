@@ -27,7 +27,7 @@ pub struct FluentPalette {
 }
 
 pub fn accent_rgb(preset: AccentPreset, dark: bool) -> (Color32, Color32) {
-    // برمی‌گرداند: (رنگ اصلی Accent، رنگ متن روی آن)
+    // Returns (primary accent color, contrasting foreground text color)
     if dark {
         let c = match preset {
             AccentPreset::Blue => Color32::from_rgb(96, 205, 255),
@@ -108,7 +108,7 @@ impl FluentPalette {
     }
 }
 
-/// لود خودکار فونت‌های بومی ویندوز (Segoe UI و Cascadia/Consolas)
+/// Loads native Windows system fonts (Segoe UI and Cascadia Mono / Consolas)
 pub fn setup_native_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
 
@@ -148,7 +148,7 @@ pub fn setup_native_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-/// اعمال استایل Windows 11 Fluent Design 2 همراه با رنگ Accent انتخابی کاربر
+/// Applies Windows 11 Fluent Design 2 styling with the selected theme and accent color
 pub fn apply_fluent_style(ctx: &egui::Context, dark: bool, preset: AccentPreset) {
     let p = FluentPalette::for_theme(dark, preset);
     let mut style = (*ctx.style()).clone();
@@ -299,7 +299,7 @@ pub fn setting_toggle_row(
     changed
 }
 
-/// ردیف اسلایدر عددیِ هم‌تراز همراه با باکس قابل تایپ (بدون نشانگر ↔)
+/// Aligned numeric slider row paired with a directly editable text box (no drag cursor)
 pub fn setting_u64_slider_row(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -331,7 +331,7 @@ pub fn setting_u64_slider_row(
         });
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // واحد اندازه‌گیری با عرض ثابت تا همه باکس‌ها در یک ستون صاف بایستند
+            // Fixed-width unit label to keep all numeric boxes vertically aligned
             ui.allocate_ui_with_layout(
                 Vec2::new(26.0, 22.0),
                 egui::Layout::left_to_right(egui::Align::Center),
@@ -346,7 +346,7 @@ pub fn setting_u64_slider_row(
                 },
             );
 
-            // باکس قابل تایپ با حافظه موقت تا موقع تایپ عدد چندرقمی وسط کار clamp نشود
+            // Editable input with temporary buffer so multi-digit typing is not clamped mid-edit
             let edit_id = ui.make_persistent_id(format!("num_edit_{id_salt}"));
             let mut buf = ui
                 .data_mut(|d| d.get_temp::<String>(edit_id))
@@ -396,7 +396,7 @@ pub fn setting_u64_slider_row(
     changed
 }
 
-/// ردیف اسلایدر درصدی (مخصوص UI Scale: کاربر 100 یا 115 تایپ می‌کند)
+/// Percentage slider row for UI Scale (user can type values like 100 or 115)
 pub fn setting_percent_slider_row(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -427,7 +427,7 @@ pub fn setting_percent_slider_row(
     false
 }
 
-/// دایره انتخاب رنگ تم (Fluent Accent Swatch)
+/// Clickable circular Fluent accent color swatch
 pub fn accent_swatch(
     ui: &mut egui::Ui,
     color: Color32,

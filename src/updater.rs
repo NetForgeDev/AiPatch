@@ -7,7 +7,7 @@ use std::time::Duration;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-// 👇 فقط نام کاربری گیت‌هاب خودتان را اینجا بگذارید
+// GitHub repository coordinates used for self-updates and prompt updates
 pub const GITHUB_OWNER: &str = "NetForgeDev";
 pub const GITHUB_REPO: &str = "AiPatch";
 
@@ -52,7 +52,7 @@ fn build_http_agent(timeout_secs: u64) -> ureq::Agent {
         .into()
 }
 
-/// پاک‌سازی بی‌صدای فایل .old باقی‌مانده از آپدیت قبلی در لحظه شروع برنامه
+/// Silently removes any leftover .old executable from a previous in-place update on startup
 pub fn cleanup_old_exe() {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -78,7 +78,7 @@ fn with_appended_ext(path: &std::path::Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// مقایسه استاندارد SemVer (مثلاً v1.0.1 > 1.0.0)
+/// Standard SemVer comparison (e.g. v1.0.1 > 1.0.0)
 pub fn is_newer_version(latest: &str, current: &str) -> bool {
     let parse = |s: &str| -> (u64, u64, u64) {
         let clean = s.trim().trim_start_matches('v').trim_start_matches('V');
@@ -92,7 +92,7 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
     parse(latest) > parse(current)
 }
 
-/// بررسی وجود نسخه جدید اپلیکیشن در GitHub Releases
+/// Checks GitHub Releases for a newer version of AiPatch
 pub fn check_app_update() -> Result<Option<ReleaseInfo>, String> {
     if GITHUB_OWNER == "YOUR_GITHUB_USERNAME" {
         return Err("Set your GITHUB_OWNER in src/updater.rs before checking updates.".into());
@@ -130,7 +130,7 @@ pub fn check_app_update() -> Result<Option<ReleaseInfo>, String> {
     }))
 }
 
-/// دانلود، تایید سلامت PE، جایگذاری تمیز EXE بدون فایل .bat و راه‌اندازی مجدد
+/// Downloads, verifies PE magic bytes, performs a zero-.bat in-place EXE swap, and relaunches
 pub fn download_and_replace_exe(download_url: &str) -> Result<(), String> {
     let current_exe =
         std::env::current_exe().map_err(|e| format!("Cannot locate current executable: {e}"))?;
@@ -152,7 +152,7 @@ pub fn download_and_replace_exe(download_url: &str) -> Result<(), String> {
             .map_err(|e| format!("Failed while downloading update: {e}"))?;
     }
 
-    // بررسی سلامت فایل دانلودشده (باید یک فایل اجرایی معتبر Windows PE با هدر MZ باشد)
+    // Verify the downloaded payload is a valid Windows PE executable (MZ header)
     let meta = fs::metadata(&new_exe).map_err(|e| format!("Cannot verify update file: {e}"))?;
     let header = fs::read(&new_exe).map_err(|e| format!("Cannot read downloaded file: {e}"))?;
     if meta.len() < 100_000 || !header.starts_with(b"MZ") {
@@ -160,24 +160,24 @@ pub fn download_and_replace_exe(download_url: &str) -> Result<(), String> {
         return Err("Downloaded file is not a valid Windows executable (aborted safely).".into());
     }
 
-    // حذف .old قدیمی اگر وجود دارد
+    // Clean up any stale .old executable before swapping
     let _ = fs::remove_file(&old_exe);
 
-    // ۱. تغییر نام فایل در حال اجرا (ویندوز اجازه Rename فایل در حال اجرا را می‌دهد!)
+    // 1. Rename the currently running executable (permitted natively on Windows)
     fs::rename(&current_exe, &old_exe).map_err(|e| {
         let _ = fs::remove_file(&new_exe);
         format!("Cannot swap running executable (permission issue?): {e}")
     })?;
 
-    // ۲. قرار دادن نسخه جدید دقیقاً در جای قبلی
+    // 2. Move the verified new executable into place
     if let Err(e) = fs::rename(&new_exe, &current_exe) {
-        // بازگردانی فوری در صورت بروز خطا
+        // Roll back immediately on failure
         let _ = fs::rename(&old_exe, &current_exe);
         let _ = fs::remove_file(&new_exe);
         return Err(format!("Failed to finalize update: {e}"));
     }
 
-    // ۳. اجرای نسخه جدید (تنظیمات و بکاپ‌ها دست‌نخورده باقی می‌مانند)
+    // 3. Launch the updated executable (config and backups remain untouched)
     Command::new(&current_exe)
         .spawn()
         .map_err(|e| format!("Updated successfully, but failed to relaunch automatically: {e}"))?;
@@ -185,7 +185,7 @@ pub fn download_and_replace_exe(download_url: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// بررسی وجود نسخه جدید برای Magic Prompt در گیت‌هاب (فایل PROMPT.md در ریشه مخزن)
+/// Checks GitHub (PROMPT.md on main) for an updated Magic System Prompt
 pub fn check_prompt_update(current_prompt: &str) -> Result<Option<String>, String> {
     if GITHUB_OWNER == "YOUR_GITHUB_USERNAME" {
         return Err("Set your GITHUB_OWNER in src/updater.rs before checking prompt updates.".into());

@@ -50,51 +50,51 @@ pub struct AiPatchApp {
     project_root: PathBuf,
     active_tab: ActiveTab,
 
-    // ارتباط با تردهای پس‌زمینه (آپدیت برنامه و پرامپت)
+    // Background worker channel (updates, prompt checks, and file scanning)
     bg_tx: Sender<BgEvent>,
     bg_rx: Receiver<BgEvent>,
 
-    // وضعیت کلیپ‌بورد
+    // Clipboard watcher state
     clipboard: Option<arboard::Clipboard>,
     last_clipboard_seen: String,
     last_poll_time: Instant,
 
-    // وضعیت تب Patch
+    // Patch tab state
     raw_input: String,
     show_raw_editor: bool,
     current_plan: Option<PatchPlan>,
     parse_error: Option<String>,
     last_backup: Option<BackupRecord>,
 
-    // وضعیت تب Context Pack
+    // Context Pack tab state
     project_files: Vec<ProjectFileItem>,
     file_filter: String,
     files_loaded: bool,
     scanning_files: bool,
     scan_generation: u64,
 
-    // وضعیت تب Magic Prompt
+    // Magic Prompt tab state
     prompt_edit_mode: bool,
     prompt_draft: String,
     checking_prompt_update: bool,
     pending_prompt_update: Option<String>,
 
-    // وضعیت تب History
+    // History & Undo tab state
     history_records: Vec<BackupRecord>,
     expanded_snapshot_id: Option<String>,
     history_detail_tab: HistoryDetailTab,
     selected_history_op_idx: usize,
 
-    // وضعیت تب About و آپدیت خودکار
+    // About & self-updater state
     checking_app_update: bool,
     installing_app_update: bool,
     available_release: Option<ReleaseInfo>,
     last_update_status: String,
 
-    // وضعیت تب Settings
+    // Settings tab state
     ignore_patterns_text: String,
 
-    // پیام وضعیت (Toast) و کش تم
+    // Toast notifications and cached window/theme state
     toast: Option<Toast>,
     theme_applied: Option<(bool, AccentPreset)>,
     applied_always_on_top: Option<bool>,
@@ -164,7 +164,7 @@ impl AiPatchApp {
             selected_history_op_idx: 0,
         };
 
-        // بررسی بی‌مزاحمت آپدیت در پس‌زمینه هنگام شروع برنامه
+        // Run silent background update check on startup if enabled
         if check_on_start {
             app.spawn_check_app_update(true, cc.egui_ctx.clone());
         }
@@ -247,7 +247,7 @@ impl AiPatchApp {
                     self.installing_app_update = false;
                     match result {
                         Ok(()) => {
-                            // نسخه جدید اجرا شده؛ نسخه فعلی را تمیز می‌بندیم
+                            // New version has spawned; exit this older instance cleanly
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                         Err(e) => {
@@ -506,7 +506,7 @@ impl AiPatchApp {
                     ui.add_space(3.0);
                 }
 
-                // بخش پایین نوار کناری — کاملاً فیت، بدون فضای خالی، با ۳ تنظیم سریع پرکاربرد
+                // Bottom sidebar section: compact quick controls and theme toggle
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(2.0);
                     let theme_label = if self.config.dark_mode {
@@ -527,7 +527,7 @@ impl AiPatchApp {
 
                     ui.add_space(8.0);
 
-                    // کارت فیت و جمع‌وجور Quick Controls (بدون هیچ فضای خالی اضافه!)
+                    // Compact Quick Controls card (bottom-up order to fit tightly)
                     let mut quick_changed = false;
                     egui::Frame::new()
                         .fill(p.card_bg)
@@ -536,7 +536,7 @@ impl AiPatchApp {
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ui.set_width(158.0);
-                            // چون والد bottom_up است، ترتیب ردیف‌ها را از پایین به بالا می‌چینیم تا بدون کشش عمودی فیت شود
+                            // Rows are ordered bottom-to-top inside the bottom_up container
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new("Always on Top")
@@ -617,7 +617,7 @@ impl AiPatchApp {
                         self.save_config();
                     }
 
-                    // نشان بی‌مزاحمت آپدیت جدید (فقط اگر نسخه جدید در گیت‌هاب پیدا شده باشد)
+                    // Subtle update badge shown only when a newer GitHub release is detected
                     if let Some(rel) = self.available_release.clone() {
                         ui.add_space(8.0);
                         let upd_btn = egui::Button::new(
@@ -846,57 +846,101 @@ impl AiPatchApp {
 
                         if !item.diff_lines.is_empty() {
                             ui.add_space(6.0);
+                            let header_txt = format!(
+                                "Preview Diff ({} line(s))",
+                                item.diff_lines.len()
+                            );
                             egui::CollapsingHeader::new(
-                                RichText::new("Preview Diff").size(12.0).color(p.accent),
+                                RichText::new(header_txt).size(12.0).color(p.accent).strong(),
                             )
                             .id_salt(format!("diff_{idx}"))
-                            .default_open(plan.previews.len() <= 3)
+                            .default_open(plan.previews.len() <= 2)
                             .show(ui, |ui| {
                                 egui::Frame::new()
                                     .fill(p.canvas_bg)
+                                    .stroke(Stroke::new(1.0_f32, p.card_border))
                                     .corner_radius(CornerRadius::same(6))
                                     .inner_margin(Margin::same(8))
                                     .show(ui, |ui| {
-                                        for line in item.diff_lines.iter().take(120) {
-                                            match line {
-                                                DiffLine::Context(t) => {
-                                                    ui.label(
-                                                        RichText::new(format!("  {t}"))
-                                                            .monospace()
-                                                            .size(12.0)
-                                                            .color(p.text_secondary),
-                                                    );
-                                                }
-                                                DiffLine::Added(t) => {
-                                                    ui.label(
-                                                        RichText::new(format!("+ {t}"))
-                                                            .monospace()
-                                                            .size(12.0)
-                                                            .color(p.success)
-                                                            .background_color(p.success_bg),
-                                                    );
-                                                }
-                                                DiffLine::Removed(t) => {
-                                                    ui.label(
-                                                        RichText::new(format!("- {t}"))
-                                                            .monospace()
-                                                            .size(12.0)
-                                                            .color(p.danger)
-                                                            .background_color(p.danger_bg),
-                                                    );
-                                                }
-                                            }
-                                        }
-                                        if item.diff_lines.len() > 120 {
-                                            ui.label(
-                                                RichText::new(format!(
-                                                    "... ({} more diff lines hidden)",
-                                                    item.diff_lines.len() - 120
-                                                ))
-                                                .color(p.text_secondary)
-                                                .size(11.0),
+                                        ui.set_min_width(ui.available_width());
+                                        egui::ScrollArea::both()
+                                            .id_salt(format!("diff_scroll_{idx}"))
+                                            .max_height(260.0)
+                                            .auto_shrink([false, true])
+                                            .show_rows(
+                                                ui,
+                                                20.0,
+                                                item.diff_lines.len(),
+                                                |ui, range| {
+                                                    for line_idx in range {
+                                                        match &item.diff_lines[line_idx] {
+                                                            DiffLine::Context(t) if t == "···" => {
+                                                                ui.label(
+                                                                    RichText::new("── ··· ──")
+                                                                        .monospace()
+                                                                        .size(11.5)
+                                                                        .color(p.accent)
+                                                                        .strong(),
+                                                                );
+                                                            }
+                                                            DiffLine::Context(t) => {
+                                                                ui.label(
+                                                                    RichText::new(format!("   {t}"))
+                                                                        .monospace()
+                                                                        .size(12.0)
+                                                                        .color(p.text_secondary),
+                                                                );
+                                                            }
+                                                            DiffLine::Added(t) => {
+                                                                egui::Frame::new()
+                                                                    .fill(p.success_bg)
+                                                                    .corner_radius(
+                                                                        CornerRadius::same(3),
+                                                                    )
+                                                                    .inner_margin(
+                                                                        Margin::symmetric(6, 1),
+                                                                    )
+                                                                    .show(ui, |ui| {
+                                                                        ui.set_min_width(
+                                                                            ui.available_width(),
+                                                                        );
+                                                                        ui.label(
+                                                                            RichText::new(format!(
+                                                                                "+  {t}"
+                                                                            ))
+                                                                            .monospace()
+                                                                            .size(12.0)
+                                                                            .color(p.success),
+                                                                        );
+                                                                    });
+                                                            }
+                                                            DiffLine::Removed(t) => {
+                                                                egui::Frame::new()
+                                                                    .fill(p.danger_bg)
+                                                                    .corner_radius(
+                                                                        CornerRadius::same(3),
+                                                                    )
+                                                                    .inner_margin(
+                                                                        Margin::symmetric(6, 1),
+                                                                    )
+                                                                    .show(ui, |ui| {
+                                                                        ui.set_min_width(
+                                                                            ui.available_width(),
+                                                                        );
+                                                                        ui.label(
+                                                                            RichText::new(format!(
+                                                                                "-  {t}"
+                                                                            ))
+                                                                            .monospace()
+                                                                            .size(12.0)
+                                                                            .color(p.danger),
+                                                                        );
+                                                                    });
+                                                            }
+                                                        }
+                                                    }
+                                                },
                                             );
-                                        }
                                     });
                             });
                         }
@@ -1153,7 +1197,7 @@ impl AiPatchApp {
         );
         ui.add_space(8.0);
 
-        // بنر تایید آپدیت پرامپت از گیت‌هاب (فقط با تایید کاربر جایگزین می‌شود)
+        // Confirmation banner for applying an updated prompt fetched from GitHub
         if let Some(new_prompt) = self.pending_prompt_update.clone() {
             egui::Frame::new()
                 .fill(p.accent_soft)
@@ -1187,7 +1231,7 @@ impl AiPatchApp {
             ui.add_space(8.0);
         }
 
-        // بدنه نمایش زیبا و رنگی یا حالت ویرایش دائمی
+        // Syntax-highlighted prompt viewer or persistent multiline editor
         theme::fluent_card(p).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if self.prompt_edit_mode {
@@ -1206,7 +1250,7 @@ impl AiPatchApp {
                         self.save_config();
                     }
                 } else {
-                    // نمایش رنگی و خوانای پرامپت با هایلایت دستورات پروتکل
+                    // Syntax-highlighted prompt view emphasizing @@ protocol directives
                     egui::Frame::new()
                         .fill(p.canvas_bg)
                         .stroke(Stroke::new(1.0_f32, p.card_border))
@@ -1336,7 +1380,7 @@ impl AiPatchApp {
                         theme::fluent_card(p).show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
 
-                            // ردیف اول: وضعیت + نشان‌های رنگی عملیات + دکمه‌ها
+                            // Header row: status badge, operation badges, and action buttons
                             ui.horizontal(|ui| {
                                 let (st_fg, st_bg) = match rec.manifest.status.as_str() {
                                     "RESTORED" => (p.warning, p.warning_bg),
@@ -1444,7 +1488,7 @@ impl AiPatchApp {
                                 );
                             });
 
-                            // پنل بازشوی سریع و بهینه (کنتراست درست + Virtual Scrolling)
+                            // Expandable details inspector with virtualized scrolling
                             if is_expanded {
                                 ui.add_space(8.0);
                                 ui.separator();
@@ -1511,7 +1555,7 @@ impl AiPatchApp {
                                                     .size(12.0),
                                             );
                                         } else {
-                                            // اگر بیش از ۱ فایل باشد، نوار انتخاب فایل نشان می‌دهد تا صفحه شلوغ و کند نشود
+                                            // Show a compact file selector bar when multiple files were modified
                                             if rec.manifest.operations.len() > 1 {
                                                 ui.horizontal_wrapped(|ui| {
                                                     for (idx, op) in
@@ -1568,7 +1612,7 @@ impl AiPatchApp {
                                             });
                                             ui.add_space(6.0);
 
-                                            // نمایش دو ستونی با Virtual Scrolling (فقط خطوط قابل مشاهده رندر می‌شوند!)
+                                            // Two-column Before/After viewer using virtualized row rendering
                                             let before_lines: Vec<&str> = op
                                                 .before_preview
                                                 .as_deref()
@@ -1581,7 +1625,7 @@ impl AiPatchApp {
                                                 .unwrap_or_default();
 
                                             ui.columns(2, |cols| {
-                                                // ستون BEFORE
+                                                // BEFORE column
                                                 egui::Frame::new()
                                                     .fill(p.canvas_bg)
                                                     .stroke(Stroke::new(1.0_f32, p.card_border))
@@ -1651,7 +1695,7 @@ impl AiPatchApp {
                                                         }
                                                     });
 
-                                                // ستون AFTER
+                                                // AFTER column
                                                 egui::Frame::new()
                                                     .fill(p.canvas_bg)
                                                     .stroke(Stroke::new(1.0_f32, p.card_border))
@@ -1849,7 +1893,7 @@ impl AiPatchApp {
                     bottom: 8,
                 })
                 .show(ui, |ui| {
-                    // 1. ظاهر و رنگ تم
+                    // 1. Appearance & Accent Theme
                     ui.label(RichText::new("Appearance & Accent Theme").strong().color(p.accent));
                     ui.add_space(4.0);
                     theme::fluent_card(p).show(ui, |ui| {
@@ -1862,7 +1906,7 @@ impl AiPatchApp {
                         );
                         ui.separator();
 
-                        // انتخاب رنگ دوم (Accent Color)
+                        // Accent color selector
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.label(
@@ -1919,7 +1963,7 @@ impl AiPatchApp {
 
                     ui.add_space(12.0);
 
-                    // 2. کلیپ‌بورد و اتوماسیون
+                    // 2. Clipboard & Automation
                     ui.label(RichText::new("Clipboard & Automation").strong().color(p.accent));
                     ui.add_space(4.0);
                     theme::fluent_card(p).show(ui, |ui| {
@@ -1970,7 +2014,7 @@ impl AiPatchApp {
 
                     ui.add_space(12.0);
 
-                    // 3. موتور اعمال تغییرات و امنیت
+                    // 3. Patch Engine & Safety
                     ui.label(RichText::new("Patch Engine & Safety").strong().color(p.accent));
                     ui.add_space(4.0);
                     theme::fluent_card(p).show(ui, |ui| {
@@ -2049,7 +2093,7 @@ impl AiPatchApp {
 
                     ui.add_space(12.0);
 
-                    // 4. پرتابل، آپدیت و ذخیره‌سازی
+                    // 4. Portable Mode, Updates & Storage
                     ui.label(
                         RichText::new("Portable Mode, Updates & Storage")
                             .strong()
@@ -2114,7 +2158,7 @@ impl AiPatchApp {
 
                     ui.add_space(12.0);
 
-                    // 5. بسته‌بندی کد برای AI
+                    // 5. Context Packer
                     ui.label(RichText::new("Context Packer").strong().color(p.accent));
                     ui.add_space(4.0);
                     theme::fluent_card(p).show(ui, |ui| {
@@ -2167,7 +2211,7 @@ impl AiPatchApp {
         ui.add_space(10.0);
 
         egui::ScrollArea::vertical().show(ui, |ui| {
-            // کارت معرفی برنامه
+            // Application overview card
             theme::fluent_card(p).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -2215,7 +2259,7 @@ impl AiPatchApp {
 
             ui.add_space(12.0);
 
-            // کارت آپدیت خودکار اپلیکیشن (تک‌فایل EXE بدون .bat)
+            // In-place application updater card (zero .bat files)
             ui.label(RichText::new("Application Updater").strong().color(p.accent));
             ui.add_space(4.0);
             theme::fluent_card(p).show(ui, |ui| {
@@ -2316,7 +2360,7 @@ impl AiPatchApp {
 
             ui.add_space(12.0);
 
-            // کارت خلاصه پروتکل
+            // Protocol quick reference card
             ui.label(RichText::new("Supported Patch Directives").strong().color(p.accent));
             ui.add_space(4.0);
             theme::fluent_card(p).show(ui, |ui| {
@@ -2341,17 +2385,17 @@ impl AiPatchApp {
 
 impl eframe::App for AiPatchApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // دریافت نتیجه تردهای پس‌زمینه
+        // Process completed background worker events
         self.process_bg_events(ctx);
 
-        // اعمال زنده تغییر تم و رنگ Accent
+        // Apply live theme or accent color changes
         let wanted_theme = (self.config.dark_mode, self.config.accent_color);
         if self.theme_applied != Some(wanted_theme) {
             theme::apply_fluent_style(ctx, self.config.dark_mode, self.config.accent_color);
             self.theme_applied = Some(wanted_theme);
         }
 
-        // اعمال زنده Always on Top
+        // Apply live Always on Top window level changes
         if self.applied_always_on_top != Some(self.config.always_on_top) {
             let level = if self.config.always_on_top {
                 egui::WindowLevel::AlwaysOnTop
@@ -2367,7 +2411,7 @@ impl eframe::App for AiPatchApp {
 
         let p = FluentPalette::for_theme(self.config.dark_mode, self.config.accent_color);
 
-        // نوار وضعیت پایین (Toast)
+        // Bottom toast status bar
         if let Some(toast) = &self.toast {
             if toast.created.elapsed() < Duration::from_secs(5) {
                 egui::TopBottomPanel::bottom("toast_bar")

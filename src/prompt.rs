@@ -35,6 +35,7 @@ STRICT RULES:
 - NEVER use @@... or lazy placeholders (like "// ... existing code ...") inside @@WITH or @@NEW! @@... is ONLY allowed inside @@FIND.
 - Use @@LINE only if line numbers were given in the latest message; otherwise use @@FIND.
 - Use relative POSIX paths (forward slashes `/`).
+- For large changes (>150 lines or >4 files), split into parts: output Part 1 now, and write "Part 1/N — reply 'next' to continue." outside the code block.
 - For pure questions (no edits), answer briefly in the user's language without a patch block.
 
 Acknowledge with "Ready.""#;

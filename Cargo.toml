@@ -1,6 +1,6 @@
 [package]
 name = "aipatch"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Ultra-lightweight portable AI code patcher with minimal token protocol"
 
@@ -21,7 +21,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 winresource = "0.1"
 [dev-dependencies]
-png = "0.17"
 
 [profile.release]
 opt-level = "s"

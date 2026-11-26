@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum StorageLocation {
-    /// ذخیره تنظیمات و بکاپ در پوشه مخفی .aipatch کنار فایل exe (کاملاً پرتابل)
+    /// Store config and backups in a hidden .aipatch folder next to the executable (fully portable)
     PortableNextToExe,
-    /// ذخیره در پوشه AppData سیستم تا پوشه پروژه ۱۰۰٪ تمیز بماند
+    /// Store config and backups in System AppData to keep the project folder spotless
     SystemAppData,
 }
 
@@ -49,14 +49,14 @@ impl AccentPreset {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
-    // --- کلیپ‌بورد و اتوماسیون ---
+    // --- Clipboard & Automation ---
     pub auto_watch_clipboard: bool,
     pub clipboard_poll_ms: u64,
     pub auto_apply_on_detect: bool,
     pub clear_clipboard_after_apply: bool,
     pub focus_window_on_detect: bool,
 
-    // --- موتور اعمال تغییرات و امنیت ---
+    // --- Patch Engine & Safety ---
     pub enable_backup_undo: bool,
     pub max_backup_history: usize,
     pub enable_fuzzy_matching: bool,
@@ -66,20 +66,20 @@ pub struct AppConfig {
     pub allow_file_move: bool,
     pub protect_self_executable: bool,
 
-    // --- حالت پرتابل، آپدیت و ذخیره‌سازی ---
+    // --- Portable Mode, Updates & Storage ---
     pub default_to_exe_dir: bool,
     pub storage_location: StorageLocation,
     pub check_updates_on_startup: bool,
 
-    // --- پرامپت جادویی قابل ویرایش ---
+    // --- Customizable Magic Prompt ---
     pub custom_prompt: Option<String>,
 
-    // --- بسته‌بندی کد برای ارسال به AI (Packer) ---
+    // --- Context Packer (Send to AI) ---
     pub pack_include_line_numbers: bool,
     pub pack_max_file_size_kb: usize,
     pub pack_ignore_patterns: Vec<String>,
 
-    // --- ظاهر (Windows 11 Fluent Design 2) ---
+    // --- Appearance (Windows 11 Fluent Design 2) ---
     pub dark_mode: bool,
     pub accent_color: AccentPreset,
     pub always_on_top: bool,
@@ -195,7 +195,7 @@ impl AppConfig {
             .map_err(|e| format!("Failed to serialize config: {e}"))?;
         fs::write(&path, json).map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
 
-        // اگر کاربر حالت AppData را انتخاب کرده، فایل config قدیمی کنار exe را پاک می‌کنیم تا در اجرای بعدی تداخل نکند
+        // Remove stale portable config next to the executable when switching to AppData
         if self.storage_location == StorageLocation::SystemAppData {
             let stale_portable = Self::exe_dir().join(".aipatch").join("config.json");
             if stale_portable.exists() && stale_portable != path {

@@ -61,7 +61,7 @@ pub struct ApplyReport {
     pub errors: Vec<String>,
 }
 
-/// ساخت پیش‌نمایش کامل در حافظه بدون هیچ تغییری روی دیسک (Dry-Run)
+/// Builds a full in-memory dry-run preview without modifying any files on disk
 pub fn build_plan(doc: &PatchDocument, project_root: &Path, cfg: &AppConfig) -> PatchPlan {
     let mut previews = Vec::new();
     let mut has_errors = false;
@@ -101,7 +101,7 @@ fn truncate_preview(text: String) -> String {
     )
 }
 
-/// اعمال واقعی تغییرات روی دیسک همراه با بکاپ کامل (قبل/بعد + متن اصلی AI)
+/// Applies a validated patch plan to disk with automatic snapshot backup (before/after + raw patch)
 pub fn apply_plan(
     plan: &PatchPlan,
     raw_patch: &str,
@@ -267,7 +267,7 @@ pub fn apply_plan(
     })
 }
 
-/// بررسی امنیتی مسیر (جلوگیری از Path Traversal و آسیب به exe)
+/// Validates that a relative path stays strictly inside the project sandbox and protects the executable
 pub fn resolve_safe_path(
     project_root: &Path,
     rel_path: &str,
@@ -574,7 +574,7 @@ fn preview_move(from: &str, to: &str, project_root: &Path, cfg: &AppConfig) -> O
     }
 }
 
-/// اجرای تمام بلوک‌های ویرایش روی محتوای یک فایل
+/// Applies all edit blocks to an in-memory file buffer
 fn apply_blocks_in_memory(
     original: &str,
     blocks: &[EditBlock],
@@ -583,7 +583,7 @@ fn apply_blocks_in_memory(
     let mut content = original.to_string();
     let mut strategies = Vec::new();
 
-    // جدا کردن @@LINE ها برای اعمال از پایین به بالا (جلوگیری از جابه‌جا شدن شماره خط‌ها)
+    // Separate @@LINE edits so they can be applied bottom-to-top without shifting line numbers
     let mut line_blocks: Vec<(usize, usize, &str)> = Vec::new();
     let mut find_blocks: Vec<(&FindPattern, &str)> = Vec::new();
 
@@ -598,10 +598,10 @@ fn apply_blocks_in_memory(
         }
     }
 
-    // ۱. اعمال بلوک‌های @@LINE به ترتیب نزولی (از انتهای فایل به ابتدا)
+    // 1. Apply @@LINE edits in descending order (bottom to top)
     if !line_blocks.is_empty() {
         line_blocks.sort_by(|a, b| b.0.cmp(&a.0));
-        // بررسی هم‌پوشانی بازه‌ها
+        // Reject overlapping line ranges
         for w in line_blocks.windows(2) {
             if w[1].1 >= w[0].0 {
                 return Err(format!(
@@ -641,17 +641,26 @@ fn apply_blocks_in_memory(
         }
     }
 
-    // ۲. اعمال بلوک‌های @@FIND (دقیق، لنگر @@...، و فازی)
-    for (pattern, replacement) in find_blocks {
+    // 2. Apply @@FIND edits (exact match, @@... wildcard range, and fuzzy fallback)
+    for (idx, (pattern, replacement)) in find_blocks.into_iter().enumerate() {
+        let block_no = idx + 1;
+        let preview_hint = match pattern {
+            FindPattern::Exact(s) => s.lines().next().unwrap_or("").trim(),
+            FindPattern::Range { start, .. } => start.lines().next().unwrap_or("").trim(),
+        };
+        let short_hint: String = preview_hint.chars().take(48).collect();
         match pattern {
             FindPattern::Exact(needle) => {
-                let (updated, strat) = replace_exact_or_fuzzy(&content, needle, replacement, enable_fuzzy)?;
+                let (updated, strat) =
+                    replace_exact_or_fuzzy(&content, needle, replacement, enable_fuzzy)
+                        .map_err(|e| format!("Block #{block_no} ('{short_hint}'): {e}"))?;
                 content = updated;
                 strategies.push(strat);
             }
             FindPattern::Range { start, end } => {
                 let (updated, strat) =
-                    replace_wildcard_range(&content, start, end, replacement, enable_fuzzy)?;
+                    replace_wildcard_range(&content, start, end, replacement, enable_fuzzy)
+                        .map_err(|e| format!("Block #{block_no} ('{short_hint}'): {e}"))?;
                 content = updated;
                 strategies.push(strat);
             }
@@ -684,7 +693,7 @@ fn replace_exact_or_fuzzy(
         return Err("@@FIND block not found (exact match failed).".into());
     }
 
-    // مرحله دوم: تطبیق هوشمند بر اساس خطوط با چشم‌پوشی از فاصله‌های اضافی ابتدا/انتها
+    // Fallback: line-trimmed whitespace-tolerant fuzzy matching
     let content_lines: Vec<&str> = content.split('\n').collect();
     let needle_lines: Vec<&str> = needle.split('\n').collect();
     let n = needle_lines.len();
@@ -721,7 +730,7 @@ fn replace_exact_or_fuzzy(
     }
 }
 
-/// جایگزینی با لنگر اول و آخر (@@...) بدون نیاز به تولید کد میانی توسط AI
+/// Replaces a code span using start/end anchors (@@...) without repeating intermediate lines
 fn replace_wildcard_range(
     content: &str,
     start_anchor: &str,
@@ -729,7 +738,7 @@ fn replace_wildcard_range(
     replacement: &str,
     enable_fuzzy: bool,
 ) -> Result<(String, &'static str), String> {
-    // جستجوی لنگر شروع
+    // Locate the start anchor
     let start_hits: Vec<usize> = content
         .match_indices(start_anchor)
         .map(|(idx, _)| idx)
@@ -740,7 +749,7 @@ fn replace_wildcard_range(
         let after_start = s_idx + start_anchor.len();
         let rest = &content[after_start..];
 
-        // پیدا کردن اولین لنگر پایانِ هم‌تورفتگی بعد از لنگر شروع
+        // Locate the first line-aligned end anchor after the start anchor
         if let Some(rel_end) = find_end_anchor_line_aligned(rest, end_anchor) {
             let e_idx = after_start + rel_end + end_anchor.len();
             return Ok((splice_span(content, s_idx, e_idx, replacement), "Range @@..."));
@@ -756,7 +765,7 @@ fn replace_wildcard_range(
         return Err("@@... range anchors could not be matched exactly.".into());
     }
 
-    // فال‌بک فازی روی خطوط برای لنگر شروع و پایان
+    // Fuzzy line-trimmed fallback for start and end anchors
     let lines: Vec<&str> = content.split('\n').collect();
     let s_lines: Vec<&str> = start_anchor.split('\n').collect();
     let e_lines: Vec<&str> = end_anchor.split('\n').collect();
@@ -774,7 +783,7 @@ fn replace_wildcard_range(
     if e_hits.is_empty() {
         return Err("@@... end anchor not found after start anchor.".into());
     }
-    let e_pos = e_hits[0]; // نزدیک‌ترین لنگر پایان بعد از شروع
+    let e_pos = e_hits[0]; // Nearest matching end anchor after start
 
     let mut out: Vec<String> = lines[..s_pos].iter().map(|s| s.to_string()).collect();
     if !replacement.is_empty() {
@@ -788,7 +797,7 @@ fn replace_wildcard_range(
     Ok((out.join("\n"), "Fuzzy Range @@..."))
 }
 
-/// جستجوی لنگر پایان با اطمینان از اینکه دقیقاً از ابتدای خط شروع شده (حفظ تورفتگی دقیق)
+/// Finds the end anchor aligned to full line boundaries to preserve indentation accuracy
 fn find_end_anchor_line_aligned(rest: &str, end_anchor: &str) -> Option<usize> {
     for (idx, _) in rest.match_indices(end_anchor) {
         let starts_at_line = idx == 0 || rest.as_bytes()[idx - 1] == b'\n';
@@ -815,7 +824,7 @@ fn find_trimmed_sequence(lines: &[&str], needle: &[&str], from: usize) -> Vec<us
     hits
 }
 
-/// جایگزینی تمیز یک بازه؛ اگر replacement خالی بود خط خالی اضافه باقی نمی‌گذارد
+/// Splices a byte span cleanly without leaving stray blank lines when deleting full lines
 fn splice_span(content: &str, start: usize, end: usize, replacement: &str) -> String {
     if replacement.is_empty() {
         let mut s = start;
@@ -842,7 +851,7 @@ fn splice_span(content: &str, start: usize, end: usize, replacement: &str) -> St
     }
 }
 
-/// تولید Diff ساده خط‌به‌خط برای پیش‌نمایش رنگی در رابط کاربری
+/// Generates a compact multi-hunk line-by-line diff for the UI preview
 fn compute_diff(old: &str, new: &str) -> Vec<DiffLine> {
     let old_lines: Vec<&str> = if old.is_empty() {
         vec![]
@@ -855,42 +864,87 @@ fn compute_diff(old: &str, new: &str) -> Vec<DiffLine> {
         new.lines().collect()
     };
 
-    // پیشوند و پسوند مشترک را پیدا می‌کنیم تا Diff خیلی فشرده و خوانا باشد
-    let mut prefix = 0;
-    while prefix < old_lines.len()
-        && prefix < new_lines.len()
-        && old_lines[prefix] == new_lines[prefix]
-    {
-        prefix += 1;
+    let mut raw: Vec<DiffLine> = Vec::new();
+    let mut i = 0;
+    let mut j = 0;
+    const WINDOW: usize = 40;
+
+    while i < old_lines.len() && j < new_lines.len() {
+        if old_lines[i] == new_lines[j] {
+            raw.push(DiffLine::Context(old_lines[i].to_string()));
+            i += 1;
+            j += 1;
+        } else {
+            let mut best: Option<(usize, usize)> = None;
+            let max_di = WINDOW.min(old_lines.len() - i);
+            let max_dj = WINDOW.min(new_lines.len() - j);
+
+            'search: for dist in 1..=(max_di + max_dj) {
+                for di in 0..=dist.min(max_di) {
+                    let dj = dist - di;
+                    if dj > max_dj {
+                        continue;
+                    }
+                    if i + di < old_lines.len()
+                        && j + dj < new_lines.len()
+                        && old_lines[i + di] == new_lines[j + dj]
+                    {
+                        best = Some((di, dj));
+                        break 'search;
+                    }
+                }
+            }
+
+            if let Some((di, dj)) = best {
+                for l in &old_lines[i..i + di] {
+                    raw.push(DiffLine::Removed((*l).to_string()));
+                }
+                for l in &new_lines[j..j + dj] {
+                    raw.push(DiffLine::Added((*l).to_string()));
+                }
+                i += di;
+                j += dj;
+            } else {
+                raw.push(DiffLine::Removed(old_lines[i].to_string()));
+                raw.push(DiffLine::Added(new_lines[j].to_string()));
+                i += 1;
+                j += 1;
+            }
+        }
     }
 
-    let mut suffix = 0;
-    while suffix < (old_lines.len() - prefix)
-        && suffix < (new_lines.len() - prefix)
-        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
-    {
-        suffix += 1;
+    for l in &old_lines[i..] {
+        raw.push(DiffLine::Removed((*l).to_string()));
+    }
+    for l in &new_lines[j..] {
+        raw.push(DiffLine::Added((*l).to_string()));
+    }
+
+    let is_change = |idx: usize| !matches!(raw[idx], DiffLine::Context(_));
+    let mut keep = vec![false; raw.len()];
+    for idx in 0..raw.len() {
+        if is_change(idx) {
+            let from = idx.saturating_sub(2);
+            let to = (idx + 2).min(raw.len() - 1);
+            for k in from..=to {
+                keep[k] = true;
+            }
+        }
     }
 
     let mut out = Vec::new();
-    // حداکثر ۲ خط زمینه قبل از تغییر
-    let ctx_before_start = prefix.saturating_sub(2);
-    for l in &old_lines[ctx_before_start..prefix] {
-        out.push(DiffLine::Context((*l).to_string()));
+    let mut skipped = false;
+    for (idx, line) in raw.into_iter().enumerate() {
+        if keep[idx] {
+            if skipped && !out.is_empty() {
+                out.push(DiffLine::Context("···".into()));
+            }
+            skipped = false;
+            out.push(line);
+        } else {
+            skipped = true;
+        }
     }
-    for l in &old_lines[prefix..old_lines.len() - suffix] {
-        out.push(DiffLine::Removed((*l).to_string()));
-    }
-    for l in &new_lines[prefix..new_lines.len() - suffix] {
-        out.push(DiffLine::Added((*l).to_string()));
-    }
-    // حداکثر ۲ خط زمینه بعد از تغییر
-    let after_start = new_lines.len() - suffix;
-    let after_end = (after_start + 2).min(new_lines.len());
-    for l in &new_lines[after_start..after_end] {
-        out.push(DiffLine::Context((*l).to_string()));
-    }
-
     out
 }
 
@@ -1011,7 +1065,7 @@ brand new
         assert_eq!(fs::read_to_string(&f1).unwrap(), "modified");
         assert!(dir.join("b.txt").exists());
 
-        // حالا Undo می‌کنیم!
+        // Restore everything via Undo
         let snap = report.backup.expect("backup should exist");
         backup::restore_snapshot(&snap).unwrap();
 

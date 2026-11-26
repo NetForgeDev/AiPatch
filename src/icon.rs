@@ -1,5 +1,5 @@
-/// رندر آیکون اختصاصی AiPatch (سبک Windows 11 Fluent: مربع شیشه‌ای تیره + نماد درخشان < ✦ >)
-/// با Supersampling 4x4 برای لبه‌های کاملاً نرم در تمام سایزها (16 تا 256)
+/// Renders the custom AiPatch Windows 11 Fluent icon (dark glass squircle with luminous < ✦ > emblem)
+/// using 4x4 supersampling for crisp edges across all sizes (16px to 256px).
 pub fn render_icon_rgba(size: u32) -> Vec<u8> {
     let mut pixels = vec![0u8; (size * size * 4) as usize];
     let s = size as f32;
@@ -11,7 +11,7 @@ pub fn render_icon_rgba(size: u32) -> Vec<u8> {
             let mut acc_b = 0.0_f32;
             let mut acc_a = 0.0_f32;
 
-            // 4x4 supersampling برای کیفیت وکتوری فوق‌العاده تیز
+            // 4x4 supersampling for smooth vector-quality anti-aliasing
             for sy in 0..4 {
                 for sx in 0..4 {
                     let fx = (px as f32 + (sx as f32 + 0.5) * 0.25) / s;
@@ -42,7 +42,7 @@ pub fn render_icon_rgba(size: u32) -> Vec<u8> {
 }
 
 fn sample_icon(u: f32, v: f32) -> (f32, f32, f32, f32) {
-    // 1. مربع گوشه‌گرد Fluent (Squircle)
+    // 1. Rounded Fluent squircle background
     let box_d = sd_rounded_box(u, v, 0.88, 0.88, 0.34);
     let aa = 0.015;
     let mask = smoothstep(aa, -aa, box_d);
@@ -50,20 +50,20 @@ fn sample_icon(u: f32, v: f32) -> (f32, f32, f32, f32) {
         return (0.0, 0.0, 0.0, 0.0);
     }
 
-    // گرادیان پس‌زمینه تیره مدرن (Midnight Navy -> Deep Slate)
+    // Modern dark diagonal gradient (Midnight Navy -> Deep Slate)
     let t_bg = ((u + v) * 0.25 + 0.5).clamp(0.0, 1.0);
     let mut r = lerp(0.075, 0.040, t_bg);
     let mut g = lerp(0.115, 0.062, t_bg);
     let mut b = lerp(0.200, 0.118, t_bg);
 
-    // درخشش شیشه‌ای ظریف گوشه بالا-چپ
+    // Subtle top-left glassmorphic specular sheen
     let sheen_d = ((u + 0.48).powi(2) + (v + 0.56).powi(2)).sqrt();
     let sheen = (-sheen_d * sheen_d * 1.8).exp() * 0.14;
     r += sheen * 0.45;
     g += sheen * 0.78;
     b += sheen * 1.00;
 
-    // هاله نوری ظریف مرکز پشت نماد < ✦ >
+    // Soft ambient glow behind the central < ✦ > emblem
     let glow_left = (-((u + 0.30).powi(2) + v.powi(2)) * 4.5).exp() * 0.22;
     let glow_right = (-((u - 0.30).powi(2) + v.powi(2)) * 4.5).exp() * 0.22;
     let glow_center = (-(u * u + v * v) * 7.0).exp() * 0.24;
@@ -72,14 +72,14 @@ fn sample_icon(u: f32, v: f32) -> (f32, f32, f32, f32) {
     g += glow_left * 0.72 + glow_right * 0.85 + glow_center * 0.90;
     b += glow_left * 1.00 + glow_right * 0.68 + glow_center * 1.00;
 
-    // حاشیه شیشه‌ای Fluent روی لبه مربع
+    // Crisp Fluent glass rim highlight along the squircle border
     let rim = smoothstep(0.036, 0.0, (box_d + 0.022).abs());
     let rim_strength = lerp(0.38, 0.12, t_bg) * rim;
     r = lerp(r, 0.45, rim_strength);
     g = lerp(g, 0.82, rim_strength);
     b = lerp(b, 0.98, rim_strength);
 
-    // 2. براکت سمت چپ '<' (آبی الکتریک Fluent)
+    // 2. Left code chevron '<' (Fluent Electric Blue)
     let d_left = sd_segment(u, v, -0.24, -0.26, -0.54, 0.0)
         .min(sd_segment(u, v, -0.54, 0.0, -0.24, 0.26))
         - 0.072;
@@ -94,7 +94,7 @@ fn sample_icon(u: f32, v: f32) -> (f32, f32, f32, f32) {
         b = lerp(b, lb, left_alpha);
     }
 
-    // 3. براکت سمت راست '>' (زمردی / فیروزه‌ای مدرن)
+    // 3. Right code chevron '>' (Modern Emerald/Teal)
     let d_right = sd_segment(u, v, 0.24, -0.26, 0.54, 0.0)
         .min(sd_segment(u, v, 0.54, 0.0, 0.24, 0.26))
         - 0.072;
@@ -109,7 +109,7 @@ fn sample_icon(u: f32, v: f32) -> (f32, f32, f32, f32) {
         b = lerp(b, rb, right_alpha);
     }
 
-    // 4. ستاره ۴ پرِ هوش مصنوعی '✦' در مرکز
+    // 4. Central 4-pointed AI sparkle '✦'
     let sx = (u.abs() / 0.215).powf(0.56);
     let sy = (v.abs() / 0.315).powf(0.56);
     let star_val = sx + sy;

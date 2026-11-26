@@ -22,7 +22,7 @@ pub struct ProjectFileItem {
     pub selected: bool,
 }
 
-/// اسکن فوق‌سریع فایل‌های متنی پروژه (آماده برای اجرا در ترد پس‌زمینه)
+/// Fast recursive scan of project text files (designed for background thread execution)
 pub fn scan_project_files(root: &Path, cfg: &AppConfig) -> Vec<ProjectFileItem> {
     let mut items = Vec::new();
     walk_dir(root, root, cfg, &mut items);
@@ -58,7 +58,7 @@ fn walk_dir(root: &Path, dir: &Path, cfg: &AppConfig, out: &mut Vec<ProjectFileI
         };
 
         if file_type.is_dir() {
-            // رد کردن پوشه‌های داخلی بیلد راست حتی وقتی داخل target/debug هستیم
+            // Skip Rust internal build folders even when targeting inside target/debug
             if matches!(name.as_str(), "deps" | "incremental" | ".fingerprint") {
                 continue;
             }
@@ -85,7 +85,7 @@ fn walk_dir(root: &Path, dir: &Path, cfg: &AppConfig, out: &mut Vec<ProjectFileI
     }
 }
 
-/// ساخت متن فشرده برای کپی کردن داخل چت هوش مصنوعی (با یا بدون شماره خط)
+/// Formats selected files into a compact context block for AI chat (with optional line numbers)
 pub fn pack_selected_files(
     root: &Path,
     files: &[ProjectFileItem],
