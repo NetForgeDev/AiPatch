@@ -85,13 +85,106 @@ fn walk_dir(root: &Path, dir: &Path, cfg: &AppConfig, out: &mut Vec<ProjectFileI
     }
 }
 
-/// Formats selected files into a compact context block for AI chat (with optional line numbers)
-pub fn pack_selected_files(
+/// Builds a compact ASCII/UTF-8 directory tree of the project (respecting ignore patterns)
+pub fn build_project_tree(root: &Path, cfg: &AppConfig) -> String {
+    let root_name = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("project");
+
+    let mut out = String::from("=== PROJECT STRUCTURE ===\n");
+    out.push_str(root_name);
+    out.push_str("/\n");
+
+    let mut count = 0usize;
+    append_tree_dir(root, "", cfg, &mut out, &mut count);
+    if count >= MAX_SCANNED_FILES {
+        out.push_str("... (tree truncated at 5000 entries)\n");
+    }
+    out
+}
+
+fn append_tree_dir(
+    dir: &Path,
+    prefix: &str,
+    cfg: &AppConfig,
+    out: &mut String,
+    count: &mut usize,
+) {
+    if *count >= MAX_SCANNED_FILES {
+        return;
+    }
+
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+
+    let mut entries: Vec<(String, std::path::PathBuf, bool)> = Vec::new();
+    for entry in read_dir.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_ignored(&name, &cfg.pack_ignore_patterns) {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let is_dir = ft.is_dir();
+        if is_dir && matches!(name.as_str(), "deps" | "incremental" | ".fingerprint") {
+            continue;
+        }
+        if is_dir || ft.is_file() {
+            entries.push((name, entry.path(), is_dir));
+        }
+    }
+
+    // Directories first, then files, each sorted alphabetically (case-insensitive)
+    entries.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    let total = entries.len();
+    for (idx, (name, path, is_dir)) in entries.into_iter().enumerate() {
+        if *count >= MAX_SCANNED_FILES {
+            break;
+        }
+        *count += 1;
+
+        let is_last = idx + 1 == total;
+        let branch = if is_last { "└── " } else { "├── " };
+        out.push_str(prefix);
+        out.push_str(branch);
+        out.push_str(&name);
+        if is_dir {
+            out.push_str("/\n");
+            let child_prefix = if is_last {
+                format!("{prefix}    ")
+            } else {
+                format!("{prefix}│   ")
+            };
+            append_tree_dir(&path, &child_prefix, cfg, out, count);
+        } else {
+            out.push('\n');
+        }
+    }
+}
+
+/// Formats optional project structure tree + selected files into a compact AI context block
+pub fn pack_context(
     root: &Path,
     files: &[ProjectFileItem],
+    include_tree: bool,
     include_line_numbers: bool,
+    cfg: &AppConfig,
 ) -> (String, usize) {
     let mut out = String::new();
+
+    if include_tree {
+        out.push_str(&build_project_tree(root, cfg));
+        out.push('\n');
+    }
 
     for f in files.iter().filter(|f| f.selected) {
         let full = root.join(&f.rel_path);
@@ -156,4 +249,37 @@ fn is_likely_binary(path: &Path) -> bool {
         return true;
     };
     buf[..n].contains(&0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_project_tree_and_packs_context_with_line_numbers() {
+        let dir = std::env::temp_dir().join(format!("aipatch_packer_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("target")).unwrap();
+        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+        fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+        fs::write(dir.join("target/ignored.txt"), "skip").unwrap();
+
+        let cfg = AppConfig::default();
+        let mut items = scan_project_files(&dir, &cfg);
+        assert_eq!(items.len(), 2);
+        items[1].selected = true; // src/main.rs
+
+        let (packed, tokens) = pack_context(&dir, &items, true, true, &cfg);
+        assert!(tokens > 0);
+        assert!(packed.contains("=== PROJECT STRUCTURE ==="));
+        assert!(packed.contains("├── src/"));
+        assert!(packed.contains("│   └── main.rs"));
+        assert!(packed.contains("└── Cargo.toml"));
+        assert!(!packed.contains("target/"));
+        assert!(packed.contains("=== FILE: src/main.rs ==="));
+        assert!(packed.contains("1| fn main() {}"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

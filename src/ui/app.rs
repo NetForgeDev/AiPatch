@@ -961,14 +961,14 @@ impl AiPatchApp {
                         self.current_plan = None;
                         self.parse_error = None;
                     }
-                    ui.checkbox(&mut self.show_raw_editor, "Raw Editor");
+                    theme::fluent_checkbox(ui, &mut self.show_raw_editor, "Raw Editor", p);
                 });
             });
         } else {
             ui.label(RichText::new("Patch Applier").size(20.0).strong());
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.show_raw_editor, "Raw Editor");
+                theme::fluent_checkbox(ui, &mut self.show_raw_editor, "Raw Editor", p);
                 if has_visible_content && ui.button("Clear").clicked() {
                     self.raw_input.clear();
                     self.excluded_patch_indices.clear();
@@ -1224,8 +1224,7 @@ impl AiPatchApp {
                             theme::fluent_card(p).show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    if ui
-                                        .checkbox(&mut included, "")
+                                    if theme::fluent_checkbox(ui, &mut included, "", p)
                                         .on_hover_text("Include or skip this change when applying")
                                         .changed()
                                     {
@@ -1568,29 +1567,85 @@ impl AiPatchApp {
         ui.add_space(8.0);
 
         theme::fluent_card(p).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Filter:").color(p.text_secondary).size(13.0));
-                let w = (ui.available_width() - 320.0).clamp(160.0, 260.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.file_filter)
-                        .hint_text("Type filename or folder...")
-                        .margin(Margin::symmetric(10, 6))
-                        .desired_width(w),
-                );
-                if !self.file_filter.is_empty() && theme::icon_clear_button(ui, p) {
-                    self.file_filter.clear();
-                }
-                ui.separator();
-                if ui
-                    .checkbox(
-                        &mut self.config.pack_include_line_numbers,
-                        "Include Line Numbers (enables @@LINE)",
+            ui.set_min_width(ui.available_width());
+            let avail_w = ui.available_width();
+            if avail_w >= 760.0 {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Filter:").color(p.text_secondary).size(13.0));
+                    let clear_w = if self.file_filter.is_empty() { 0.0 } else { 32.0 };
+                    let w = (avail_w - 465.0 - clear_w).clamp(160.0, 380.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.file_filter)
+                            .hint_text("Type filename or folder...")
+                            .margin(Margin::symmetric(10, 6))
+                            .desired_width(w),
+                    );
+                    if !self.file_filter.is_empty() && theme::icon_clear_button(ui, p) {
+                        self.file_filter.clear();
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::fluent_checkbox(
+                            ui,
+                            &mut self.config.pack_include_line_numbers,
+                            "Line Numbers (@@LINE)",
+                            p,
+                        )
+                        .changed()
+                        {
+                            self.save_config();
+                        }
+                        if theme::fluent_checkbox(
+                            ui,
+                            &mut self.config.pack_include_tree,
+                            "Include Project Tree",
+                            p,
+                        )
+                        .changed()
+                        {
+                            self.save_config();
+                        }
+                    });
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Filter:").color(p.text_secondary).size(13.0));
+                    let clear_w = if self.file_filter.is_empty() { 0.0 } else { 32.0 };
+                    let w = (ui.available_width() - clear_w - 6.0).max(120.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.file_filter)
+                            .hint_text("Type filename or folder...")
+                            .margin(Margin::symmetric(10, 6))
+                            .desired_width(w),
+                    );
+                    if !self.file_filter.is_empty() && theme::icon_clear_button(ui, p) {
+                        self.file_filter.clear();
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if theme::fluent_checkbox(
+                        ui,
+                        &mut self.config.pack_include_tree,
+                        "Include Project Tree",
+                        p,
                     )
                     .changed()
-                {
-                    self.save_config();
-                }
-            });
+                    {
+                        self.save_config();
+                    }
+                    if theme::fluent_checkbox(
+                        ui,
+                        &mut self.config.pack_include_line_numbers,
+                        "Line Numbers (@@LINE)",
+                        p,
+                    )
+                    .changed()
+                    {
+                        self.save_config();
+                    }
+                });
+            }
         });
 
         ui.add_space(8.0);
@@ -1635,7 +1690,12 @@ impl AiPatchApp {
                         for vis_i in row_range {
                             let f = &mut self.project_files[visible_indices[vis_i]];
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut f.selected, RichText::new(&f.rel_path).monospace());
+                                theme::fluent_checkbox(
+                                    ui,
+                                    &mut f.selected,
+                                    RichText::new(&f.rel_path).monospace(),
+                                    p,
+                                );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -1656,31 +1716,86 @@ impl AiPatchApp {
         });
 
         ui.add_space(8.0);
+        let can_export = selected_count > 0 || self.config.pack_include_tree;
+        let copy_lbl = if selected_count == 0 && self.config.pack_include_tree {
+            "Copy Tree Only"
+        } else {
+            "Copy for AI"
+        };
+        let save_lbl = if selected_count == 0 && self.config.pack_include_tree {
+            "Save Tree .txt..."
+        } else {
+            "Save as .txt..."
+        };
+        let est_note = if selected_count > 0 && self.config.pack_include_line_numbers {
+            " (raw; +line #s on export)"
+        } else {
+            ""
+        };
+
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(format!(
-                    "Selected: {selected_count} file(s)  |  Estimated: ~{selected_tokens} tokens"
+                    "Selected: {selected_count} file(s)  |  Estimated: ~{selected_tokens} tokens{est_note}"
                 ))
                 .strong(),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add_enabled(
-                        selected_count > 0,
-                        theme::primary_button("Copy Selected for AI", p),
-                    )
+                    .add_enabled(can_export, theme::primary_button(copy_lbl, p))
                     .clicked()
                 {
-                    let (packed, tokens) = packer::pack_selected_files(
+                    let (packed, tokens) = packer::pack_context(
                         &self.project_root,
                         &self.project_files,
+                        self.config.pack_include_tree,
                         self.config.pack_include_line_numbers,
+                        &self.config,
                     );
                     if self.set_clipboard_text(&packed) {
-                        self.notify(
-                            format!("Copied {selected_count} file(s) (~{tokens} tokens) for AI!"),
-                            false,
+                        let summary = if selected_count == 0 {
+                            format!("Copied project structure (~{tokens} tokens) for AI!")
+                        } else if self.config.pack_include_tree {
+                            format!(
+                                "Copied project tree + {selected_count} file(s) (~{tokens} tokens) for AI!"
+                            )
+                        } else {
+                            format!("Copied {selected_count} file(s) (~{tokens} tokens) for AI!")
+                        };
+                        self.notify(summary, false);
+                    }
+                }
+
+                if ui
+                    .add_enabled(can_export, egui::Button::new(save_lbl))
+                    .clicked()
+                {
+                    if let Some(save_path) = rfd::FileDialog::new()
+                        .set_directory(&self.project_root)
+                        .set_file_name("project_context.txt")
+                        .add_filter("Text file", &["txt"])
+                        .save_file()
+                    {
+                        let (packed, tokens) = packer::pack_context(
+                            &self.project_root,
+                            &self.project_files,
+                            self.config.pack_include_tree,
+                            self.config.pack_include_line_numbers,
+                            &self.config,
                         );
+                        match std::fs::write(&save_path, &packed) {
+                            Ok(()) => {
+                                let fname = save_path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("file");
+                                self.notify(
+                                    format!("Saved '{fname}' (~{tokens} tokens) for AI!"),
+                                    false,
+                                );
+                            }
+                            Err(e) => self.notify(format!("Failed to save file: {e}"), true),
+                        }
                     }
                 }
             });
@@ -2182,7 +2297,8 @@ impl AiPatchApp {
 
                             if card_w >= 680.0 {
                                 ui.horizontal(|ui| {
-                                    if ui.checkbox(&mut is_selected, "").changed() {
+                                    if theme::fluent_checkbox(ui, &mut is_selected, "", p).changed()
+                                    {
                                         if is_selected {
                                             self.selected_history_ids.insert(rec.manifest.id.clone());
                                         } else {
@@ -2248,7 +2364,8 @@ impl AiPatchApp {
                                 });
                             } else {
                                 ui.horizontal(|ui| {
-                                    if ui.checkbox(&mut is_selected, "").changed() {
+                                    if theme::fluent_checkbox(ui, &mut is_selected, "", p).changed()
+                                    {
                                         if is_selected {
                                             self.selected_history_ids.insert(rec.manifest.id.clone());
                                         } else {

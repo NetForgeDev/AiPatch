@@ -450,6 +450,83 @@ pub fn accent_swatch(
     resp.on_hover_text(tooltip).clicked()
 }
 
+/// Windows 11 Fluent Design 2 rounded-square checkbox with theme accent color
+pub fn fluent_checkbox(
+    ui: &mut egui::Ui,
+    checked: &mut bool,
+    text: impl Into<egui::WidgetText>,
+    p: &FluentPalette,
+) -> egui::Response {
+    let widget_text: egui::WidgetText = text.into();
+    let has_label = !widget_text.text().is_empty();
+
+    let inner = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        let (rect, mut box_resp) =
+            ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::click());
+
+        let mut hovered = box_resp.hovered();
+        let mut clicked = box_resp.clicked();
+
+        if has_label {
+            let lbl_resp = ui.add(
+                egui::Label::new(widget_text)
+                    .selectable(false)
+                    .sense(egui::Sense::click()),
+            );
+            hovered |= lbl_resp.hovered();
+            clicked |= lbl_resp.clicked();
+            box_resp = box_resp.union(lbl_resp);
+        }
+
+        if clicked {
+            *checked = !*checked;
+            box_resp.mark_changed();
+        }
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+
+        if ui.is_rect_visible(rect) {
+            let radius = CornerRadius::same(4);
+            if *checked {
+                ui.painter().rect_filled(rect, radius, p.accent);
+                if hovered {
+                    ui.painter().rect_stroke(
+                        rect,
+                        radius,
+                        Stroke::new(1.0_f32, p.text_primary),
+                        StrokeKind::Outside,
+                    );
+                }
+                let c = rect.center();
+                let check_stroke = Stroke::new(2.0_f32, p.accent_text);
+                ui.painter().line_segment(
+                    [egui::pos2(c.x - 4.2, c.y + 0.3), egui::pos2(c.x - 1.1, c.y + 3.4)],
+                    check_stroke,
+                );
+                ui.painter().line_segment(
+                    [egui::pos2(c.x - 1.1, c.y + 3.4), egui::pos2(c.x + 4.4, c.y - 3.1)],
+                    check_stroke,
+                );
+            } else {
+                ui.painter().rect_filled(rect, radius, p.control_bg);
+                let border_col = if hovered { p.accent } else { p.control_border };
+                ui.painter().rect_stroke(
+                    rect,
+                    radius,
+                    Stroke::new(1.5_f32, border_col),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+
+        box_resp
+    });
+
+    inner.inner
+}
+
 /// Crisp vector-painted clear icon button for search inputs (zero font glyph issues)
 pub fn icon_clear_button(ui: &mut egui::Ui, p: &FluentPalette) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());

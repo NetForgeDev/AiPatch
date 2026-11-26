@@ -77,6 +77,7 @@ pub struct AppConfig {
     pub last_seen_builtin_prompt_hash: Option<u64>,
 
     // --- Context Packer (Send to AI) ---
+    pub pack_include_tree: bool,
     pub pack_include_line_numbers: bool,
     pub pack_max_file_size_kb: usize,
     pub pack_ignore_patterns: Vec<String>,
@@ -114,6 +115,7 @@ impl Default for AppConfig {
             custom_prompt: None,
             last_seen_builtin_prompt_hash: None,
 
+            pack_include_tree: true,
             pack_include_line_numbers: true,
             pack_max_file_size_kb: 256,
             pack_ignore_patterns: vec![
