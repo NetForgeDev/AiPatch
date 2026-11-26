@@ -1,0 +1,230 @@
+use serde::Deserialize;
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
+
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// 👇 فقط نام کاربری گیت‌هاب خودتان را اینجا بگذارید
+pub const GITHUB_OWNER: &str = "NetForgeDev";
+pub const GITHUB_REPO: &str = "AiPatch";
+
+pub fn github_repo_url() -> String {
+    format!("https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}")
+}
+
+fn github_latest_release_api() -> String {
+    format!("https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest")
+}
+
+fn github_prompt_raw_url() -> String {
+    format!("https://raw.githubusercontent.com/{GITHUB_OWNER}/{GITHUB_REPO}/main/PROMPT.md")
+}
+
+#[derive(Debug, Clone)]
+pub struct ReleaseInfo {
+    pub version: String,
+    pub notes: String,
+    pub html_url: String,
+    pub exe_download_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GhRelease {
+    tag_name: String,
+    html_url: String,
+    body: Option<String>,
+    assets: Vec<GhAsset>,
+}
+
+#[derive(Deserialize)]
+struct GhAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+fn build_http_agent(timeout_secs: u64) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(timeout_secs)))
+        .build()
+        .into()
+}
+
+/// پاک‌سازی بی‌صدای فایل .old باقی‌مانده از آپدیت قبلی در لحظه شروع برنامه
+pub fn cleanup_old_exe() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let old_path = with_appended_ext(&exe, "old");
+    if !old_path.exists() {
+        return;
+    }
+    std::thread::spawn(move || {
+        for _ in 0..12 {
+            if fs::remove_file(&old_path).is_ok() || !old_path.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    });
+}
+
+fn with_appended_ext(path: &std::path::Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".");
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+/// مقایسه استاندارد SemVer (مثلاً v1.0.1 > 1.0.0)
+pub fn is_newer_version(latest: &str, current: &str) -> bool {
+    let parse = |s: &str| -> (u64, u64, u64) {
+        let clean = s.trim().trim_start_matches('v').trim_start_matches('V');
+        let clean = clean.split('-').next().unwrap_or(clean);
+        let mut parts = clean.split('.');
+        let major = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+        let minor = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+        let patch = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+        (major, minor, patch)
+    };
+    parse(latest) > parse(current)
+}
+
+/// بررسی وجود نسخه جدید اپلیکیشن در GitHub Releases
+pub fn check_app_update() -> Result<Option<ReleaseInfo>, String> {
+    if GITHUB_OWNER == "YOUR_GITHUB_USERNAME" {
+        return Err("Set your GITHUB_OWNER in src/updater.rs before checking updates.".into());
+    }
+
+    let agent = build_http_agent(12);
+    let body = agent
+        .get(&github_latest_release_api())
+        .header("User-Agent", &format!("AiPatch/{APP_VERSION}"))
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| format!("GitHub check failed: {e}"))?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("Failed reading GitHub response: {e}"))?;
+
+    let rel: GhRelease =
+        serde_json::from_str(&body).map_err(|e| format!("Invalid GitHub JSON: {e}"))?;
+
+    if !is_newer_version(&rel.tag_name, APP_VERSION) {
+        return Ok(None);
+    }
+
+    let exe_download_url = rel
+        .assets
+        .iter()
+        .find(|a| a.name.to_lowercase().ends_with(".exe"))
+        .map(|a| a.browser_download_url.clone());
+
+    Ok(Some(ReleaseInfo {
+        version: rel.tag_name,
+        notes: rel.body.unwrap_or_else(|| "No release notes provided.".into()),
+        html_url: rel.html_url,
+        exe_download_url,
+    }))
+}
+
+/// دانلود، تایید سلامت PE، جایگذاری تمیز EXE بدون فایل .bat و راه‌اندازی مجدد
+pub fn download_and_replace_exe(download_url: &str) -> Result<(), String> {
+    let current_exe =
+        std::env::current_exe().map_err(|e| format!("Cannot locate current executable: {e}"))?;
+    let new_exe = with_appended_ext(&current_exe, "new");
+    let old_exe = with_appended_ext(&current_exe, "old");
+
+    let agent = build_http_agent(120);
+    let resp = agent
+        .get(download_url)
+        .header("User-Agent", &format!("AiPatch/{APP_VERSION}"))
+        .call()
+        .map_err(|e| format!("Download failed: {e}"))?;
+
+    {
+        let mut reader = resp.into_body().into_reader();
+        let mut out_file = fs::File::create(&new_exe)
+            .map_err(|e| format!("Cannot create temporary update file: {e}"))?;
+        io::copy(&mut reader, &mut out_file)
+            .map_err(|e| format!("Failed while downloading update: {e}"))?;
+    }
+
+    // بررسی سلامت فایل دانلودشده (باید یک فایل اجرایی معتبر Windows PE با هدر MZ باشد)
+    let meta = fs::metadata(&new_exe).map_err(|e| format!("Cannot verify update file: {e}"))?;
+    let header = fs::read(&new_exe).map_err(|e| format!("Cannot read downloaded file: {e}"))?;
+    if meta.len() < 100_000 || !header.starts_with(b"MZ") {
+        let _ = fs::remove_file(&new_exe);
+        return Err("Downloaded file is not a valid Windows executable (aborted safely).".into());
+    }
+
+    // حذف .old قدیمی اگر وجود دارد
+    let _ = fs::remove_file(&old_exe);
+
+    // ۱. تغییر نام فایل در حال اجرا (ویندوز اجازه Rename فایل در حال اجرا را می‌دهد!)
+    fs::rename(&current_exe, &old_exe).map_err(|e| {
+        let _ = fs::remove_file(&new_exe);
+        format!("Cannot swap running executable (permission issue?): {e}")
+    })?;
+
+    // ۲. قرار دادن نسخه جدید دقیقاً در جای قبلی
+    if let Err(e) = fs::rename(&new_exe, &current_exe) {
+        // بازگردانی فوری در صورت بروز خطا
+        let _ = fs::rename(&old_exe, &current_exe);
+        let _ = fs::remove_file(&new_exe);
+        return Err(format!("Failed to finalize update: {e}"));
+    }
+
+    // ۳. اجرای نسخه جدید (تنظیمات و بکاپ‌ها دست‌نخورده باقی می‌مانند)
+    Command::new(&current_exe)
+        .spawn()
+        .map_err(|e| format!("Updated successfully, but failed to relaunch automatically: {e}"))?;
+
+    Ok(())
+}
+
+/// بررسی وجود نسخه جدید برای Magic Prompt در گیت‌هاب (فایل PROMPT.md در ریشه مخزن)
+pub fn check_prompt_update(current_prompt: &str) -> Result<Option<String>, String> {
+    if GITHUB_OWNER == "YOUR_GITHUB_USERNAME" {
+        return Err("Set your GITHUB_OWNER in src/updater.rs before checking prompt updates.".into());
+    }
+
+    let agent = build_http_agent(12);
+    let remote = agent
+        .get(&github_prompt_raw_url())
+        .header("User-Agent", &format!("AiPatch/{APP_VERSION}"))
+        .call()
+        .map_err(|e| format!("Failed to fetch PROMPT.md from GitHub: {e}"))?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("Failed to read PROMPT.md: {e}"))?;
+
+    let remote_norm = remote.replace("\r\n", "\n").trim().to_string();
+    let current_norm = current_prompt.replace("\r\n", "\n").trim().to_string();
+
+    if !remote_norm.contains("@@NEW") || !remote_norm.contains("@@EDIT") {
+        return Err("Remote PROMPT.md does not look like a valid AiPatch prompt.".into());
+    }
+
+    if remote_norm == current_norm {
+        Ok(None)
+    } else {
+        Ok(Some(remote_norm))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_comparison_works() {
+        assert!(is_newer_version("v1.0.1", "1.0.0"));
+        assert!(is_newer_version("v1.2.0", "1.0.9"));
+        assert!(is_newer_version("2.0.0", "1.9.9"));
+        assert!(!is_newer_version("v1.0.0", "1.0.0"));
+        assert!(!is_newer_version("v0.9.9", "1.0.0"));
+    }
+}

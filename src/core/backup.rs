@@ -1,0 +1,271 @@
+use crate::config::AppConfig;
+use chrono::{Local, TimeZone};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum BackupEntryKind {
+    OriginalFile { stored_name: String },
+    DidNotExist,
+    OriginalDir { stored_name: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupEntry {
+    pub relative_path: String,
+    pub kind: BackupEntryKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OperationRecord {
+    pub badge: String, // "NEW", "EDIT", "DEL", "MOV"
+    pub target: String,
+    pub added_lines: usize,
+    pub removed_lines: usize,
+    #[serde(default)]
+    pub before_preview: Option<String>,
+    #[serde(default)]
+    pub after_preview: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupManifest {
+    pub id: String,
+    pub timestamp_secs: u64,
+    #[serde(default)]
+    pub formatted_time: String,
+    pub project_root: String,
+    pub summary: String,
+    #[serde(default = "default_status")]
+    pub status: String, // "APPLIED", "PARTIAL", "RESTORED"
+    #[serde(default)]
+    pub raw_patch: String,
+    #[serde(default)]
+    pub operations: Vec<OperationRecord>,
+    #[serde(default)]
+    pub errors: Vec<String>,
+    pub entries: Vec<BackupEntry>,
+}
+
+fn default_status() -> String {
+    "APPLIED".into()
+}
+
+#[derive(Debug, Clone)]
+pub struct BackupRecord {
+    pub dir: PathBuf,
+    pub manifest: BackupManifest,
+}
+
+pub fn backups_root(cfg: &AppConfig) -> PathBuf {
+    cfg.data_dir().join("backups")
+}
+
+/// تبدیل timestamp به تاریخ و ساعت محلی خوانا
+pub fn format_timestamp(secs: u64) -> String {
+    if let Some(dt) = Local.timestamp_opt(secs as i64, 0).single() {
+        dt.format("%Y-%m-%d  %H:%M:%S").to_string()
+    } else {
+        secs.to_string()
+    }
+}
+
+/// گرفتن اسنپ‌شات کامل شامل فایل‌ها، متن اصلی پچ AI و پیش‌نمایش قبل/بعد
+pub fn create_snapshot(
+    cfg: &AppConfig,
+    project_root: &Path,
+    touched_relative_paths: &[String],
+    summary: String,
+    raw_patch: String,
+    operations: Vec<OperationRecord>,
+) -> Result<BackupRecord, String> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let id = format!("{}_{}", now.as_secs(), now.subsec_millis());
+    let snap_dir = backups_root(cfg).join(&id);
+    let files_dir = snap_dir.join("files");
+    fs::create_dir_all(&files_dir)
+        .map_err(|e| format!("Failed to create backup dir: {e}"))?;
+
+    let mut entries = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for (idx, rel) in touched_relative_paths.iter().enumerate() {
+        if !seen.insert(rel.clone()) {
+            continue;
+        }
+        let abs = project_root.join(rel);
+        if !abs.exists() {
+            entries.push(BackupEntry {
+                relative_path: rel.clone(),
+                kind: BackupEntryKind::DidNotExist,
+            });
+        } else if abs.is_file() {
+            let stored_name = format!("f_{idx}.bak");
+            fs::copy(&abs, files_dir.join(&stored_name))
+                .map_err(|e| format!("Failed to backup file '{rel}': {e}"))?;
+            entries.push(BackupEntry {
+                relative_path: rel.clone(),
+                kind: BackupEntryKind::OriginalFile { stored_name },
+            });
+        } else if abs.is_dir() {
+            let stored_name = format!("d_{idx}");
+            copy_dir_recursive(&abs, &files_dir.join(&stored_name))
+                .map_err(|e| format!("Failed to backup dir '{rel}': {e}"))?;
+            entries.push(BackupEntry {
+                relative_path: rel.clone(),
+                kind: BackupEntryKind::OriginalDir { stored_name },
+            });
+        }
+    }
+
+    let manifest = BackupManifest {
+        id,
+        timestamp_secs: now.as_secs(),
+        formatted_time: Local::now().format("%Y-%m-%d  %H:%M:%S").to_string(),
+        project_root: project_root.to_string_lossy().to_string(),
+        summary,
+        status: "APPLIED".into(),
+        raw_patch,
+        operations,
+        errors: Vec::new(),
+        entries,
+    };
+
+    write_manifest(&snap_dir, &manifest)?;
+    prune_old_backups(cfg);
+
+    Ok(BackupRecord {
+        dir: snap_dir,
+        manifest,
+    })
+}
+
+/// به‌روزرسانی وضعیت نهایی اسنپ‌شات (مثلاً PARTIAL یا RESTORED)
+pub fn update_snapshot_status(
+    record: &mut BackupRecord,
+    status: &str,
+    errors: Vec<String>,
+) -> Result<(), String> {
+    record.manifest.status = status.to_string();
+    if !errors.is_empty() {
+        record.manifest.errors = errors;
+    }
+    write_manifest(&record.dir, &record.manifest)
+}
+
+fn write_manifest(snap_dir: &Path, manifest: &BackupManifest) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(manifest)
+        .map_err(|e| format!("Failed to serialize backup manifest: {e}"))?;
+    fs::write(snap_dir.join("manifest.json"), json)
+        .map_err(|e| format!("Failed to write backup manifest: {e}"))
+}
+
+pub fn list_snapshots(cfg: &AppConfig) -> Vec<BackupRecord> {
+    let root = backups_root(cfg);
+    let Ok(read_dir) = fs::read_dir(&root) else {
+        return Vec::new();
+    };
+
+    let mut records = Vec::new();
+    for entry in read_dir.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let manifest_path = dir.join("manifest.json");
+        if let Ok(raw) = fs::read_to_string(&manifest_path) {
+            if let Ok(mut manifest) = serde_json::from_str::<BackupManifest>(&raw) {
+                if manifest.formatted_time.is_empty() {
+                    manifest.formatted_time = format_timestamp(manifest.timestamp_secs);
+                }
+                records.push(BackupRecord { dir, manifest });
+            }
+        }
+    }
+
+    records.sort_by(|a, b| b.manifest.timestamp_secs.cmp(&a.manifest.timestamp_secs));
+    records
+}
+
+pub fn restore_snapshot(record: &BackupRecord) -> Result<usize, String> {
+    let project_root = PathBuf::from(&record.manifest.project_root);
+    let files_dir = record.dir.join("files");
+    let mut restored_count = 0;
+
+    for entry in &record.manifest.entries {
+        let target = project_root.join(&entry.relative_path);
+        match &entry.kind {
+            BackupEntryKind::DidNotExist => {
+                if target.is_file() {
+                    let _ = fs::remove_file(&target);
+                    restored_count += 1;
+                } else if target.is_dir() {
+                    let _ = fs::remove_dir_all(&target);
+                    restored_count += 1;
+                }
+            }
+            BackupEntryKind::OriginalFile { stored_name } => {
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("Failed to recreate parent dir: {e}"))?;
+                }
+                fs::copy(files_dir.join(stored_name), &target)
+                    .map_err(|e| format!("Failed to restore '{}': {e}", entry.relative_path))?;
+                restored_count += 1;
+            }
+            BackupEntryKind::OriginalDir { stored_name } => {
+                if target.exists() {
+                    let _ = fs::remove_dir_all(&target);
+                }
+                copy_dir_recursive(&files_dir.join(stored_name), &target)
+                    .map_err(|e| format!("Failed to restore dir '{}': {e}", entry.relative_path))?;
+                restored_count += 1;
+            }
+        }
+    }
+
+    let mut updated = record.clone();
+    let _ = update_snapshot_status(&mut updated, "RESTORED", Vec::new());
+
+    Ok(restored_count)
+}
+
+pub fn delete_snapshot(record: &BackupRecord) -> Result<(), String> {
+    fs::remove_dir_all(&record.dir).map_err(|e| format!("Failed to delete snapshot: {e}"))
+}
+
+pub fn clear_all_snapshots(cfg: &AppConfig) -> Result<(), String> {
+    let root = backups_root(cfg);
+    if root.exists() {
+        fs::remove_dir_all(&root).map_err(|e| format!("Failed to clear history: {e}"))?;
+    }
+    Ok(())
+}
+
+fn prune_old_backups(cfg: &AppConfig) {
+    let records = list_snapshots(cfg);
+    if records.len() > cfg.max_backup_history {
+        for old in &records[cfg.max_backup_history..] {
+            let _ = fs::remove_dir_all(&old.dir);
+        }
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dst_path = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &dst_path)?;
+        } else {
+            fs::copy(entry.path(), dst_path)?;
+        }
+    }
+    Ok(())
+}
