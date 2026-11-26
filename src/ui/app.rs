@@ -3509,16 +3509,41 @@ impl AiPatchApp {
                         });
 
                     if self.installing_app_update {
-                        ui.add_space(8.0);
-                        let frac = self
-                            .update_total_bytes
-                            .filter(|&t| t > 0)
+                        ui.add_space(10.0);
+                        let total_known = self.update_total_bytes.filter(|&t| t > 0);
+                        let frac = total_known
                             .map(|t| (self.update_downloaded_bytes as f32 / t as f32).clamp(0.0, 1.0))
                             .unwrap_or(0.0);
+
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new(&self.last_update_status)
+                                    .color(p.text_primary)
+                                    .size(12.0)
+                                    .strong(),
+                            );
+                            if total_known.is_some() {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(format!("{:.0}%", frac * 100.0))
+                                                .monospace()
+                                                .color(p.accent)
+                                                .strong()
+                                                .size(12.0),
+                                        );
+                                    },
+                                );
+                            }
+                        });
+                        ui.add_space(4.0);
+
                         let bar = egui::ProgressBar::new(frac)
                             .fill(p.accent)
-                            .desired_height(16.0)
-                            .text(RichText::new(&self.last_update_status).color(p.accent_text).size(11.5).strong());
+                            .desired_height(8.0)
+                            .animate(total_known.is_none());
                         ui.add(bar);
                     }
 
