@@ -17,6 +17,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -42,21 +44,59 @@ jobs:
           Write-Host "SHA256:"
           Get-Content "release\SHA256SUMS.txt"
 
+      - name: Generate Release Notes from Git Commits
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $prevTag = git describe --tags --abbrev=0 "$tag^" 2>$null
+          $range = if ($prevTag) { "$prevTag..$tag" } else { "$tag" }
+
+          $rawCommits = @(git log $range --no-merges --pretty=format:"- %s (%h)")
+          $features = @($rawCommits | Where-Object { $_ -match "^- feat(\(.*?\))?:" }) -join "`n"
+          $fixes    = @($rawCommits | Where-Object { $_ -match "^- fix(\(.*?\))?:" }) -join "`n"
+          $others   = @($rawCommits | Where-Object { $_ -notmatch "^- (feat|fix)(\(.*?\))?:" }) -join "`n"
+
+          $highlights = ""
+          if ((git cat-file -t $tag 2>$null) -eq "tag") {
+            $tagMsg = (git for-each-ref "refs/tags/$tag" --format="%(contents)" | Out-String).Trim()
+            if ($tagMsg) {
+              $highlights = $tagMsg
+            }
+          }
+
+          $sha = ((Get-Content "release\SHA256SUMS.txt" -Raw) -split "\s+")[0]
+          $sections = @()
+          $sections += "## What's Changed in $tag"
+          if ($highlights) { $sections += $highlights }
+          if ($features) { $sections += "### New Features`n$features" }
+          if ($fixes)    { $sections += "### Bug Fixes`n$fixes" }
+          if ($others)   { $sections += "### Improvements & Maintenance`n$others" }
+
+          if ($prevTag) {
+            $sections += "**Full Changelog:** https://github.com/$($env:GITHUB_REPOSITORY)/compare/$prevTag...$tag"
+          }
+
+          $footer = @'
+          ---
+
+          ### Portable Binary Verification
+          - **File:** `AiPatch.exe` (Windows x64, portable single-file — no installer required)
+          - **SHA-256:** `__SHA__`
+
+          ```powershell
+          Get-FileHash .\AiPatch.exe -Algorithm SHA256
+          ```
+          '@.Replace('__SHA__', $sha)
+          $sections += $footer
+
+          ($sections -join "`n`n") | Set-Content -Path "release\NOTES.md" -Encoding utf8
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
-          body: |
-            ## AiPatch Portable Release
-
-            Drop `AiPatch.exe` into any project folder and run — no installation required.
-
-            ### Verify SHA-256 Checksum (PowerShell)
-            ```powershell
-            Get-FileHash .\AiPatch.exe -Algorithm SHA256
-            ```
-            Compare the output with `SHA256SUMS.txt`.
+          body_path: release/NOTES.md
           files: |
             release/AiPatch.exe
             release/SHA256SUMS.txt

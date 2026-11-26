@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use std::fs;
-use std::io;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
@@ -130,8 +130,11 @@ pub fn check_app_update() -> Result<Option<ReleaseInfo>, String> {
     }))
 }
 
-/// Downloads, verifies PE magic bytes, performs a zero-.bat in-place EXE swap, and relaunches
-pub fn download_and_replace_exe(download_url: &str) -> Result<(), String> {
+/// Downloads with live progress callback, verifies PE magic bytes, performs a zero-.bat in-place EXE swap, and relaunches
+pub fn download_and_replace_exe<F>(download_url: &str, mut on_progress: F) -> Result<(), String>
+where
+    F: FnMut(u64, Option<u64>),
+{
     let current_exe =
         std::env::current_exe().map_err(|e| format!("Cannot locate current executable: {e}"))?;
     let new_exe = with_appended_ext(&current_exe, "new");
@@ -144,12 +147,40 @@ pub fn download_and_replace_exe(download_url: &str) -> Result<(), String> {
         .call()
         .map_err(|e| format!("Download failed: {e}"))?;
 
+    let total_bytes = resp
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok());
+
     {
         let mut reader = resp.into_body().into_reader();
         let mut out_file = fs::File::create(&new_exe)
             .map_err(|e| format!("Cannot create temporary update file: {e}"))?;
-        io::copy(&mut reader, &mut out_file)
-            .map_err(|e| format!("Failed while downloading update: {e}"))?;
+        let mut buf = [0u8; 32 * 1024];
+        let mut downloaded: u64 = 0;
+        let mut last_reported: u64 = 0;
+        on_progress(0, total_bytes);
+
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("Failed while downloading update: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            out_file
+                .write_all(&buf[..n])
+                .map_err(|e| format!("Failed writing update file: {e}"))?;
+            downloaded += n as u64;
+            if downloaded.saturating_sub(last_reported) >= 64 * 1024
+                || total_bytes.is_some_and(|t| downloaded >= t)
+            {
+                on_progress(downloaded, total_bytes);
+                last_reported = downloaded;
+            }
+        }
+        on_progress(downloaded, total_bytes);
     }
 
     // Verify the downloaded payload is a valid Windows PE executable (MZ header)

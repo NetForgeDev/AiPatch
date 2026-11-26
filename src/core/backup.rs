@@ -187,7 +187,12 @@ pub fn list_snapshots(cfg: &AppConfig) -> Vec<BackupRecord> {
         }
     }
 
-    records.sort_by(|a, b| b.manifest.timestamp_secs.cmp(&a.manifest.timestamp_secs));
+    records.sort_by(|a, b| {
+        b.manifest
+            .timestamp_secs
+            .cmp(&a.manifest.timestamp_secs)
+            .then_with(|| b.manifest.id.cmp(&a.manifest.id))
+    });
     records
 }
 

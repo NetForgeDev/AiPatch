@@ -35,7 +35,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
         if let Some(rest) = line.strip_prefix("@@NEW ") {
             let path = clean_path(rest, line_no)?;
             i += 1;
-            let mut body = Vec::new();
+            let mut body: Vec<String> = Vec::new();
             let mut closed = false;
 
             while i < lines.len() {
@@ -44,7 +44,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                     i += 1;
                     break;
                 }
-                body.push(lines[i]);
+                body.push(unescape_directive_line(lines[i]));
                 i += 1;
             }
 
@@ -202,7 +202,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
 }
 
 fn collect_with_lines(lines: &[&str], i: &mut usize) -> (String, bool) {
-    let mut with_lines = Vec::new();
+    let mut with_lines: Vec<String> = Vec::new();
     while *i < lines.len() {
         let t = lines[*i].trim();
         if t == "@@END" {
@@ -212,7 +212,7 @@ fn collect_with_lines(lines: &[&str], i: &mut usize) -> (String, bool) {
         if t == "@@FIND" || t.starts_with("@@LINE ") {
             return (with_lines.join("\n"), false);
         }
-        with_lines.push(lines[*i]);
+        with_lines.push(unescape_directive_line(lines[*i]));
         *i += 1;
     }
     (with_lines.join("\n"), false)
@@ -234,11 +234,26 @@ fn build_find_pattern(find_lines: &[&str], line_no: usize) -> Result<FindPattern
         .collect();
 
     match wildcard_positions.len() {
-        0 => Ok(FindPattern::Exact(find_lines.join("\n"))),
+        0 => {
+            let exact = find_lines
+                .iter()
+                .map(|l| unescape_directive_line(l))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(FindPattern::Exact(exact))
+        }
         1 => {
             let pos = wildcard_positions[0];
-            let start = find_lines[..pos].join("\n");
-            let end = find_lines[pos + 1..].join("\n");
+            let start = find_lines[..pos]
+                .iter()
+                .map(|l| unescape_directive_line(l))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let end = find_lines[pos + 1..]
+                .iter()
+                .map(|l| unescape_directive_line(l))
+                .collect::<Vec<_>>()
+                .join("\n");
             if start.trim().is_empty() || end.trim().is_empty() {
                 return Err(ParseError {
                     line: line_no,
@@ -285,6 +300,30 @@ fn parse_line_range(input: &str, line_no: usize) -> Result<(usize, usize), Parse
         }
         Ok((single, single))
     }
+}
+
+/// Unescapes literal \@@<KEYWORD> lines so files containing @@END/@@FIND can be patched safely
+fn unescape_directive_line(line: &str) -> String {
+    let trimmed = line.trim_start();
+    if let Some(after_slash) = trimmed.strip_prefix("\\@@") {
+        let is_keyword = after_slash == "END"
+            || after_slash == "FIND"
+            || after_slash == "WITH"
+            || after_slash == "..."
+            || after_slash.starts_with("NEW ")
+            || after_slash.starts_with("EDIT ")
+            || after_slash.starts_with("LINE ")
+            || after_slash.starts_with("DEL ")
+            || after_slash.starts_with("MOV ");
+        if is_keyword {
+            let leading_len = line.len() - trimmed.len();
+            let mut out = String::with_capacity(line.len() - 1);
+            out.push_str(&line[..leading_len]);
+            out.push_str(&trimmed[1..]);
+            return out;
+        }
+    }
+    line.to_string()
 }
 
 fn clean_path(raw: &str, line_no: usize) -> Result<String, ParseError> {
@@ -433,5 +472,15 @@ bar();
     #[test]
     fn ignores_normal_clipboard_text() {
         assert!(!is_likely_patch("Hello world, just copying normal text."));
+    }
+
+    #[test]
+    fn unescapes_literal_directive_lines() {
+        let input = "@@NEW doc.md\nExample:\n\\@@END\n@@END";
+        let doc = parse_patch(input, true).expect("should parse escaped @@END");
+        match &doc.operations[0] {
+            PatchOp::NewFile { content, .. } => assert_eq!(content, "Example:\n@@END"),
+            _ => panic!("Expected NewFile"),
+        }
     }
 }

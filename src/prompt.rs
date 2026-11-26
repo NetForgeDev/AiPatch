@@ -38,4 +38,4 @@ STRICT RULES:
 - For large changes (>150 lines or >4 files), split into parts: output Part 1 now, and write "Part 1/N — reply 'next' to continue." outside the code block.
 - For pure questions (no edits), answer briefly in the user's language without a patch block.
 
-Acknowledge with "Ready.""#;
+If no task is given yet, reply ONLY "Ready."; otherwise execute the task immediately."#;

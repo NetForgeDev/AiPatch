@@ -449,3 +449,27 @@ pub fn accent_swatch(
     }
     resp.on_hover_text(tooltip).clicked()
 }
+
+/// Crisp vector-painted clear icon button for search inputs (zero font glyph issues)
+pub fn icon_clear_button(ui: &mut egui::Ui, p: &FluentPalette) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(5), p.surface_hover);
+        }
+        let c = rect.center();
+        let r = 4.2;
+        let col = if resp.hovered() {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
+        let stroke = Stroke::new(1.5_f32, col);
+        ui.painter()
+            .line_segment([egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)], stroke);
+        ui.painter()
+            .line_segment([egui::pos2(c.x + r, c.y - r), egui::pos2(c.x - r, c.y + r)], stroke);
+    }
+    resp.on_hover_text("Clear search").clicked()
+}

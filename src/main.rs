@@ -24,10 +24,7 @@ fn main() -> eframe::Result<()> {
         centered: true,
         persist_window: false,
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!(
-                "AiPatch v{} — Portable AI Code Patcher",
-                updater::APP_VERSION
-            ))
+            .with_title(format!("AiPatch v{}", updater::APP_VERSION))
             .with_icon(app_icon)
             .with_inner_size([1100.0, 700.0])
             .with_min_inner_size([860.0, 540.0]),

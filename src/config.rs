@@ -68,11 +68,13 @@ pub struct AppConfig {
 
     // --- Portable Mode, Updates & Storage ---
     pub default_to_exe_dir: bool,
+    pub last_project_dir: Option<String>,
     pub storage_location: StorageLocation,
     pub check_updates_on_startup: bool,
 
     // --- Customizable Magic Prompt ---
     pub custom_prompt: Option<String>,
+    pub last_seen_builtin_prompt_hash: Option<u64>,
 
     // --- Context Packer (Send to AI) ---
     pub pack_include_line_numbers: bool,
@@ -105,10 +107,12 @@ impl Default for AppConfig {
             protect_self_executable: true,
 
             default_to_exe_dir: true,
+            last_project_dir: None,
             storage_location: StorageLocation::PortableNextToExe,
             check_updates_on_startup: true,
 
             custom_prompt: None,
+            last_seen_builtin_prompt_hash: None,
 
             pack_include_line_numbers: true,
             pack_max_file_size_kb: 256,
@@ -132,6 +136,16 @@ impl Default for AppConfig {
             ui_scale: 1.0,
         }
     }
+}
+
+/// Stable 64-bit FNV-1a hash used to detect built-in prompt changes across app updates
+pub fn prompt_hash(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in text.replace("\r\n", "\n").trim().as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
 }
 
 impl AppConfig {

@@ -690,7 +690,10 @@ fn replace_exact_or_fuzzy(
     }
 
     if !enable_fuzzy {
-        return Err("@@FIND block not found (exact match failed).".into());
+        return Err(format!(
+            "@@FIND block not found (exact match failed).{}",
+            suggest_closest_line(content, needle)
+        ));
     }
 
     // Fallback: line-trimmed whitespace-tolerant fuzzy matching
@@ -723,7 +726,10 @@ fn replace_exact_or_fuzzy(
             }
             Ok((out.join("\n"), "Fuzzy"))
         }
-        0 => Err("@@FIND block not found (even with fuzzy whitespace matching).".into()),
+        0 => Err(format!(
+            "@@FIND block not found (even with fuzzy whitespace matching).{}",
+            suggest_closest_line(content, needle)
+        )),
         k => Err(format!(
             "Ambiguous fuzzy @@FIND: matched {k} places. Add more context."
         )),
@@ -762,7 +768,10 @@ fn replace_wildcard_range(
     }
 
     if !enable_fuzzy {
-        return Err("@@... range anchors could not be matched exactly.".into());
+        return Err(format!(
+            "@@... range anchors could not be matched exactly.{}",
+            suggest_closest_line(content, start_anchor)
+        ));
     }
 
     // Fuzzy line-trimmed fallback for start and end anchors
@@ -772,16 +781,25 @@ fn replace_wildcard_range(
 
     let s_hits = find_trimmed_sequence(&lines, &s_lines, 0);
     if s_hits.len() != 1 {
+        let hint = if s_hits.is_empty() {
+            suggest_closest_line(content, start_anchor)
+        } else {
+            String::new()
+        };
         return Err(format!(
-            "@@... start anchor matched {} places (expected 1).",
-            s_hits.len()
+            "@@... start anchor matched {} places (expected 1).{}",
+            s_hits.len(),
+            hint
         ));
     }
     let s_pos = s_hits[0];
     let search_from = s_pos + s_lines.len();
     let e_hits = find_trimmed_sequence(&lines, &e_lines, search_from);
     if e_hits.is_empty() {
-        return Err("@@... end anchor not found after start anchor.".into());
+        return Err(format!(
+            "@@... end anchor not found after start anchor (line {}).",
+            s_pos + 1
+        ));
     }
     let e_pos = e_hits[0]; // Nearest matching end anchor after start
 
@@ -795,6 +813,55 @@ fn replace_wildcard_range(
         out.push(l.to_string());
     }
     Ok((out.join("\n"), "Fuzzy Range @@..."))
+}
+
+/// Suggests the closest matching line in the target file when @@FIND fails (helps AI recover fast)
+fn suggest_closest_line(content: &str, needle: &str) -> String {
+    let query = needle
+        .lines()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    if query.len() < 3 {
+        return String::new();
+    }
+
+    let q_tokens: Vec<&str> = query
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|t| t.len() >= 3)
+        .collect();
+
+    let mut best_score = 0usize;
+    let mut best_line_no = 0usize;
+    let mut best_text = "";
+
+    for (idx, line) in content.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut score = 0usize;
+        if trimmed.contains(query) || query.contains(trimmed) {
+            score += 50;
+        }
+        for tok in &q_tokens {
+            if trimmed.contains(tok) {
+                score += tok.len();
+            }
+        }
+        if score > best_score {
+            best_score = score;
+            best_line_no = idx + 1;
+            best_text = trimmed;
+        }
+    }
+
+    if best_score >= 4 {
+        let short: String = best_text.chars().take(55).collect();
+        format!(" Closest line ~L{best_line_no}: `{short}` (file may have changed; use 'Copy File & Error for AI').")
+    } else {
+        " File may have changed since AI last read it — click 'Copy File & Error for AI' to fix.".into()
+    }
 }
 
 /// Finds the end anchor aligned to full line boundaries to preserve indentation accuracy
