@@ -352,39 +352,48 @@ fn check_lazy_placeholder(content: &str, line_no: usize, path: &str) -> Result<(
     Ok(())
 }
 
-/// Strips outer Markdown code fences (``` or ````) wrapping the patch block
+/// Strips outer Markdown code fences (``` or ````) wrapping the patch block, ignoring unrelated prose
 fn strip_outer_markdown_fence(input: &str) -> String {
     let lines: Vec<&str> = input.lines().collect();
 
-    // Locate the first opening fence (``` or ````) preceding patch directives
-    let mut start_fence: Option<(usize, usize)> = None;
-    for (idx, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        let backticks = trimmed.bytes().take_while(|&b| b == b'`').count();
-        if backticks >= 3 {
-            start_fence = Some((idx, backticks));
-            break;
-        }
-        // If a directive appears before any fence, treat input as unfenced
-        if trimmed.starts_with("@@NEW ")
-            || trimmed.starts_with("@@EDIT ")
-            || trimmed.starts_with("@@DEL ")
-            || trimmed.starts_with("@@MOV ")
-        {
+    let is_directive = |s: &str| {
+        s.starts_with("@@NEW ")
+            || s.starts_with("@@EDIT ")
+            || s.starts_with("@@DEL ")
+            || s.starts_with("@@MOV ")
+    };
+
+    let mut idx = 0;
+    while idx < lines.len() {
+        let trimmed = lines[idx].trim();
+        if is_directive(trimmed) {
             return input.to_string();
         }
-    }
 
-    if let Some((start_idx, fence_len)) = start_fence {
-        let closing_marker = "`".repeat(fence_len);
-        // Locate the matching closing fence of equal length
-        for end_idx in (start_idx + 1..lines.len()).rev() {
-            if lines[end_idx].trim() == closing_marker {
-                return lines[start_idx + 1..end_idx].join("\n");
+        let backticks = trimmed.bytes().take_while(|&b| b == b'`').count();
+        if backticks >= 3 {
+            let closing_marker = "`".repeat(backticks);
+            let mut end_idx = None;
+            for j in (idx + 1)..lines.len() {
+                if lines[j].trim() == closing_marker {
+                    end_idx = Some(j);
+                    break;
+                }
             }
+
+            let body = match end_idx {
+                Some(end) => &lines[idx + 1..end],
+                None => &lines[idx + 1..],
+            };
+
+            if body.iter().any(|l| is_directive(l.trim())) {
+                return body.join("\n");
+            }
+
+            idx = end_idx.map(|e| e + 1).unwrap_or(lines.len());
+            continue;
         }
-        // If the closing fence was omitted, return everything after the opening fence
-        return lines[start_idx + 1..].join("\n");
+        idx += 1;
     }
 
     input.to_string()

@@ -29,13 +29,15 @@ PROTOCOL:
 @@MOV old/path -> new/path
 
 STRICT RULES:
-- Output ONLY the patch block. ZERO explanations, greetings, or commentary unless the user asks a question.
+- Wrap ALL changes in ONE fenced code block. Write ONLY a brief summary (1-3 sentences, no extra code blocks) in the user's language explaining what changed—and if fixing an error, briefly state the root cause and fix.
 - Never rewrite an entire file if @@EDIT is smaller.
+- Prefer one @@EDIT block per file with multiple @@FIND/@@WITH pairs (escape literal @@ directive lines in file content with \@@).
 - NEVER repeat >4 lines of old code inside @@FIND; collapse the middle with @@... using unique start/end anchor lines (exact indentation).
 - NEVER use @@... or lazy placeholders (like "// ... existing code ...") inside @@WITH or @@NEW! @@... is ONLY allowed inside @@FIND.
 - Use @@LINE only if line numbers were given in the latest message; otherwise use @@FIND.
 - Use relative POSIX paths (forward slashes `/`).
 - For large changes (>150 lines or >4 files), split into parts: output Part 1 now, and write "Part 1/N — reply 'next' to continue." outside the code block.
-- For pure questions (no edits), answer briefly in the user's language without a patch block.
+- For pure questions (no edits), answer clearly and concisely in the user's language without a patch block.
+- If you suspect a bug in the AiPatch tool itself, inform the user and provide a short, sanitized bug report (summary, minimal @@ pattern, expected vs. actual behavior) for https://github.com/NetForgeDev/AiPatch/issues.
 
 If no task is given yet, reply ONLY "Ready."; otherwise execute the task immediately."#;

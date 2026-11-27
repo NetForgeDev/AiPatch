@@ -2,6 +2,7 @@ use crate::config::AppConfig;
 use crate::core::backup::{self, BackupRecord, OperationRecord};
 use crate::core::model::{EditBlock, EditTarget, FindPattern, PatchDocument, PatchOp};
 use crate::core::parser;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -62,17 +63,27 @@ pub struct ApplyReport {
     pub errors: Vec<String>,
 }
 
-/// Builds a full in-memory dry-run preview without modifying any files on disk
+/// Builds a full in-memory dry-run preview without modifying any files on disk.
+/// Maintains a virtual file overlay so multiple @@EDIT / @@NEW / @@MOV ops targeting the same file stack cleanly.
 pub fn build_plan(doc: &PatchDocument, project_root: &Path, cfg: &AppConfig) -> PatchPlan {
     let mut previews = Vec::new();
     let mut has_errors = false;
+    let mut virtual_files: HashMap<PathBuf, Option<String>> = HashMap::new();
 
     for op in &doc.operations {
         let preview = match op {
-            PatchOp::NewFile { path, content } => preview_new(path, content, project_root, cfg),
-            PatchOp::EditFile { path, blocks } => preview_edit(path, blocks, project_root, cfg),
-            PatchOp::Delete { path } => preview_delete(path, project_root, cfg),
-            PatchOp::Move { from, to } => preview_move(from, to, project_root, cfg),
+            PatchOp::NewFile { path, content } => {
+                preview_new(path, content, project_root, cfg, &mut virtual_files)
+            }
+            PatchOp::EditFile { path, blocks } => {
+                preview_edit(path, blocks, project_root, cfg, &mut virtual_files)
+            }
+            PatchOp::Delete { path } => {
+                preview_delete(path, project_root, cfg, &mut virtual_files)
+            }
+            PatchOp::Move { from, to } => {
+                preview_move(from, to, project_root, cfg, &mut virtual_files)
+            }
         };
         if matches!(preview.status, OpStatus::Error(_)) {
             has_errors = true;
@@ -382,7 +393,13 @@ fn same_path_loose(a: &Path, b: &Path) -> bool {
     }
 }
 
-fn preview_new(rel_path: &str, content: &str, project_root: &Path, cfg: &AppConfig) -> OpPreview {
+fn preview_new(
+    rel_path: &str,
+    content: &str,
+    project_root: &Path,
+    cfg: &AppConfig,
+    virtual_files: &mut HashMap<PathBuf, Option<String>>,
+) -> OpPreview {
     match resolve_safe_path(project_root, rel_path, cfg) {
         Err(e) => OpPreview {
             badge: "NEW",
@@ -394,12 +411,20 @@ fn preview_new(rel_path: &str, content: &str, project_root: &Path, cfg: &AppConf
             action: None,
         },
         Ok(abs_path) => {
-            let exists = abs_path.exists();
-            let old_text = if exists {
-                fs::read_to_string(&abs_path).unwrap_or_default()
-            } else {
-                String::new()
+            let (exists, old_text) = match virtual_files.get(&abs_path) {
+                Some(Some(cached)) => (true, cached.clone()),
+                Some(None) => (false, String::new()),
+                None => {
+                    let ex = abs_path.exists();
+                    let txt = if ex {
+                        fs::read_to_string(&abs_path).unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    (ex, txt)
+                }
             };
+
             let is_crlf = cfg.preserve_line_endings && old_text.contains("\r\n");
             let final_content = if is_crlf {
                 content.replace('\n', "\r\n")
@@ -410,6 +435,8 @@ fn preview_new(rel_path: &str, content: &str, project_root: &Path, cfg: &AppConf
             let diff = compute_diff(&old_text.replace("\r\n", "\n"), content);
             let added = diff.iter().filter(|l| matches!(l, DiffLine::Added(_))).count();
             let removed = diff.iter().filter(|l| matches!(l, DiffLine::Removed(_))).count();
+
+            virtual_files.insert(abs_path.clone(), Some(final_content.clone()));
 
             OpPreview {
                 badge: "NEW",
@@ -439,6 +466,7 @@ fn preview_edit(
     blocks: &[EditBlock],
     project_root: &Path,
     cfg: &AppConfig,
+    virtual_files: &mut HashMap<PathBuf, Option<String>>,
 ) -> OpPreview {
     let abs_path = match resolve_safe_path(project_root, rel_path, cfg) {
         Ok(p) => p,
@@ -455,19 +483,35 @@ fn preview_edit(
         }
     };
 
-    let raw_old = match fs::read_to_string(&abs_path) {
-        Ok(s) => s,
-        Err(e) => {
+    let raw_old = match virtual_files.get(&abs_path) {
+        Some(Some(cached)) => cached.clone(),
+        Some(None) => {
             return OpPreview {
                 badge: "EDIT",
                 title: rel_path.into(),
-                status: OpStatus::Error(format!("Cannot read file: {e}")),
+                status: OpStatus::Error(
+                    "File was deleted by an earlier operation in this patch.".into(),
+                ),
                 added_lines: 0,
                 removed_lines: 0,
                 diff_lines: vec![],
                 action: None,
             }
         }
+        None => match fs::read_to_string(&abs_path) {
+            Ok(s) => s,
+            Err(e) => {
+                return OpPreview {
+                    badge: "EDIT",
+                    title: rel_path.into(),
+                    status: OpStatus::Error(format!("Cannot read file: {e}")),
+                    added_lines: 0,
+                    removed_lines: 0,
+                    diff_lines: vec![],
+                    action: None,
+                }
+            }
+        },
     };
 
     let was_crlf = cfg.preserve_line_endings && raw_old.contains("\r\n");
@@ -483,6 +527,8 @@ fn preview_edit(
             let diff = compute_diff(&old_lf, &new_lf);
             let added = diff.iter().filter(|l| matches!(l, DiffLine::Added(_))).count();
             let removed = diff.iter().filter(|l| matches!(l, DiffLine::Removed(_))).count();
+
+            virtual_files.insert(abs_path.clone(), Some(final_content.clone()));
 
             OpPreview {
                 badge: "EDIT",
@@ -512,7 +558,12 @@ fn preview_edit(
     }
 }
 
-fn preview_delete(rel_path: &str, project_root: &Path, cfg: &AppConfig) -> OpPreview {
+fn preview_delete(
+    rel_path: &str,
+    project_root: &Path,
+    cfg: &AppConfig,
+    virtual_files: &mut HashMap<PathBuf, Option<String>>,
+) -> OpPreview {
     if !cfg.allow_file_deletion {
         return OpPreview {
             badge: "DEL",
@@ -535,7 +586,12 @@ fn preview_delete(rel_path: &str, project_root: &Path, cfg: &AppConfig) -> OpPre
             action: None,
         },
         Ok(abs_path) => {
-            if !abs_path.exists() {
+            let exists = match virtual_files.get(&abs_path) {
+                Some(Some(_)) => true,
+                Some(None) => false,
+                None => abs_path.exists(),
+            };
+            if !exists {
                 return OpPreview {
                     badge: "DEL",
                     title: rel_path.into(),
@@ -546,11 +602,14 @@ fn preview_delete(rel_path: &str, project_root: &Path, cfg: &AppConfig) -> OpPre
                     action: None,
                 };
             }
+            let is_dir = abs_path.is_dir();
+            virtual_files.insert(abs_path.clone(), None);
+
             OpPreview {
                 badge: "DEL",
                 title: rel_path.into(),
                 status: OpStatus::Ready {
-                    note: if abs_path.is_dir() {
+                    note: if is_dir {
                         "Will delete directory".into()
                     } else {
                         "Will delete file".into()
@@ -568,7 +627,13 @@ fn preview_delete(rel_path: &str, project_root: &Path, cfg: &AppConfig) -> OpPre
     }
 }
 
-fn preview_move(from: &str, to: &str, project_root: &Path, cfg: &AppConfig) -> OpPreview {
+fn preview_move(
+    from: &str,
+    to: &str,
+    project_root: &Path,
+    cfg: &AppConfig,
+    virtual_files: &mut HashMap<PathBuf, Option<String>>,
+) -> OpPreview {
     let title = format!("{from} -> {to}");
     if !cfg.allow_file_move {
         return OpPreview {
@@ -611,16 +676,44 @@ fn preview_move(from: &str, to: &str, project_root: &Path, cfg: &AppConfig) -> O
         }
     };
 
-    if !from_abs.exists() {
-        return OpPreview {
-            badge: "MOV",
-            title,
-            status: OpStatus::Error(format!("Source '{from}' does not exist.")),
-            added_lines: 0,
-            removed_lines: 0,
-            diff_lines: vec![],
-            action: None,
-        };
+    let cached_content = match virtual_files.get(&from_abs) {
+        Some(Some(txt)) => Some(txt.clone()),
+        Some(None) => {
+            return OpPreview {
+                badge: "MOV",
+                title,
+                status: OpStatus::Error(format!(
+                    "Source '{from}' was deleted by an earlier operation."
+                )),
+                added_lines: 0,
+                removed_lines: 0,
+                diff_lines: vec![],
+                action: None,
+            }
+        }
+        None => {
+            if !from_abs.exists() {
+                return OpPreview {
+                    badge: "MOV",
+                    title,
+                    status: OpStatus::Error(format!("Source '{from}' does not exist.")),
+                    added_lines: 0,
+                    removed_lines: 0,
+                    diff_lines: vec![],
+                    action: None,
+                };
+            }
+            if from_abs.is_file() {
+                fs::read_to_string(&from_abs).ok()
+            } else {
+                None
+            }
+        }
+    };
+
+    virtual_files.insert(from_abs.clone(), None);
+    if let Some(txt) = cached_content {
+        virtual_files.insert(to_abs.clone(), Some(txt));
     }
 
     OpPreview {
@@ -1226,6 +1319,46 @@ brand new
         assert!(err.contains("no longer match"));
 
         let _ = fs::remove_dir_all(&snap.dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multiple_edit_ops_on_same_file_keep_all_edits() {
+        let dir = temp_test_dir("multi_same_file");
+        let file = dir.join("app.js");
+        fs::write(&file, "const a = 1;\nconst b = 2;\nconst c = 3;\n").unwrap();
+
+        let patch = [
+            "@@EDIT app.js",
+            "@@FIND",
+            "const a = 1;",
+            "@@WITH",
+            "const a = 10;",
+            "const isUserScrolling = false;",
+            "@@END",
+            "",
+            "@@EDIT app.js",
+            "@@FIND",
+            "const c = 3;",
+            "@@WITH",
+            "const c = 30;",
+            "@@END",
+        ]
+        .join("\n");
+
+        let doc = parse_patch(&patch, true).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.enable_backup_undo = false;
+
+        let plan = build_plan(&doc, &dir, &cfg);
+        assert!(!plan.has_errors);
+        apply_plan(&plan, &patch, &dir, &cfg).unwrap();
+
+        let final_txt = fs::read_to_string(&file).unwrap();
+        assert!(final_txt.contains("const a = 10;"));
+        assert!(final_txt.contains("const isUserScrolling = false;"));
+        assert!(final_txt.contains("const c = 30;"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
