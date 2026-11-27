@@ -50,11 +50,12 @@ When coding with web AI chats (ChatGPT, Claude, Gemini, DeepSeek), the biggest w
 - **100% Language & File-Format Agnostic:** Works with Rust, Python, JavaScript/TypeScript, C++, Go, HTML/CSS, JSON, SQL, Markdown, and any text file.
 - **Portable Single `.exe`:** No installer, no Electron, no WebView2 bloat. Drop `AiPatch.exe` directly into any existing or empty project folder.
 - **Smart Clipboard Auto-Watch:** Automatically detects valid `@@` patch blocks the instant you hit Copy in your browser (with optional **Zero-Click Auto-Apply** mode).
-- **Zero-Repeat Large Edits:** Supports `@@...` start/end anchor wildcards and bottom-to-top `@@LINE` edits so the AI never wastes tokens repeating old code.
-- **Context Packer (Send Project to AI):** Pick files with live token estimates and copy them with compact line numbers (`1| code...`) ready for AI.
-- **Safety First:** Path-traversal sandbox, self-executable protection, Anti-Lazy AI guard, CRLF/LF preservation, smart fuzzy whitespace fallback, and **Full Backup History & 1-Click Undo** with a **Side-by-Side Before/After Inspector**.
-- **Windows 11 Fluent Design 2:** Dark & Light themes, 7 customizable accent colors, native `Segoe UI` & `Cascadia Mono` typography, and `Always on Top` mode.
-- **Clean Self-Updater & Independent Prompt Updates:** Silently checks GitHub Releases for app updates (in-place `.exe` swap with zero `.bat` files) and lets you update `PROMPT.md` independently without redownloading the app.
+- **Selective Patch Applier & AI Error Recovery:** Search operations, include/skip individual changes before applying, inspect multi-hunk colored diffs, edit patches in a syntax-highlighted **Raw Editor**, or click **`Copy File & Error for AI`** on any conflict to get an instant fix.
+- **Zero-Repeat Large Edits:** Supports `@@...` start/end anchor wildcards, bottom-to-top `@@LINE` edits, and literal `\@@` escaping so the AI never wastes tokens repeating old code.
+- **Smart Context Packer:** Collapsible folder tree with **1-click tri-state folder selection**, advanced filter syntax (`*.ts`, `.rs$`, `^src/`, `!exclude`, `a,b` OR), live token estimates, project directory tree export, compact line numbers (`1| code...`), and **Save as `.txt`** for large contexts.
+- **Reversible History & Batch Undo / Re-apply:** Path-traversal sandbox, self-executable protection, Anti-Lazy AI guard, CRLF/LF preservation, smart fuzzy fallback, **Side-by-Side Before/After Inspector**, and chronological **Restore & Re-apply** (single or batch) with confirmation dialogs.
+- **Windows 11 Fluent Design 2:** Dark & Light themes, 7 customizable accent colors, responsive layout across window sizes, smooth UI scaling, native `Segoe UI` & `Cascadia Mono` typography, and `Always on Top` mode.
+- **Clean Self-Updater & Independent Prompt Updates:** Silently checks GitHub Releases with a live download progress bar (in-place `.exe` swap with zero `.bat` files) and lets you customize or update `PROMPT.md` independently without redownloading the app.
 
 ---
 

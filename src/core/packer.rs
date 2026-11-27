@@ -85,6 +85,99 @@ fn walk_dir(root: &Path, dir: &Path, cfg: &AppConfig, out: &mut Vec<ProjectFileI
     }
 }
 
+/// Advanced Context Pack filter supporting:
+/// - substrings (`player`)
+/// - wildcards (`*.gd`, `src/*.rs`, `*_test.gd`)
+/// - anchors (`^src/`, `.gd$`)
+/// - exclusions (`!*.uid`, `!.gd.uid`)
+/// - OR groups via comma (`*.gd, *.tscn`) and AND terms via spaces
+pub fn matches_pack_filter(rel_path: &str, raw_filter: &str) -> bool {
+    let trimmed = raw_filter.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    let path_lc = rel_path.to_lowercase();
+    let mut excludes: Vec<String> = Vec::new();
+    let mut positive_raw = String::new();
+
+    for token in trimmed.split_whitespace() {
+        if let Some(neg) = token.strip_prefix('!') {
+            let neg_clean = neg.trim_matches(',').trim();
+            if !neg_clean.is_empty() {
+                excludes.push(neg_clean.to_lowercase());
+            }
+        } else {
+            if !positive_raw.is_empty() {
+                positive_raw.push(' ');
+            }
+            positive_raw.push_str(token);
+        }
+    }
+
+    if excludes.iter().any(|ex| match_single_term(&path_lc, ex)) {
+        return false;
+    }
+
+    let positive_trimmed = positive_raw.trim().trim_matches(',').trim();
+    if positive_trimmed.is_empty() {
+        return true;
+    }
+
+    positive_trimmed.split(',').any(|clause| {
+        let terms: Vec<&str> = clause.split_whitespace().filter(|t| !t.is_empty()).collect();
+        !terms.is_empty()
+            && terms
+                .iter()
+                .all(|term| match_single_term(&path_lc, &term.to_lowercase()))
+    })
+}
+
+fn match_single_term(path_lc: &str, term: &str) -> bool {
+    if let Some(inner) = term.strip_prefix('^') {
+        if let Some(exact) = inner.strip_suffix('$') {
+            return path_lc == exact;
+        }
+        return path_lc.starts_with(inner);
+    }
+    if let Some(suffix) = term.strip_suffix('$') {
+        return path_lc.ends_with(suffix);
+    }
+    if term.contains('*') || term.contains('?') {
+        return glob_match(term, path_lc);
+    }
+    path_lc.contains(term)
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_pi, mut star_ti) = (None, 0usize);
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
 /// Builds a compact ASCII/UTF-8 directory tree of the project (respecting ignore patterns)
 pub fn build_project_tree(root: &Path, cfg: &AppConfig) -> String {
     let root_name = root
@@ -281,5 +374,24 @@ mod tests {
         assert!(packed.contains("1| fn main() {}"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn advanced_pack_filter_separates_gd_from_gd_uid() {
+        assert!(matches_pack_filter("scripts/player.gd", "*.gd"));
+        assert!(!matches_pack_filter("scripts/player.gd.uid", "*.gd"));
+
+        assert!(matches_pack_filter("scripts/player.gd", ".gd$"));
+        assert!(!matches_pack_filter("scripts/player.gd.uid", ".gd$"));
+
+        assert!(matches_pack_filter("scripts/player.gd", ".gd !.uid"));
+        assert!(!matches_pack_filter("scripts/player.gd.uid", ".gd !.uid"));
+
+        assert!(matches_pack_filter("scenes/main.tscn", "*.gd, *.tscn"));
+        assert!(matches_pack_filter("scripts/player.gd", "*.gd, *.tscn"));
+        assert!(!matches_pack_filter("scripts/player.gd.uid", "*.gd, *.tscn"));
+
+        assert!(matches_pack_filter("scripts/enemy.gd", "^scripts/ *.gd !player"));
+        assert!(!matches_pack_filter("scripts/player.gd", "^scripts/ *.gd !player"));
     }
 }

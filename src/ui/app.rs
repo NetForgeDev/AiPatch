@@ -1630,9 +1630,8 @@ impl AiPatchApp {
                         }
                     }
                     if ui.button("Select Visible").clicked() {
-                        let q = self.file_filter.to_lowercase();
                         for f in &mut self.project_files {
-                            if q.is_empty() || f.rel_path.to_lowercase().contains(&q) {
+                            if packer::matches_pack_filter(&f.rel_path, &self.file_filter) {
                                 f.selected = true;
                             }
                         }
@@ -1650,9 +1649,8 @@ impl AiPatchApp {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Select Visible").clicked() {
-                    let q = self.file_filter.to_lowercase();
                     for f in &mut self.project_files {
-                        if q.is_empty() || f.rel_path.to_lowercase().contains(&q) {
+                        if packer::matches_pack_filter(&f.rel_path, &self.file_filter) {
                             f.selected = true;
                         }
                     }
@@ -1682,9 +1680,12 @@ impl AiPatchApp {
                     let w = (avail_w - 465.0 - clear_w).clamp(160.0, 380.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut self.file_filter)
-                            .hint_text("Type filename or folder...")
+                            .hint_text("Filter: name, *.ts, .rs$, *.js,*.css, !*.test.ts")
                             .margin(Margin::symmetric(10, 6))
                             .desired_width(w),
+                    )
+                    .on_hover_text(
+                        "Advanced Filter Syntax:\n• *.ts  — exact extension (excludes .d.ts / .test.ts)\n• .rs$ / ^src/  — ends with / starts with\n• *.ts, *.json  — match either (OR)\n• !test  — exclude matching files\n• src/ *.rs  — match both (AND)",
                     );
                     if !self.file_filter.is_empty() && theme::icon_clear_button(ui, p) {
                         self.file_filter.clear();
@@ -1720,9 +1721,12 @@ impl AiPatchApp {
                     let w = (ui.available_width() - clear_w - 6.0).max(120.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut self.file_filter)
-                            .hint_text("Type filename or folder...")
+                            .hint_text("Filter: name, *.ts, .rs$, *.js,*.css, !*.test.ts")
                             .margin(Margin::symmetric(10, 6))
                             .desired_width(w),
+                    )
+                    .on_hover_text(
+                        "Advanced Filter Syntax:\n• *.ts  — exact extension (excludes .d.ts / .test.ts)\n• .rs$ / ^src/  — ends with / starts with\n• *.ts, *.json  — match either (OR)\n• !test  — exclude matching files\n• src/ *.rs  — match both (AND)",
                     );
                     if !self.file_filter.is_empty() && theme::icon_clear_button(ui, p) {
                         self.file_filter.clear();
@@ -1764,12 +1768,11 @@ impl AiPatchApp {
             .map(|f| f.est_tokens)
             .sum();
 
-        let q = self.file_filter.to_lowercase();
         let visible_indices: Vec<usize> = self
             .project_files
             .iter()
             .enumerate()
-            .filter(|(_, f)| q.is_empty() || f.rel_path.to_lowercase().contains(&q))
+            .filter(|(_, f)| packer::matches_pack_filter(&f.rel_path, &self.file_filter))
             .map(|(idx, _)| idx)
             .collect();
 
@@ -1781,7 +1784,7 @@ impl AiPatchApp {
         tree.flatten(
             "",
             0,
-            !q.is_empty(),
+            !self.file_filter.trim().is_empty(),
             &self.collapsed_pack_folders,
             &self.project_files,
             &mut pack_rows,
