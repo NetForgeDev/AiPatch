@@ -13,6 +13,8 @@ pub enum EditTarget {
     InsertAfter(String),
     /// Insert new lines immediately before the matched anchor lines (no anchor repetition in @@WITH)
     InsertBefore(String),
+    /// Inline single-line substitution (`@@SUB old @@> new` or `@@SUB* old @@> new` for all occurrences)
+    Sub { old: String, replace_all: bool },
     /// Inclusive 1-based line range (start..=end)
     LineRange { start: usize, end: usize },
 }

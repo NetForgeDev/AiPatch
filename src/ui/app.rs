@@ -1152,135 +1152,145 @@ impl AiPatchApp {
                                             Stroke::NONE
                                         };
 
-                                        egui::Frame::new()
+                                        let mut prepared = egui::Frame::new()
                                             .fill(row_fill)
                                             .stroke(row_stroke)
                                             .corner_radius(CornerRadius::same(6))
-                                            .inner_margin(Margin::symmetric(8, 4))
-                                            .show(ui, |ui| {
-                                                ui.set_min_width(ui.available_width());
-                                                let mut row_clicked = false;
-                                                let mut row_hovered = false;
+                                            .inner_margin(Margin::symmetric(8, 5))
+                                            .begin(ui);
 
-                                                ui.horizontal(|ui| {
-                                                    if is_active {
-                                                        ui.label(
-                                                            RichText::new("●")
-                                                                .color(p.accent)
-                                                                .size(10.0),
-                                                        );
-                                                    }
-                                                    let name_resp = ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(&folder_name)
-                                                                .strong()
-                                                                .size(13.0)
-                                                                .color(if exists {
-                                                                    p.text_primary
-                                                                } else {
-                                                                    p.text_secondary
-                                                                }),
-                                                        )
-                                                        .selectable(false)
-                                                        .sense(egui::Sense::click()),
-                                                    );
-                                                    row_clicked |= name_resp.clicked();
-                                                    row_hovered |= name_resp.hovered();
-
-                                                    if !exists {
-                                                        ui.label(
-                                                            RichText::new("(missing)")
-                                                                .color(p.danger)
-                                                                .size(11.0),
-                                                        );
-                                                    }
-
-                                                    if !is_active {
-                                                        ui.with_layout(
-                                                            egui::Layout::right_to_left(
-                                                                egui::Align::Center,
-                                                            ),
-                                                            |ui| {
-                                                                let (x_rect, x_resp) =
-                                                                    ui.allocate_exact_size(
-                                                                        Vec2::splat(18.0),
-                                                                        egui::Sense::click(),
-                                                                    );
-                                                                if x_resp.hovered() {
-                                                                    ui.ctx().set_cursor_icon(
-                                                                        egui::CursorIcon::PointingHand,
-                                                                    );
-                                                                }
-                                                                if ui.is_rect_visible(x_rect) {
-                                                                    let c = x_rect.center();
-                                                                    let r = 3.5;
-                                                                    let col = if x_resp.hovered() {
-                                                                        p.danger
-                                                                    } else {
-                                                                        p.text_secondary
-                                                                    };
-                                                                    let st = Stroke::new(1.4_f32, col);
-                                                                    ui.painter().line_segment(
-                                                                        [
-                                                                            egui::pos2(c.x - r, c.y - r),
-                                                                            egui::pos2(c.x + r, c.y + r),
-                                                                        ],
-                                                                        st,
-                                                                    );
-                                                                    ui.painter().line_segment(
-                                                                        [
-                                                                            egui::pos2(c.x + r, c.y - r),
-                                                                            egui::pos2(c.x - r, c.y + r),
-                                                                        ],
-                                                                        st,
-                                                                    );
-                                                                }
-                                                                if x_resp
-                                                                    .on_hover_text(
-                                                                        "Remove from recent list",
-                                                                    )
-                                                                    .clicked()
-                                                                {
-                                                                    remove_entry =
-                                                                        Some(path_str.clone());
-                                                                }
-                                                            },
-                                                        );
-                                                    }
-                                                });
-
-                                                let path_resp = ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(path_str)
-                                                            .monospace()
-                                                            .size(11.0)
-                                                            .color(p.text_secondary),
-                                                    )
-                                                    .truncate()
-                                                    .selectable(false)
-                                                    .sense(egui::Sense::click()),
-                                                );
-                                                row_clicked |= path_resp.clicked();
-                                                row_hovered |= path_resp.hovered();
-
-                                                if row_hovered {
-                                                    ui.ctx().set_cursor_icon(
-                                                        egui::CursorIcon::PointingHand,
+                                        {
+                                            let cui = &mut prepared.content_ui;
+                                            cui.set_min_width(cui.available_width());
+                                            cui.horizontal(|ui| {
+                                                if is_active {
+                                                    ui.label(
+                                                        RichText::new("●")
+                                                            .color(p.accent)
+                                                            .size(10.0),
                                                     );
                                                 }
-                                                if row_clicked && !is_active {
-                                                    if exists {
-                                                        switch_to = Some(pb);
-                                                    } else {
-                                                        self.notify(
-                                                            format!(
-                                                                "Folder no longer exists: {path_str}"
-                                                            ),
-                                                            true,
-                                                        );
-                                                    }
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&folder_name)
+                                                            .strong()
+                                                            .size(13.0)
+                                                            .color(if exists {
+                                                                p.text_primary
+                                                            } else {
+                                                                p.text_secondary
+                                                            }),
+                                                    )
+                                                    .selectable(false),
+                                                );
+                                                if !exists {
+                                                    ui.label(
+                                                        RichText::new("(missing)")
+                                                            .color(p.danger)
+                                                            .size(11.0),
+                                                    );
                                                 }
                                             });
+
+                                            // Reserve space on the right for the remove 'x' icon on inactive rows
+                                            let path_max_w = if is_active {
+                                                cui.available_width()
+                                            } else {
+                                                (cui.available_width() - 24.0).max(80.0)
+                                            };
+                                            cui.allocate_ui_with_layout(
+                                                Vec2::new(path_max_w, 16.0),
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(path_str)
+                                                                .monospace()
+                                                                .size(11.0)
+                                                                .color(p.text_secondary),
+                                                        )
+                                                        .truncate()
+                                                        .selectable(false),
+                                                    );
+                                                },
+                                            );
+                                        }
+
+                                        let card_resp = prepared.allocate_space(ui);
+                                        let card_hit = ui.interact(
+                                            card_resp.rect,
+                                            ui.id().with("proj_card_hit"),
+                                            egui::Sense::click(),
+                                        );
+
+                                        let mut x_hovered = false;
+                                        let mut x_clicked = false;
+                                        let x_rect = egui::Rect::from_center_size(
+                                            egui::pos2(
+                                                card_resp.rect.right() - 16.0,
+                                                card_resp.rect.center().y,
+                                            ),
+                                            Vec2::splat(20.0),
+                                        );
+
+                                        if !is_active {
+                                            let x_resp = ui
+                                                .interact(
+                                                    x_rect,
+                                                    ui.id().with("proj_card_rm"),
+                                                    egui::Sense::click(),
+                                                )
+                                                .on_hover_text("Remove from recent list");
+                                            x_hovered = x_resp.hovered();
+                                            x_clicked = x_resp.clicked();
+                                        }
+
+                                        if !is_active && card_hit.hovered() && !x_hovered {
+                                            prepared.frame.fill = p.surface_hover;
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        } else if x_hovered {
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+
+                                        prepared.paint(ui);
+
+                                        if !is_active && ui.is_rect_visible(x_rect) {
+                                            let c = x_rect.center();
+                                            let r = 3.5;
+                                            let col = if x_hovered {
+                                                p.danger
+                                            } else {
+                                                p.text_secondary
+                                            };
+                                            let st = Stroke::new(1.4_f32, col);
+                                            ui.painter().line_segment(
+                                                [
+                                                    egui::pos2(c.x - r, c.y - r),
+                                                    egui::pos2(c.x + r, c.y + r),
+                                                ],
+                                                st,
+                                            );
+                                            ui.painter().line_segment(
+                                                [
+                                                    egui::pos2(c.x + r, c.y - r),
+                                                    egui::pos2(c.x - r, c.y + r),
+                                                ],
+                                                st,
+                                            );
+                                        }
+
+                                        if x_clicked {
+                                            remove_entry = Some(path_str.clone());
+                                        } else if card_hit.clicked() && !is_active {
+                                            if exists {
+                                                switch_to = Some(pb);
+                                            } else {
+                                                self.notify(
+                                                    format!("Folder no longer exists: {path_str}"),
+                                                    true,
+                                                );
+                                            }
+                                        }
                                         ui.add_space(3.0);
                                     });
                                 }
@@ -1453,6 +1463,9 @@ impl AiPatchApp {
                             .color(p.text_secondary),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Close Raw Editor").clicked() {
+                            self.show_raw_editor = false;
+                        }
                         ui.label(
                             RichText::new(format!("{} line(s)", self.raw_input.lines().count()))
                                 .size(11.5)
@@ -1504,6 +1517,8 @@ impl AiPatchApp {
                             || t == "@@BEFORE"
                             || t == "@@WITH"
                             || t == "@@..."
+                            || t.starts_with("@@SUB ")
+                            || t.starts_with("@@SUB* ")
                             || t.starts_with("@@LINE ")
                             || t.starts_with("@@FROM ")
                         {
@@ -1936,8 +1951,13 @@ impl AiPatchApp {
                     if ui.add(theme::primary_button("Paste Clipboard", p)).clicked() {
                         self.paste_patch_from_clipboard();
                     }
-                    if ui.button("Open Raw Editor").clicked() {
-                        self.show_raw_editor = true;
+                    let raw_btn_lbl = if self.show_raw_editor {
+                        "Close Raw Editor"
+                    } else {
+                        "Open Raw Editor"
+                    };
+                    if ui.button(raw_btn_lbl).clicked() {
+                        self.show_raw_editor = !self.show_raw_editor;
                     }
                 });
                 ui.add_space(28.0);
@@ -4525,7 +4545,7 @@ impl AiPatchApp {
                 ui.set_min_width(ui.available_width());
                 let rows = [
                     ("@@NEW path", "Create or overwrite any file (auto-creates parent folders)"),
-                    ("@@EDIT path", "Edit via @@FIND, @@AFTER / @@BEFORE (insert), @@..., or @@LINE"),
+                    ("@@EDIT path", "Edit via @@SUB[*] (inline), @@FIND, @@AFTER/@@BEFORE, @@..., or @@LINE"),
                     ("@@DEL path", "Safely delete files or folders inside project sandbox"),
                     ("@@MOV a -> b", "Move or rename files/folders without regenerating code"),
                     ("@@CPY a[:L1-L2] -> b", "Copy a full file/folder or extract a line slice to a new file"),

@@ -178,6 +178,22 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                         closed = true;
                         break;
                     }
+                } else if cur.starts_with("@@SUB* ") || cur.starts_with("@@SUB ") {
+                    let raw_line = lines[i].trim_start();
+                    let (replace_all, rest) = if let Some(r) = raw_line.strip_prefix("@@SUB* ") {
+                        (true, r)
+                    } else {
+                        (false, raw_line.strip_prefix("@@SUB ").unwrap_or(""))
+                    };
+                    let (old, new) = parse_sub_pair(rest, cur_line_no)?;
+                    if block_lazy_placeholders {
+                        check_lazy_placeholder(&new, cur_line_no, &path)?;
+                    }
+                    blocks.push(EditBlock {
+                        target: EditTarget::Sub { old, replace_all },
+                        replacement: new,
+                    });
+                    i += 1;
                 } else if let Some(range_str) = cur.strip_prefix("@@LINE ") {
                     let (start, end) = parse_line_range(range_str, cur_line_no)?;
                     i += 1;
@@ -215,7 +231,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                     return Err(ParseError {
                         line: cur_line_no,
                         message: format!(
-                            "Unexpected line inside @@EDIT '{path}': expected @@FIND, @@AFTER, @@BEFORE, @@LINE, or @@END."
+                            "Unexpected line inside @@EDIT '{path}': expected @@FIND, @@AFTER, @@BEFORE, @@SUB, @@LINE, or @@END."
                         ),
                     });
                 }
@@ -287,6 +303,8 @@ fn collect_with_lines(lines: &[&str], i: &mut usize) -> (String, bool) {
         if t == "@@FIND"
             || t == "@@AFTER"
             || t == "@@BEFORE"
+            || t.starts_with("@@SUB ")
+            || t.starts_with("@@SUB* ")
             || t.starts_with("@@LINE ")
         {
             return (with_lines.join("\n"), false);
@@ -396,7 +414,9 @@ fn unescape_directive_line(line: &str) -> String {
             || after_slash.starts_with("LINE ")
             || after_slash.starts_with("DEL ")
             || after_slash.starts_with("MOV ")
-            || after_slash.starts_with("CPY ");
+            || after_slash.starts_with("CPY ")
+            || after_slash.starts_with("SUB ")
+            || after_slash.starts_with("SUB* ");
         if is_keyword {
             let leading_len = line.len() - trimmed.len();
             let mut out = String::with_capacity(line.len() - 1);
@@ -406,6 +426,33 @@ fn unescape_directive_line(line: &str) -> String {
         }
     }
     line.to_string()
+}
+
+fn parse_sub_pair(rest: &str, line_no: usize) -> Result<(String, String), ParseError> {
+    let trimmed_end = rest.trim_end_matches('\r');
+    let (old, new) = if let Some((l, r)) = trimmed_end.split_once(" @@> ") {
+        (l.to_string(), r.to_string())
+    } else if let Some(l) = trimmed_end.strip_suffix(" @@>") {
+        (l.to_string(), String::new())
+    } else if let Some((l, r)) = trimmed_end.split_once("@@>") {
+        (
+            l.strip_suffix(' ').unwrap_or(l).to_string(),
+            r.strip_prefix(' ').unwrap_or(r).to_string(),
+        )
+    } else {
+        return Err(ParseError {
+            line: line_no,
+            message: "Invalid @@SUB syntax. Expected: @@SUB old @@> new".into(),
+        });
+    };
+
+    if old.is_empty() {
+        return Err(ParseError {
+            line: line_no,
+            message: "@@SUB target (left side of @@>) cannot be empty.".into(),
+        });
+    }
+    Ok((old, new))
 }
 
 fn parse_copy_source(raw: &str, line_no: usize) -> Result<(String, Option<(usize, usize)>), ParseError> {
@@ -650,5 +697,41 @@ bar();
                 line_range: Some((10, 45)),
             }
         );
+    }
+
+    #[test]
+    fn parses_sub_and_sub_all_safely_with_language_arrows() {
+        let input = [
+            "@@EDIT src/demo.rs",
+            "@@SUB fn calc() -> i32 @@> fn calc() -> i64",
+            "@@SUB* $this->oldName @@> $this->newName",
+            "@@SUB , unused @@>",
+            "@@END",
+        ]
+        .join("\n");
+        let doc = parse_patch(&input, true).expect("should parse @@SUB");
+        match &doc.operations[0] {
+            PatchOp::EditFile { blocks, .. } => {
+                assert_eq!(blocks.len(), 3);
+                assert_eq!(
+                    blocks[0].target,
+                    EditTarget::Sub {
+                        old: "fn calc() -> i32".into(),
+                        replace_all: false,
+                    }
+                );
+                assert_eq!(blocks[0].replacement, "fn calc() -> i64");
+                assert_eq!(
+                    blocks[1].target,
+                    EditTarget::Sub {
+                        old: "$this->oldName".into(),
+                        replace_all: true,
+                    }
+                );
+                assert_eq!(blocks[1].replacement, "$this->newName");
+                assert_eq!(blocks[2].replacement, "");
+            }
+            _ => panic!("Expected EditFile"),
+        }
     }
 }

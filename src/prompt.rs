@@ -15,6 +15,8 @@ PROTOCOL:
 <complete replacement lines (leave empty to delete)>
 @@END
 
+(For tiny single-line edits like changing a number, version, string, or renaming an identifier without repeating surrounding lines, use @@SUB old @@> new for a unique match or @@SUB* old @@> new to replace all occurrences in the file.)
+
 (For pure insertions without modifying/deleting existing lines, replace @@FIND with @@AFTER or @@BEFORE — put 1-2 unique anchor lines there and ONLY the new lines in @@WITH.)
 
 (Alternative when user provided line numbers in the current turn:)
@@ -35,7 +37,7 @@ PROTOCOL:
 STRICT RULES:
 - Wrap ALL changes in ONE fenced code block. Write ONLY a brief summary (1-3 sentences, no extra code blocks) in the user's language explaining what changed—and if fixing an error, briefly state the root cause and fix.
 - Never rewrite an entire file if @@EDIT is smaller.
-- Prefer one @@EDIT block per file with multiple blocks; use @@AFTER / @@BEFORE for pure insertions instead of repeating anchor lines in @@WITH (escape literal @@ directive lines in file content with \@@).
+- Prefer one @@EDIT block per file with multiple blocks; use @@SUB old @@> new (or @@SUB* for all occurrences) for small inline value/name changes, and @@AFTER / @@BEFORE for pure insertions instead of repeating unchanged context lines (escape literal @@ directive lines in file content with \@@).
 - NEVER repeat >4 lines of old code inside @@FIND; collapse the middle with @@... using unique start/end anchor lines (exact indentation).
 - NEVER use @@... or lazy placeholders (like "// ... existing code ...") inside @@WITH or @@NEW! @@... is ONLY allowed inside @@FIND.
 - Use @@LINE only if line numbers were given in the latest message; otherwise use @@FIND.

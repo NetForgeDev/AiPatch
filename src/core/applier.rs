@@ -1352,7 +1352,8 @@ fn apply_blocks_in_memory(
         let preview_hint = match target {
             EditTarget::Find(FindPattern::Exact(s))
             | EditTarget::InsertAfter(s)
-            | EditTarget::InsertBefore(s) => s.lines().next().unwrap_or("").trim(),
+            | EditTarget::InsertBefore(s)
+            | EditTarget::Sub { old: s, .. } => s.lines().next().unwrap_or("").trim(),
             EditTarget::Find(FindPattern::Range { start, .. }) => {
                 start.lines().next().unwrap_or("").trim()
             }
@@ -1385,6 +1386,13 @@ fn apply_blocks_in_memory(
             EditTarget::InsertBefore(anchor) => {
                 let (updated, strat) =
                     insert_relative_or_fuzzy(&content, anchor, replacement, false, enable_fuzzy)
+                        .map_err(|e| format!("Block #{block_no} ('{short_hint}'): {e}"))?;
+                content = updated;
+                strategies.push(strat);
+            }
+            EditTarget::Sub { old, replace_all } => {
+                let (updated, strat) =
+                    substitute_inline(&content, old, replacement, *replace_all)
                         .map_err(|e| format!("Block #{block_no} ('{short_hint}'): {e}"))?;
                 content = updated;
                 strategies.push(strat);
@@ -1551,6 +1559,40 @@ fn insert_relative_or_fuzzy(
         k => Err(format!(
             "Ambiguous fuzzy {kw}: matched {k} places. Add more context."
         )),
+    }
+}
+
+/// Performs exact inline single (`@@SUB`) or global (`@@SUB*`) substitution without repeating surrounding lines
+fn substitute_inline(
+    content: &str,
+    old: &str,
+    replacement: &str,
+    replace_all: bool,
+) -> Result<(String, &'static str), String> {
+    let matches: Vec<usize> = content.match_indices(old).map(|(idx, _)| idx).collect();
+    if matches.is_empty() {
+        let kw = if replace_all { "@@SUB*" } else { "@@SUB" };
+        return Err(format!(
+            "{kw} target not found in file.{}",
+            suggest_closest_line(content, old)
+        ));
+    }
+
+    if replace_all {
+        Ok((content.replace(old, replacement), "SubAll"))
+    } else if matches.len() == 1 {
+        let start = matches[0];
+        let end = start + old.len();
+        let mut out = String::with_capacity(content.len() + replacement.len());
+        out.push_str(&content[..start]);
+        out.push_str(replacement);
+        out.push_str(&content[end..]);
+        Ok((out, "Sub"))
+    } else {
+        Err(format!(
+            "Ambiguous @@SUB: matched {} places. Include more surrounding text or use @@SUB* to replace all.",
+            matches.len()
+        ))
     }
 }
 
@@ -2167,6 +2209,53 @@ brand new
         let evil_doc = parse_patch(&evil, true).unwrap();
         let evil_plan = build_plan(&evil_doc, &dir, &cfg);
         assert!(evil_plan.has_errors);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sub_and_sub_all_replace_values_and_identifiers_compactly() {
+        let dir = temp_test_dir("sub_inline");
+        fs::write(
+            dir.join("Cargo.toml"),
+            "name = \"nanoping\"\nversion = \"1.3.2\"\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("win.rs"),
+            "fn calc() -> i32 {\n    let client_w = px(290);\n    let old_v = 1;\n    let sum = old_v + old_v;\n    sum\n}\n",
+        )
+        .unwrap();
+
+        let patch = [
+            "@@EDIT Cargo.toml",
+            "@@SUB 1.3.2 @@> 1.3.3",
+            "@@END",
+            "@@EDIT win.rs",
+            "@@SUB fn calc() -> i32 @@> fn calc() -> i64",
+            "@@SUB px(290) @@> px(330)",
+            "@@SUB* old_v @@> new_v",
+            "@@END",
+        ]
+        .join("\n");
+
+        let doc = parse_patch(&patch, true).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.enable_backup_undo = false;
+
+        let plan = build_plan(&doc, &dir, &cfg);
+        assert!(!plan.has_errors, "Errors: {:?}", plan.previews);
+        apply_plan(&plan, &patch, &dir, &cfg).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.join("Cargo.toml")).unwrap(),
+            "name = \"nanoping\"\nversion = \"1.3.3\"\n"
+        );
+        let win = fs::read_to_string(dir.join("win.rs")).unwrap();
+        assert!(win.contains("fn calc() -> i64"));
+        assert!(win.contains("px(330)"));
+        assert!(!win.contains("old_v"));
+        assert_eq!(win.matches("new_v").count(), 3);
 
         let _ = fs::remove_dir_all(&dir);
     }
