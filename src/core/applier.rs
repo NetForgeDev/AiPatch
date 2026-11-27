@@ -36,6 +36,12 @@ pub enum PlannedAction {
         from_abs: PathBuf,
         to_abs: PathBuf,
     },
+    CopyPath {
+        from_rel: String,
+        to_rel: String,
+        from_abs: PathBuf,
+        to_abs: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +90,11 @@ pub fn build_plan(doc: &PatchDocument, project_root: &Path, cfg: &AppConfig) -> 
             PatchOp::Move { from, to } => {
                 preview_move(from, to, project_root, cfg, &mut virtual_files)
             }
+            PatchOp::Copy {
+                from,
+                to,
+                line_range,
+            } => preview_copy(from, to, *line_range, project_root, cfg, &mut virtual_files),
         };
         if matches!(preview.status, OpStatus::Error(_)) {
             has_errors = true;
@@ -187,6 +198,22 @@ pub fn apply_plan(
                         after_preview: Some(format!("New path: {to_rel}")),
                     });
                 }
+                PlannedAction::CopyPath {
+                    from_rel,
+                    to_rel,
+                    ..
+                } => {
+                    touched.push(to_rel.clone());
+                    summary_parts.push(format!("CPY {} -> {}", from_rel, to_rel));
+                    op_records.push(OperationRecord {
+                        badge: "CPY".into(),
+                        target: format!("{from_rel} -> {to_rel}"),
+                        added_lines: 0,
+                        removed_lines: 0,
+                        before_preview: None,
+                        after_preview: Some(format!("Copied from: {from_rel}")),
+                    });
+                }
             }
         }
     }
@@ -268,6 +295,22 @@ fn execute_planned_action(action: &PlannedAction) -> Result<(), String> {
                 let _ = fs::create_dir_all(parent);
             }
             fs::rename(from_abs, to_abs).map_err(|e| format!("Failed to move/rename: {e}"))
+        }
+        PlannedAction::CopyPath {
+            from_abs, to_abs, ..
+        } => {
+            if from_abs.is_dir() {
+                backup::copy_dir_recursive(from_abs, to_abs)
+                    .map_err(|e| format!("Failed to copy folder: {e}"))
+            } else {
+                if let Some(parent) = to_abs.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("Failed to create folder: {e}"))?;
+                }
+                fs::copy(from_abs, to_abs)
+                    .map(|_| ())
+                    .map_err(|e| format!("Failed to copy file: {e}"))
+            }
         }
     }
 }
@@ -425,14 +468,37 @@ fn preview_new(
                 }
             };
 
-            let is_crlf = cfg.preserve_line_endings && old_text.contains("\r\n");
-            let final_content = if is_crlf {
-                content.replace('\n', "\r\n")
-            } else {
-                content.to_string()
+            let old_lf = old_text.replace("\r\n", "\n");
+            let expanded_lf = match expand_from_directives(
+                content,
+                rel_path,
+                if exists { Some(&old_lf) } else { None },
+                project_root,
+                cfg,
+                virtual_files,
+            ) {
+                Ok(s) => s,
+                Err(e) => {
+                    return OpPreview {
+                        badge: "NEW",
+                        title: rel_path.into(),
+                        status: OpStatus::Error(e),
+                        added_lines: 0,
+                        removed_lines: 0,
+                        diff_lines: vec![],
+                        action: None,
+                    }
+                }
             };
 
-            let diff = compute_diff(&old_text.replace("\r\n", "\n"), content);
+            let is_crlf = cfg.preserve_line_endings && old_text.contains("\r\n");
+            let final_content = if is_crlf {
+                expanded_lf.replace('\n', "\r\n")
+            } else {
+                expanded_lf.clone()
+            };
+
+            let diff = compute_diff(&old_lf, &expanded_lf);
             let added = diff.iter().filter(|l| matches!(l, DiffLine::Added(_))).count();
             let removed = diff.iter().filter(|l| matches!(l, DiffLine::Removed(_))).count();
 
@@ -517,7 +583,37 @@ fn preview_edit(
     let was_crlf = cfg.preserve_line_endings && raw_old.contains("\r\n");
     let old_lf = raw_old.replace("\r\n", "\n");
 
-    match apply_blocks_in_memory(&old_lf, blocks, cfg.enable_fuzzy_matching) {
+    // Pre-resolve all @@FROM references against the pre-edit snapshot so moving blocks within the same file never shifts or loses lines
+    let mut resolved_blocks = Vec::with_capacity(blocks.len());
+    for b in blocks {
+        let expanded = match expand_from_directives(
+            &b.replacement,
+            rel_path,
+            Some(&old_lf),
+            project_root,
+            cfg,
+            virtual_files,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                return OpPreview {
+                    badge: "EDIT",
+                    title: rel_path.into(),
+                    status: OpStatus::Error(e),
+                    added_lines: 0,
+                    removed_lines: 0,
+                    diff_lines: vec![],
+                    action: None,
+                }
+            }
+        };
+        resolved_blocks.push(EditBlock {
+            target: b.target.clone(),
+            replacement: expanded,
+        });
+    }
+
+    match apply_blocks_in_memory(&old_lf, &resolved_blocks, cfg.enable_fuzzy_matching) {
         Ok((new_lf, strategies)) => {
             let final_content = if was_crlf {
                 new_lf.replace('\n', "\r\n")
@@ -734,6 +830,455 @@ fn preview_move(
     }
 }
 
+fn preview_copy(
+    from: &str,
+    to: &str,
+    line_range: Option<(usize, usize)>,
+    project_root: &Path,
+    cfg: &AppConfig,
+    virtual_files: &mut HashMap<PathBuf, Option<String>>,
+) -> OpPreview {
+    let title = match line_range {
+        Some((s, e)) => format!("{from}:{s}-{e} -> {to}"),
+        None => format!("{from} -> {to}"),
+    };
+
+    let from_abs = match resolve_safe_path(project_root, from, cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            return OpPreview {
+                badge: "CPY",
+                title,
+                status: OpStatus::Error(e),
+                added_lines: 0,
+                removed_lines: 0,
+                diff_lines: vec![],
+                action: None,
+            }
+        }
+    };
+    let to_abs = match resolve_safe_path(project_root, to, cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            return OpPreview {
+                badge: "CPY",
+                title,
+                status: OpStatus::Error(e),
+                added_lines: 0,
+                removed_lines: 0,
+                diff_lines: vec![],
+                action: None,
+            }
+        }
+    };
+
+    // Check source availability (virtual overlay first, then disk)
+    let source_text = match virtual_files.get(&from_abs) {
+        Some(Some(txt)) => Some(txt.clone()),
+        Some(None) => {
+            return OpPreview {
+                badge: "CPY",
+                title,
+                status: OpStatus::Error(format!(
+                    "Source '{from}' was deleted by an earlier operation."
+                )),
+                added_lines: 0,
+                removed_lines: 0,
+                diff_lines: vec![],
+                action: None,
+            }
+        }
+        None => {
+            if !from_abs.exists() {
+                return OpPreview {
+                    badge: "CPY",
+                    title,
+                    status: OpStatus::Error(format!("Source '{from}' does not exist.")),
+                    added_lines: 0,
+                    removed_lines: 0,
+                    diff_lines: vec![],
+                    action: None,
+                };
+            }
+            if from_abs.is_file() {
+                fs::read_to_string(&from_abs).ok()
+            } else {
+                None
+            }
+        }
+    };
+
+    // Binary file or directory copy (only allowed when no line slice is requested)
+    if source_text.is_none() {
+        if line_range.is_some() {
+            return OpPreview {
+                badge: "CPY",
+                title,
+                status: OpStatus::Error(format!(
+                    "Cannot extract line slice from directory or non-UTF8 file '{from}'."
+                )),
+                added_lines: 0,
+                removed_lines: 0,
+                diff_lines: vec![],
+                action: None,
+            };
+        }
+        return OpPreview {
+            badge: "CPY",
+            title,
+            status: OpStatus::Ready {
+                note: if from_abs.is_dir() {
+                    "Will copy directory".into()
+                } else {
+                    "Will copy binary file".into()
+                },
+            },
+            added_lines: 0,
+            removed_lines: 0,
+            diff_lines: vec![],
+            action: Some(PlannedAction::CopyPath {
+                from_rel: from.into(),
+                to_rel: to.into(),
+                from_abs,
+                to_abs,
+            }),
+        };
+    }
+
+    let src_raw = source_text.unwrap();
+    let was_crlf = cfg.preserve_line_endings && src_raw.contains("\r\n");
+    let src_lf = src_raw.replace("\r\n", "\n");
+
+    let copied_lf = if let Some((start, end)) = line_range {
+        let lines: Vec<&str> = src_lf.lines().collect();
+        if end > lines.len() {
+            return OpPreview {
+                badge: "CPY",
+                title,
+                status: OpStatus::Error(format!(
+                    "Line slice {start}-{end} is out of bounds ('{from}' has {} lines).",
+                    lines.len()
+                )),
+                added_lines: 0,
+                removed_lines: 0,
+                diff_lines: vec![],
+                action: None,
+            };
+        }
+        let mut slice = lines[(start - 1)..end].join("\n");
+        slice.push('\n');
+        slice
+    } else {
+        src_lf
+    };
+
+    let final_content = if was_crlf {
+        copied_lf.replace('\n', "\r\n")
+    } else {
+        copied_lf.clone()
+    };
+
+    let old_dst = match virtual_files.get(&to_abs) {
+        Some(Some(c)) => c.replace("\r\n", "\n"),
+        Some(None) => String::new(),
+        None => fs::read_to_string(&to_abs)
+            .unwrap_or_default()
+            .replace("\r\n", "\n"),
+    };
+
+    let diff = compute_diff(&old_dst, &copied_lf);
+    let added = diff.iter().filter(|l| matches!(l, DiffLine::Added(_))).count();
+    let removed = diff.iter().filter(|l| matches!(l, DiffLine::Removed(_))).count();
+
+    virtual_files.insert(to_abs.clone(), Some(final_content.clone()));
+
+    let note = match line_range {
+        Some((s, e)) => format!("Will copy lines {s}-{e} from '{from}'"),
+        None => format!("Will copy full file from '{from}'"),
+    };
+
+    OpPreview {
+        badge: "CPY",
+        title,
+        status: OpStatus::Ready { note },
+        added_lines: added,
+        removed_lines: removed,
+        diff_lines: diff,
+        action: Some(PlannedAction::WriteFile {
+            rel_path: to.into(),
+            abs_path: to_abs,
+            new_content: final_content,
+        }),
+    }
+}
+
+/// Expands `@@FROM path[:start-end]` (or `@@FROM :start-end` for the same file) inside @@WITH / @@NEW bodies
+fn expand_from_directives(
+    text: &str,
+    current_rel_path: &str,
+    current_snapshot_lf: Option<&str>,
+    project_root: &Path,
+    cfg: &AppConfig,
+    virtual_files: &HashMap<PathBuf, Option<String>>,
+) -> Result<String, String> {
+    if !text.contains("@@FROM ") {
+        return Ok(text.to_string());
+    }
+
+    let mut out_lines: Vec<String> = Vec::new();
+    for line in text.split('\n') {
+        if let Some(raw_spec) = line.trim().strip_prefix("@@FROM ") {
+            let spec = raw_spec
+                .trim()
+                .trim_matches('`')
+                .trim_matches('"')
+                .trim_matches('\'');
+            if spec.is_empty() {
+                return Err("@@FROM directive cannot be empty.".into());
+            }
+
+            let (src_text_lf, line_range, label) = if let Some(range_part) = spec.strip_prefix(':') {
+                let (s, e) = parse_from_range(range_part)?;
+                let snap = current_snapshot_lf.ok_or_else(|| {
+                    format!(
+                        "@@FROM :{range_part} cannot reference '{current_rel_path}' because it does not exist yet."
+                    )
+                })?;
+                (snap.to_string(), Some((s, e)), current_rel_path.to_string())
+            } else {
+                let (src_rel, range) = parse_from_path_and_range(spec)?;
+                let src_rel_norm = src_rel.replace('\\', "/");
+                let src_abs = resolve_safe_path(project_root, &src_rel_norm, cfg)?;
+
+                let content_lf = if src_rel_norm == current_rel_path {
+                    if let Some(snap) = current_snapshot_lf {
+                        snap.to_string()
+                    } else {
+                        return Err(format!(
+                            "@@FROM '{src_rel_norm}' cannot reference a file that does not exist yet."
+                        ));
+                    }
+                } else {
+                    match virtual_files.get(&src_abs) {
+                        Some(Some(cached)) => cached.replace("\r\n", "\n"),
+                        Some(None) => {
+                            return Err(format!(
+                                "@@FROM source '{src_rel_norm}' was deleted by an earlier operation."
+                            ))
+                        }
+                        None => fs::read_to_string(&src_abs)
+                            .map_err(|e| format!("@@FROM cannot read '{src_rel_norm}': {e}"))?
+                            .replace("\r\n", "\n"),
+                    }
+                };
+                (content_lf, range, src_rel_norm)
+            };
+
+            if let Some((start, end)) = line_range {
+                let src_lines: Vec<&str> = src_text_lf.lines().collect();
+                if end > src_lines.len() {
+                    return Err(format!(
+                        "@@FROM {label}:{start}-{end} is out of bounds ('{label}' has {} lines).",
+                        src_lines.len()
+                    ));
+                }
+                for l in &src_lines[(start - 1)..end] {
+                    out_lines.push((*l).to_string());
+                }
+            } else {
+                let trimmed = src_text_lf.strip_suffix('\n').unwrap_or(&src_text_lf);
+                if !trimmed.is_empty() {
+                    for l in trimmed.split('\n') {
+                        out_lines.push(l.to_string());
+                    }
+                }
+            }
+        } else {
+            out_lines.push(line.to_string());
+        }
+    }
+
+    Ok(out_lines.join("\n"))
+}
+
+fn parse_from_path_and_range(spec: &str) -> Result<(String, Option<(usize, usize)>), String> {
+    if let Some((path_part, range_part)) = spec.rsplit_once(':') {
+        let looks_like_range = !range_part.is_empty()
+            && range_part
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '-' || c.is_whitespace());
+        if looks_like_range && !path_part.is_empty() {
+            return Ok((path_part.trim().to_string(), Some(parse_from_range(range_part)?)));
+        }
+    }
+    Ok((spec.trim().to_string(), None))
+}
+
+fn parse_from_range(input: &str) -> Result<(usize, usize), String> {
+    let t = input.trim();
+    if let Some((a, b)) = t.split_once('-') {
+        let start: usize = a
+            .trim()
+            .parse()
+            .map_err(|_| format!("Invalid start line in '@@FROM' range '{t}'."))?;
+        let end: usize = b
+            .trim()
+            .parse()
+            .map_err(|_| format!("Invalid end line in '@@FROM' range '{t}'."))?;
+        if start == 0 || end < start {
+            return Err(format!(
+                "Invalid @@FROM line range {start}-{end} (must be 1-based and start <= end)."
+            ));
+        }
+        Ok((start, end))
+    } else {
+        let single: usize = t
+            .parse()
+            .map_err(|_| format!("Invalid line number in '@@FROM' range '{t}'."))?;
+        if single == 0 {
+            return Err("@@FROM line number must be >= 1.".into());
+        }
+        Ok((single, single))
+    }
+}
+
+/// Builds a token-efficient error context for AI (sends only ±25 lines around the conflict instead of whole huge files)
+pub fn build_smart_error_context(project_root: &Path, rel_path: &str, err_msg: &str) -> String {
+    let abs = project_root.join(rel_path);
+    let mut payload = format!("Patch failed on `{rel_path}`:\n{err_msg}\n\n");
+
+    let Ok(content) = fs::read_to_string(&abs) else {
+        payload.push_str(
+            "Note: this file does not exist on disk at that relative path. Please check the path or use @@NEW.\n",
+        );
+        return payload;
+    };
+
+    let lines: Vec<&str> = content.lines().collect();
+    let total = lines.len();
+
+    // Small files (<= 80 lines) are already cheap — send them in full
+    if total <= 80 {
+        payload.push_str(&format!(
+            "Current file ({total} lines) — reply with corrected @@EDIT using @@LINE, @@AFTER/@@BEFORE, or exact @@FIND:\n=== FILE: {rel_path} ===\n"
+        ));
+        for (idx, line) in lines.iter().enumerate() {
+            payload.push_str(&format!("{}| {}\n", idx + 1, line));
+        }
+        return payload;
+    }
+
+    // Extract candidate line numbers from the error message (~L123, line 123, @@LINE 120-130, or quoted hint)
+    let mut anchors: Vec<usize> = Vec::new();
+    for marker in ["~L", "(line ", "@@LINE "] {
+        if let Some(pos) = err_msg.find(marker) {
+            let digits: String = err_msg[pos + marker.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(ln) = digits.parse::<usize>() {
+                if ln >= 1 {
+                    anchors.push(ln.min(total));
+                }
+            }
+        }
+    }
+
+    // Extract ('hint') from "Block #N ('hint'): ..." to locate all matching/ambiguous occurrences across the entire file
+    if let Some(start) = err_msg.find("('") {
+        if let Some(end_rel) = err_msg[start + 2..].find("'):") {
+            let hint = err_msg[start + 2..start + 2 + end_rel].trim();
+            if hint.len() >= 3 {
+                let mut exact_hits = Vec::new();
+                for (idx, l) in lines.iter().enumerate() {
+                    if l.contains(hint) {
+                        exact_hits.push(idx + 1);
+                        if exact_hits.len() >= 4 {
+                            break;
+                        }
+                    }
+                }
+                if !exact_hits.is_empty() {
+                    anchors.extend(exact_hits);
+                }
+            }
+        }
+    }
+
+    anchors.sort_unstable();
+    anchors.dedup();
+
+    if !anchors.is_empty() {
+        let radius = if anchors.len() == 1 { 25 } else { 10 };
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for ln in anchors.into_iter().take(4) {
+            let s = ln.saturating_sub(radius).max(1);
+            let e = (ln + radius).min(total);
+            if let Some(last) = ranges.last_mut() {
+                if s <= last.1 + 3 {
+                    last.1 = last.1.max(e);
+                    continue;
+                }
+            }
+            ranges.push((s, e));
+        }
+
+        payload.push_str(&format!(
+            "Relevant excerpt(s) from `{rel_path}` (total {total} lines) — reply with corrected @@EDIT using @@LINE, @@AFTER/@@BEFORE, or exact @@FIND:\n=== FILE: {rel_path} ===\n"
+        ));
+        for (r_idx, (s, e)) in ranges.iter().enumerate() {
+            if r_idx > 0 {
+                payload.push_str("...\n");
+            }
+            for ln in *s..=*e {
+                payload.push_str(&format!("{ln}| {}\n", lines[ln - 1]));
+            }
+        }
+        return payload;
+    }
+
+    // Fallback when no anchor was found: send a compact structural outline instead of dumping hundreds of lines
+    payload.push_str(&format!(
+        "Compact outline of `{rel_path}` ({total} lines; ask if you need a specific line range):\n=== OUTLINE: {rel_path} ===\n"
+    ));
+    let mut outline_count = 0usize;
+    for (idx, line) in lines.iter().enumerate() {
+        let t = line.trim_start();
+        let is_symbol = t.starts_with("pub fn ")
+            || t.starts_with("fn ")
+            || t.starts_with("pub struct ")
+            || t.starts_with("struct ")
+            || t.starts_with("pub enum ")
+            || t.starts_with("enum ")
+            || t.starts_with("impl ")
+            || t.starts_with("class ")
+            || t.starts_with("def ")
+            || t.starts_with("function ")
+            || t.starts_with("export ")
+            || t.starts_with("func ")
+            || t.starts_with("## ");
+        if is_symbol {
+            payload.push_str(&format!("{}| {}\n", idx + 1, line.trim_end()));
+            outline_count += 1;
+            if outline_count >= 60 {
+                break;
+            }
+        }
+    }
+    if outline_count == 0 {
+        for (idx, line) in lines.iter().take(35).enumerate() {
+            payload.push_str(&format!("{}| {}\n", idx + 1, line));
+        }
+        payload.push_str("...\n");
+        let tail_start = total.saturating_sub(20);
+        for (idx, line) in lines.iter().enumerate().skip(tail_start) {
+            payload.push_str(&format!("{}| {}\n", idx + 1, line));
+        }
+    }
+
+    payload
+}
+
 /// Applies all edit blocks to an in-memory file buffer
 fn apply_blocks_in_memory(
     original: &str,
@@ -745,15 +1290,15 @@ fn apply_blocks_in_memory(
 
     // Separate @@LINE edits so they can be applied bottom-to-top without shifting line numbers
     let mut line_blocks: Vec<(usize, usize, &str)> = Vec::new();
-    let mut find_blocks: Vec<(&FindPattern, &str)> = Vec::new();
+    let mut text_blocks: Vec<(&EditTarget, &str)> = Vec::new();
 
     for b in blocks {
         match &b.target {
             EditTarget::LineRange { start, end } => {
                 line_blocks.push((*start, *end, b.replacement.as_str()));
             }
-            EditTarget::Find(pat) => {
-                find_blocks.push((pat, b.replacement.as_str()));
+            other => {
+                text_blocks.push((other, b.replacement.as_str()));
             }
         }
     }
@@ -801,29 +1346,50 @@ fn apply_blocks_in_memory(
         }
     }
 
-    // 2. Apply @@FIND edits (exact match, @@... wildcard range, and fuzzy fallback)
-    for (idx, (pattern, replacement)) in find_blocks.into_iter().enumerate() {
+    // 2. Apply @@FIND, @@AFTER, and @@BEFORE edits sequentially
+    for (idx, (target, replacement)) in text_blocks.into_iter().enumerate() {
         let block_no = idx + 1;
-        let preview_hint = match pattern {
-            FindPattern::Exact(s) => s.lines().next().unwrap_or("").trim(),
-            FindPattern::Range { start, .. } => start.lines().next().unwrap_or("").trim(),
+        let preview_hint = match target {
+            EditTarget::Find(FindPattern::Exact(s))
+            | EditTarget::InsertAfter(s)
+            | EditTarget::InsertBefore(s) => s.lines().next().unwrap_or("").trim(),
+            EditTarget::Find(FindPattern::Range { start, .. }) => {
+                start.lines().next().unwrap_or("").trim()
+            }
+            EditTarget::LineRange { .. } => "",
         };
         let short_hint: String = preview_hint.chars().take(48).collect();
-        match pattern {
-            FindPattern::Exact(needle) => {
+
+        match target {
+            EditTarget::Find(FindPattern::Exact(needle)) => {
                 let (updated, strat) =
                     replace_exact_or_fuzzy(&content, needle, replacement, enable_fuzzy)
                         .map_err(|e| format!("Block #{block_no} ('{short_hint}'): {e}"))?;
                 content = updated;
                 strategies.push(strat);
             }
-            FindPattern::Range { start, end } => {
+            EditTarget::Find(FindPattern::Range { start, end }) => {
                 let (updated, strat) =
                     replace_wildcard_range(&content, start, end, replacement, enable_fuzzy)
                         .map_err(|e| format!("Block #{block_no} ('{short_hint}'): {e}"))?;
                 content = updated;
                 strategies.push(strat);
             }
+            EditTarget::InsertAfter(anchor) => {
+                let (updated, strat) =
+                    insert_relative_or_fuzzy(&content, anchor, replacement, true, enable_fuzzy)
+                        .map_err(|e| format!("Block #{block_no} ('{short_hint}'): {e}"))?;
+                content = updated;
+                strategies.push(strat);
+            }
+            EditTarget::InsertBefore(anchor) => {
+                let (updated, strat) =
+                    insert_relative_or_fuzzy(&content, anchor, replacement, false, enable_fuzzy)
+                        .map_err(|e| format!("Block #{block_no} ('{short_hint}'): {e}"))?;
+                content = updated;
+                strategies.push(strat);
+            }
+            EditTarget::LineRange { .. } => {}
         }
     }
 
@@ -892,6 +1458,98 @@ fn replace_exact_or_fuzzy(
         )),
         k => Err(format!(
             "Ambiguous fuzzy @@FIND: matched {k} places. Add more context."
+        )),
+    }
+}
+
+/// Inserts new lines immediately after (is_after=true) or before (is_after=false) a unique anchor
+fn insert_relative_or_fuzzy(
+    content: &str,
+    anchor: &str,
+    insertion: &str,
+    is_after: bool,
+    enable_fuzzy: bool,
+) -> Result<(String, &'static str), String> {
+    let kw = if is_after { "@@AFTER" } else { "@@BEFORE" };
+    if insertion.is_empty() {
+        return Ok((content.to_string(), if is_after { "After" } else { "Before" }));
+    }
+
+    let matches: Vec<usize> = content.match_indices(anchor).map(|(idx, _)| idx).collect();
+    if matches.len() == 1 {
+        let start = matches[0];
+        let end = start + anchor.len();
+        let mut res = String::with_capacity(content.len() + insertion.len() + 1);
+        if is_after {
+            res.push_str(&content[..end]);
+            res.push('\n');
+            res.push_str(insertion);
+            res.push_str(&content[end..]);
+        } else {
+            res.push_str(&content[..start]);
+            res.push_str(insertion);
+            res.push('\n');
+            res.push_str(&content[start..]);
+        }
+        return Ok((res, if is_after { "After" } else { "Before" }));
+    }
+    if matches.len() > 1 {
+        return Err(format!(
+            "Ambiguous {kw}: matched {} places. Add 1-2 more unique context lines.",
+            matches.len()
+        ));
+    }
+
+    if !enable_fuzzy {
+        return Err(format!(
+            "{kw} anchor not found (exact match failed).{}",
+            suggest_closest_line(content, anchor)
+        ));
+    }
+
+    let content_lines: Vec<&str> = content.split('\n').collect();
+    let anchor_lines: Vec<&str> = anchor.split('\n').collect();
+    let n = anchor_lines.len();
+    if n == 0 || n > content_lines.len() {
+        return Err(format!("{kw} anchor not found in file."));
+    }
+
+    let mut fuzzy_hits = Vec::new();
+    for i in 0..=(content_lines.len() - n) {
+        if (0..n).all(|j| content_lines[i + j].trim() == anchor_lines[j].trim()) {
+            fuzzy_hits.push(i);
+        }
+    }
+
+    match fuzzy_hits.len() {
+        1 => {
+            let hit = fuzzy_hits[0];
+            let insert_at = if is_after { hit + n } else { hit };
+            let mut out: Vec<String> = content_lines[..insert_at]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            for l in insertion.split('\n') {
+                out.push(l.to_string());
+            }
+            for l in &content_lines[insert_at..] {
+                out.push(l.to_string());
+            }
+            Ok((
+                out.join("\n"),
+                if is_after {
+                    "Fuzzy After"
+                } else {
+                    "Fuzzy Before"
+                },
+            ))
+        }
+        0 => Err(format!(
+            "{kw} anchor not found (even with fuzzy whitespace matching).{}",
+            suggest_closest_line(content, anchor)
+        )),
+        k => Err(format!(
+            "Ambiguous fuzzy {kw}: matched {k} places. Add more context."
         )),
     }
 }
@@ -1358,6 +2016,157 @@ brand new
         assert!(final_txt.contains("const a = 10;"));
         assert!(final_txt.contains("const isUserScrolling = false;"));
         assert!(final_txt.contains("const c = 30;"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn insert_after_and_before_adds_lines_without_repeating_anchor() {
+        let dir = temp_test_dir("after_before");
+        let file = dir.join("cfg.rs");
+        fs::write(
+            &file,
+            "struct Cfg {\n    pub font_size: u32,\n    pub opacity: u8,\n    pub colors: Colors,\n}\n",
+        )
+        .unwrap();
+
+        let patch = [
+            "@@EDIT cfg.rs",
+            "@@AFTER",
+            "    pub opacity: u8,",
+            "@@WITH",
+            "    pub check_updates: bool,",
+            "@@BEFORE",
+            "    pub font_size: u32,",
+            "@@WITH",
+            "    pub enabled: bool,",
+            "@@END",
+        ]
+        .join("\n");
+
+        let doc = parse_patch(&patch, true).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.enable_backup_undo = false;
+
+        let plan = build_plan(&doc, &dir, &cfg);
+        assert!(!plan.has_errors, "Errors: {:?}", plan.previews);
+        apply_plan(&plan, &patch, &dir, &cfg).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "struct Cfg {\n    pub enabled: bool,\n    pub font_size: u32,\n    pub opacity: u8,\n    pub check_updates: bool,\n    pub colors: Colors,\n}\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cpy_line_slice_and_followup_edit_in_same_patch() {
+        let dir = temp_test_dir("cpy_slice");
+        fs::write(dir.join("big.rs"), "L1\nfn helper() {\n    1 + 1\n}\nL5\n").unwrap();
+
+        let patch = [
+            "@@CPY big.rs:2-4 -> helper.rs",
+            "@@EDIT helper.rs",
+            "@@BEFORE",
+            "fn helper() {",
+            "@@WITH",
+            "// extracted",
+            "@@END",
+        ]
+        .join("\n");
+
+        let doc = parse_patch(&patch, true).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.enable_backup_undo = false;
+
+        let plan = build_plan(&doc, &dir, &cfg);
+        assert!(!plan.has_errors, "Errors: {:?}", plan.previews);
+        apply_plan(&plan, &patch, &dir, &cfg).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.join("helper.rs")).unwrap(),
+            "// extracted\nfn helper() {\n    1 + 1\n}\n"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn smart_error_context_sends_compact_window_for_huge_file() {
+        let dir = temp_test_dir("smart_err");
+        let mut big = String::new();
+        for i in 1..=1200 {
+            big.push_str(&format!("let line_{i} = {i};\n"));
+        }
+        fs::write(dir.join("huge.rs"), &big).unwrap();
+
+        let err = "Block #2 ('let line_1050 = 999;'): @@FIND block not found. Closest line ~L1050: `let line_1050 = 1050;`";
+        let ctx = build_smart_error_context(&dir, "huge.rs", err);
+        assert!(ctx.contains("1050| let line_1050 = 1050;"));
+        assert!(!ctx.contains("1| let line_1 = 1;"));
+        assert!(ctx.lines().count() < 70);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn from_directive_moves_block_within_same_file_and_across_files() {
+        let dir = temp_test_dir("from_move");
+        fs::write(
+            dir.join("app.rs"),
+            "// top\nfn helper() {\n    42\n}\n// mid\n// helpers:\n",
+        )
+        .unwrap();
+        fs::write(dir.join("other.rs"), "// target:\nfn keep() {}\n").unwrap();
+
+        let patch = [
+            "@@EDIT other.rs",
+            "@@AFTER",
+            "// target:",
+            "@@WITH",
+            "@@FROM app.rs:2-4",
+            "@@END",
+            "",
+            "@@EDIT app.rs",
+            "@@AFTER",
+            "// helpers:",
+            "@@WITH",
+            "@@FROM :2-4",
+            "@@LINE 2-4",
+            "@@WITH",
+            "@@END",
+        ]
+        .join("\n");
+
+        let doc = parse_patch(&patch, true).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.enable_backup_undo = false;
+
+        let plan = build_plan(&doc, &dir, &cfg);
+        assert!(!plan.has_errors, "Errors: {:?}", plan.previews);
+        apply_plan(&plan, &patch, &dir, &cfg).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(dir.join("other.rs")).unwrap(),
+            "// target:\nfn helper() {\n    42\n}\nfn keep() {}\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("app.rs")).unwrap(),
+            "// top\n// mid\n// helpers:\nfn helper() {\n    42\n}\n"
+        );
+
+        // Security check: @@FROM must block path traversal outside project root
+        let evil = [
+            "@@EDIT other.rs",
+            "@@AFTER",
+            "// target:",
+            "@@WITH",
+            "@@FROM ../../secret.txt:1-2",
+            "@@END",
+        ]
+        .join("\n");
+        let evil_doc = parse_patch(&evil, true).unwrap();
+        let evil_plan = build_plan(&evil_doc, &dir, &cfg);
+        assert!(evil_plan.has_errors);
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -9,6 +9,10 @@ pub enum FindPattern {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditTarget {
     Find(FindPattern),
+    /// Insert new lines immediately after the matched anchor lines (no anchor repetition in @@WITH)
+    InsertAfter(String),
+    /// Insert new lines immediately before the matched anchor lines (no anchor repetition in @@WITH)
+    InsertBefore(String),
     /// Inclusive 1-based line range (start..=end)
     LineRange { start: usize, end: usize },
 }
@@ -35,6 +39,12 @@ pub enum PatchOp {
     Move {
         from: String,
         to: String,
+    },
+    Copy {
+        from: String,
+        to: String,
+        /// Optional inclusive 1-based line slice (start..=end) for extracting part of a file
+        line_range: Option<(usize, usize)>,
     },
 }
 

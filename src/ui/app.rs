@@ -516,35 +516,13 @@ impl AiPatchApp {
     }
 
     fn copy_error_context_for_ai(&mut self, rel_path: &str, err_msg: &str) {
-        let abs = self.project_root.join(rel_path);
-        let mut payload = format!(
-            "Patch failed on `{rel_path}`:\n{err_msg}\n\n"
-        );
-
-        if let Ok(content) = std::fs::read_to_string(&abs) {
-            payload.push_str(
-                "Here is the current file with line numbers. Please reply with a corrected @@EDIT block using @@LINE or exact @@FIND:\n",
-            );
-            payload.push_str(&format!("=== FILE: {rel_path} ===\n"));
-            let lines: Vec<&str> = content.lines().collect();
-            for (idx, line) in lines.iter().take(800).enumerate() {
-                payload.push_str(&format!("{}| {}\n", idx + 1, line));
-            }
-            if lines.len() > 800 {
-                payload.push_str(&format!(
-                    "... [truncated {} remaining lines]\n",
-                    lines.len() - 800
-                ));
-            }
-        } else {
-            payload.push_str(
-                "Note: this file does not exist on disk at that relative path. Please check the path or use @@NEW.\n",
-            );
-        }
-
+        let payload = applier::build_smart_error_context(&self.project_root, rel_path, err_msg);
+        let est_tokens = payload.len() / 4;
         if self.set_clipboard_text(&payload) {
             self.notify(
-                format!("Copied '{rel_path}' + error context! Paste into AI chat to fix."),
+                format!(
+                    "Copied compact error context for '{rel_path}' (~{est_tokens} tokens)! Paste into AI chat."
+                ),
                 false,
             );
         }
@@ -1143,6 +1121,7 @@ impl AiPatchApp {
                             || t.starts_with("@@EDIT ")
                             || t.starts_with("@@DEL ")
                             || t.starts_with("@@MOV ")
+                            || t.starts_with("@@CPY ")
                         {
                             if let Some(space_pos) = chunk.find(' ') {
                                 let (kw, rest) = chunk.split_at(space_pos);
@@ -1163,9 +1142,12 @@ impl AiPatchApp {
                         let color = if t == "@@END" {
                             accent_col
                         } else if t == "@@FIND"
+                            || t == "@@AFTER"
+                            || t == "@@BEFORE"
                             || t == "@@WITH"
                             || t == "@@..."
                             || t.starts_with("@@LINE ")
+                            || t.starts_with("@@FROM ")
                         {
                             warn_col
                         } else {
@@ -3905,9 +3887,11 @@ impl AiPatchApp {
                 ui.set_min_width(ui.available_width());
                 let rows = [
                     ("@@NEW path", "Create or overwrite any file (auto-creates parent folders)"),
-                    ("@@EDIT path", "Edit file via exact @@FIND, wildcard @@..., or @@LINE start-end"),
+                    ("@@EDIT path", "Edit via @@FIND, @@AFTER / @@BEFORE (insert), @@..., or @@LINE"),
                     ("@@DEL path", "Safely delete files or folders inside project sandbox"),
-                    ("@@MOV a -> b", "Move or rename files/folders cleanly"),
+                    ("@@MOV a -> b", "Move or rename files/folders without regenerating code"),
+                    ("@@CPY a[:L1-L2] -> b", "Copy a full file/folder or extract a line slice to a new file"),
+                    ("@@FROM path[:L1-L2]", "Inside @@WITH/@@NEW: insert code from same (:L1-L2) or another file"),
                 ];
                 for (cmd, desc) in rows {
                     ui.horizontal(|ui| {

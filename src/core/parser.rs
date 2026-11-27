@@ -8,6 +8,7 @@ pub fn is_likely_patch(input: &str) -> bool {
             || t.starts_with("@@EDIT ")
             || t.starts_with("@@DEL ")
             || t.starts_with("@@MOV ")
+            || t.starts_with("@@CPY ")
     });
     if !has_marker {
         return false;
@@ -119,6 +120,64 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                         closed = true;
                         break;
                     }
+                } else if cur == "@@AFTER" || cur == "@@BEFORE" {
+                    let is_after = cur == "@@AFTER";
+                    let kw = cur;
+                    i += 1;
+                    let mut anchor_lines = Vec::new();
+                    let mut found_with = false;
+
+                    while i < lines.len() {
+                        let t = lines[i].trim();
+                        if t == "@@WITH" {
+                            found_with = true;
+                            i += 1;
+                            break;
+                        }
+                        if t == "@@END" {
+                            return Err(ParseError {
+                                line: i + 1,
+                                message: format!("{kw} in '{path}' ended before @@WITH."),
+                            });
+                        }
+                        anchor_lines.push(unescape_directive_line(lines[i]));
+                        i += 1;
+                    }
+
+                    if !found_with {
+                        return Err(ParseError {
+                            line: cur_line_no,
+                            message: format!("Missing @@WITH for {kw} in '{path}'."),
+                        });
+                    }
+
+                    let anchor = anchor_lines.join("\n");
+                    if anchor.trim().is_empty() {
+                        return Err(ParseError {
+                            line: cur_line_no,
+                            message: format!("{kw} anchor block cannot be empty."),
+                        });
+                    }
+
+                    let (replacement, hit_end) = collect_with_lines(&lines, &mut i);
+                    if block_lazy_placeholders {
+                        check_lazy_placeholder(&replacement, cur_line_no, &path)?;
+                    }
+
+                    let target = if is_after {
+                        EditTarget::InsertAfter(anchor)
+                    } else {
+                        EditTarget::InsertBefore(anchor)
+                    };
+                    blocks.push(EditBlock {
+                        target,
+                        replacement,
+                    });
+
+                    if hit_end {
+                        closed = true;
+                        break;
+                    }
                 } else if let Some(range_str) = cur.strip_prefix("@@LINE ") {
                     let (start, end) = parse_line_range(range_str, cur_line_no)?;
                     i += 1;
@@ -156,7 +215,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                     return Err(ParseError {
                         line: cur_line_no,
                         message: format!(
-                            "Unexpected line inside @@EDIT '{path}': expected @@FIND, @@LINE, or @@END."
+                            "Unexpected line inside @@EDIT '{path}': expected @@FIND, @@AFTER, @@BEFORE, @@LINE, or @@END."
                         ),
                     });
                 }
@@ -189,6 +248,22 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
             let to = clean_path(parts[1], line_no)?;
             operations.push(PatchOp::Move { from, to });
             i += 1;
+        } else if let Some(rest) = line.strip_prefix("@@CPY ") {
+            let parts: Vec<&str> = rest.split("->").collect();
+            if parts.len() != 2 {
+                return Err(ParseError {
+                    line: line_no,
+                    message: "Invalid @@CPY syntax. Expected: @@CPY src/path[:start-end] -> dst/path".into(),
+                });
+            }
+            let (from, line_range) = parse_copy_source(parts[0], line_no)?;
+            let to = clean_path(parts[1], line_no)?;
+            operations.push(PatchOp::Copy {
+                from,
+                to,
+                line_range,
+            });
+            i += 1;
         } else {
             // Gracefully ignore prose or commentary outside patch directives
             i += 1;
@@ -209,7 +284,11 @@ fn collect_with_lines(lines: &[&str], i: &mut usize) -> (String, bool) {
             *i += 1;
             return (with_lines.join("\n"), true);
         }
-        if t == "@@FIND" || t.starts_with("@@LINE ") {
+        if t == "@@FIND"
+            || t == "@@AFTER"
+            || t == "@@BEFORE"
+            || t.starts_with("@@LINE ")
+        {
             return (with_lines.join("\n"), false);
         }
         with_lines.push(unescape_directive_line(lines[*i]));
@@ -309,12 +388,15 @@ fn unescape_directive_line(line: &str) -> String {
         let is_keyword = after_slash == "END"
             || after_slash == "FIND"
             || after_slash == "WITH"
+            || after_slash == "AFTER"
+            || after_slash == "BEFORE"
             || after_slash == "..."
             || after_slash.starts_with("NEW ")
             || after_slash.starts_with("EDIT ")
             || after_slash.starts_with("LINE ")
             || after_slash.starts_with("DEL ")
-            || after_slash.starts_with("MOV ");
+            || after_slash.starts_with("MOV ")
+            || after_slash.starts_with("CPY ");
         if is_keyword {
             let leading_len = line.len() - trimmed.len();
             let mut out = String::with_capacity(line.len() - 1);
@@ -324,6 +406,22 @@ fn unescape_directive_line(line: &str) -> String {
         }
     }
     line.to_string()
+}
+
+fn parse_copy_source(raw: &str, line_no: usize) -> Result<(String, Option<(usize, usize)>), ParseError> {
+    let trimmed = raw.trim().trim_matches('`').trim_matches('"').trim_matches('\'');
+    if let Some((path_part, range_part)) = trimmed.rsplit_once(':') {
+        let looks_like_range = !range_part.is_empty()
+            && range_part
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '-' || c.is_whitespace());
+        if looks_like_range && !path_part.is_empty() {
+            let range = parse_line_range(range_part, line_no)?;
+            let path = clean_path(path_part, line_no)?;
+            return Ok((path, Some(range)));
+        }
+    }
+    Ok((clean_path(trimmed, line_no)?, None))
 }
 
 fn clean_path(raw: &str, line_no: usize) -> Result<String, ParseError> {
@@ -361,6 +459,7 @@ fn strip_outer_markdown_fence(input: &str) -> String {
             || s.starts_with("@@EDIT ")
             || s.starts_with("@@DEL ")
             || s.starts_with("@@MOV ")
+            || s.starts_with("@@CPY ")
     };
 
     let mut idx = 0;
@@ -491,5 +590,65 @@ bar();
             PatchOp::NewFile { content, .. } => assert_eq!(content, "Example:\n@@END"),
             _ => panic!("Expected NewFile"),
         }
+    }
+
+    #[test]
+    fn parses_after_and_before_insertion_blocks() {
+        let input = [
+            "@@EDIT src/config.rs",
+            "@@AFTER",
+            "    pub opacity: u8,",
+            "@@WITH",
+            "    pub check_updates: bool,",
+            "@@BEFORE",
+            "    pub colors: PingColors,",
+            "@@WITH",
+            "    pub extra: u32,",
+            "@@END",
+        ]
+        .join("\n");
+
+        let doc = parse_patch(&input, true).expect("should parse @@AFTER and @@BEFORE");
+        match &doc.operations[0] {
+            PatchOp::EditFile { blocks, .. } => {
+                assert_eq!(blocks.len(), 2);
+                assert_eq!(
+                    blocks[0].target,
+                    EditTarget::InsertAfter("    pub opacity: u8,".into())
+                );
+                assert_eq!(
+                    blocks[1].target,
+                    EditTarget::InsertBefore("    pub colors: PingColors,".into())
+                );
+            }
+            _ => panic!("Expected EditFile"),
+        }
+    }
+
+    #[test]
+    fn parses_cpy_whole_file_and_line_slice() {
+        let input = [
+            "@@CPY src/a.rs -> src/b.rs",
+            "@@CPY src/app.rs:10-45 -> src/extracted.rs",
+        ]
+        .join("\n");
+        let doc = parse_patch(&input, true).expect("should parse @@CPY");
+        assert_eq!(doc.operations.len(), 2);
+        assert_eq!(
+            doc.operations[0],
+            PatchOp::Copy {
+                from: "src/a.rs".into(),
+                to: "src/b.rs".into(),
+                line_range: None,
+            }
+        );
+        assert_eq!(
+            doc.operations[1],
+            PatchOp::Copy {
+                from: "src/app.rs".into(),
+                to: "src/extracted.rs".into(),
+                line_range: Some((10, 45)),
+            }
+        );
     }
 }
