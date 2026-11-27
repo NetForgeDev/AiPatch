@@ -673,3 +673,32 @@ pub fn icon_clear_button(ui: &mut egui::Ui, p: &FluentPalette) -> bool {
     }
     resp.on_hover_text("Clear search").clicked()
 }
+
+/// Subtle vector-painted exclude/ignore icon button (circle with slash) for Context Pack rows
+pub fn icon_ignore_button(ui: &mut egui::Ui, tooltip: &str, p: &FluentPalette) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(4), p.danger_bg);
+        }
+        let c = rect.center();
+        let col = if resp.hovered() {
+            p.danger
+        } else {
+            p.text_secondary.gamma_multiply(0.7)
+        };
+        let r = 4.8;
+        ui.painter()
+            .circle_stroke(c, r, Stroke::new(1.3_f32, col));
+        let d = r * 0.68;
+        ui.painter().line_segment(
+            [egui::pos2(c.x - d, c.y + d), egui::pos2(c.x + d, c.y - d)],
+            Stroke::new(1.3_f32, col),
+        );
+    }
+    resp.on_hover_text(tooltip).clicked()
+}
