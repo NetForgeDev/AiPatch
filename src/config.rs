@@ -82,6 +82,7 @@ pub struct AppConfig {
     // --- Context Packer (Send to AI) ---
     pub pack_include_tree: bool,
     pub pack_include_line_numbers: bool,
+    pub pack_outline_only: bool,
     pub pack_max_file_size_kb: usize,
     pub pack_ignore_folders: Vec<String>,
     pub pack_ignore_file_patterns: Vec<String>,
@@ -118,6 +119,7 @@ pub struct ProjectProfile {
 
     pub pack_include_tree: bool,
     pub pack_include_line_numbers: bool,
+    pub pack_outline_only: bool,
     pub pack_max_file_size_kb: usize,
     pub pack_ignore_folders: Vec<String>,
     pub pack_ignore_file_patterns: Vec<String>,
@@ -154,6 +156,7 @@ impl ProjectProfile {
             protect_self_executable: cfg.protect_self_executable,
             pack_include_tree: cfg.pack_include_tree,
             pack_include_line_numbers: cfg.pack_include_line_numbers,
+            pack_outline_only: cfg.pack_outline_only,
             pack_max_file_size_kb: cfg.pack_max_file_size_kb,
             pack_ignore_folders: cfg.pack_ignore_folders.clone(),
             pack_ignore_file_patterns: cfg.pack_ignore_file_patterns.clone(),
@@ -182,6 +185,7 @@ impl ProjectProfile {
         cfg.protect_self_executable = self.protect_self_executable;
         cfg.pack_include_tree = self.pack_include_tree;
         cfg.pack_include_line_numbers = self.pack_include_line_numbers;
+        cfg.pack_outline_only = self.pack_outline_only;
         cfg.pack_max_file_size_kb = self.pack_max_file_size_kb;
         cfg.pack_ignore_folders = self.pack_ignore_folders.clone();
         cfg.pack_ignore_file_patterns = self.pack_ignore_file_patterns.clone();
@@ -225,6 +229,7 @@ impl Default for AppConfig {
 
             pack_include_tree: true,
             pack_include_line_numbers: true,
+            pack_outline_only: false,
             pack_max_file_size_kb: 256,
             pack_ignore_folders: vec![
                 ".git".into(),

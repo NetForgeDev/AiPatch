@@ -265,12 +265,219 @@ fn append_tree_dir(
     }
 }
 
-/// Formats optional project structure tree + selected files into a compact AI context block
+/// Extracts structural declarations & signatures with 1-based line numbers across all major languages
+pub fn extract_file_outline(content: &str, rel_path: &str) -> String {
+    let ext = Path::new(rel_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+
+    let lines: Vec<&str> = content.lines().collect();
+    let total = lines.len();
+    let mut out = String::new();
+    let mut hits = 0usize;
+
+    let is_markdown = matches!(ext.as_str(), "md" | "mdx" | "markdown");
+    let is_hash_comment_lang = matches!(
+        ext.as_str(),
+        "py" | "gd" | "rb" | "sh" | "bash" | "zsh" | "yml" | "yaml" | "toml" | "ini" | "conf"
+    );
+    let is_c_like = matches!(
+        ext.as_str(),
+        "c" | "h" | "cpp" | "hpp" | "cc" | "hh" | "cxx" | "hxx" | "ino"
+    );
+    let is_header = matches!(ext.as_str(), "h" | "hpp" | "hh" | "hxx");
+    let is_js_ts = matches!(
+        ext.as_str(),
+        "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "vue" | "svelte"
+    );
+    let is_sql = ext == "sql";
+    let is_css = matches!(ext.as_str(), "css" | "scss" | "sass" | "less");
+    let is_html = matches!(ext.as_str(), "html" | "htm" | "xml" | "svg");
+    let is_json = ext == "json";
+    let is_yaml = matches!(ext.as_str(), "yml" | "yaml");
+
+    for (idx, line) in lines.iter().enumerate() {
+        let indent = line.len() - line.trim_start().len();
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') {
+            continue;
+        }
+        if is_hash_comment_lang && t.starts_with('#') {
+            continue;
+        }
+        if is_sql && t.starts_with("--") {
+            continue;
+        }
+
+        let is_decl = if is_markdown {
+            t.starts_with("# ")
+                || t.starts_with("## ")
+                || t.starts_with("### ")
+                || t.starts_with("#### ")
+        } else if is_sql {
+            let up = t.to_uppercase();
+            up.starts_with("CREATE TABLE")
+                || up.starts_with("CREATE OR REPLACE")
+                || up.starts_with("CREATE VIEW")
+                || up.starts_with("CREATE INDEX")
+                || up.starts_with("CREATE UNIQUE INDEX")
+                || up.starts_with("CREATE FUNCTION")
+                || up.starts_with("CREATE PROCEDURE")
+                || up.starts_with("CREATE TRIGGER")
+                || up.starts_with("ALTER TABLE")
+        } else if is_css {
+            t.starts_with("@media")
+                || t.starts_with("@keyframes")
+                || t.starts_with("@mixin")
+                || t.starts_with("@layer")
+                || (indent <= 4
+                    && t.ends_with('{')
+                    && !t.starts_with("from")
+                    && !t.starts_with("to"))
+        } else if is_html {
+            let low = t.to_lowercase();
+            low.starts_with("<!doctype")
+                || low.starts_with("<html")
+                || low.starts_with("<head")
+                || low.starts_with("<body")
+                || low.starts_with("<main")
+                || low.starts_with("<section")
+                || low.starts_with("<header")
+                || low.starts_with("<footer")
+                || low.starts_with("<nav")
+                || low.starts_with("<form")
+                || low.starts_with("<template")
+                || low.starts_with("<script")
+                || low.starts_with("<style")
+                || (low.starts_with('<') && low.contains(" id="))
+        } else if is_json {
+            indent <= 2 && t.starts_with('"') && t.contains("\":")
+        } else if is_yaml {
+            indent == 0 && !t.starts_with('-') && t.contains(':')
+        } else {
+            let common_decl = t.starts_with("pub fn ")
+                || t.starts_with("pub(crate) fn ")
+                || t.starts_with("pub(super) fn ")
+                || t.starts_with("pub async fn ")
+                || t.starts_with("async fn ")
+                || t.starts_with("fn ")
+                || t.starts_with("pub struct ")
+                || t.starts_with("struct ")
+                || t.starts_with("pub enum ")
+                || t.starts_with("enum ")
+                || t.starts_with("pub trait ")
+                || t.starts_with("trait ")
+                || t.starts_with("impl ")
+                || t.starts_with("impl<")
+                || t.starts_with("pub mod ")
+                || t.starts_with("mod ")
+                || t.starts_with("pub type ")
+                || t.starts_with("type ")
+                || t.starts_with("pub const ")
+                || t.starts_with("macro_rules!")
+                || t.starts_with("export ")
+                || t.starts_with("function ")
+                || t.starts_with("async function ")
+                || t.starts_with("class ")
+                || t.starts_with("class_name ")
+                || t.starts_with("interface ")
+                || t.starts_with("def ")
+                || t.starts_with("async def ")
+                || t.starts_with("func ")
+                || t.starts_with("static func ")
+                || t.starts_with("signal ")
+                || t.starts_with("@export")
+                || t.starts_with("namespace ")
+                || t.starts_with("package ")
+                || t.starts_with("module ")
+                || t.starts_with("record ")
+                || t.starts_with("protocol ")
+                || t.starts_with("extension ")
+                || t.starts_with("fun ")
+                || t.starts_with("public ")
+                || t.starts_with("private ")
+                || t.starts_with("protected ")
+                || t.starts_with("internal ")
+                || t.starts_with("abstract ")
+                || (t.starts_with('[') && t.ends_with(']') && !t.starts_with("[[bin]]") && t.len() < 48);
+
+            let js_extra = is_js_ts
+                && (((t.starts_with("const ") || t.starts_with("let ") || t.starts_with("var "))
+                    && (t.contains("=>") || t.contains("= function")))
+                    || (indent <= 8 && looks_like_method_sig(t, false)));
+
+            let c_extra = is_c_like
+                && (t.starts_with("template<")
+                    || t.starts_with("template <")
+                    || t.starts_with("typedef ")
+                    || t.starts_with("#define ")
+                    || (indent <= 4 && looks_like_method_sig(t, is_header)));
+
+            common_decl || js_extra || c_extra
+        };
+
+        if is_decl {
+            out.push_str(&format!("{}| {}\n", idx + 1, line.trim_end()));
+            hits += 1;
+        }
+    }
+
+    if hits == 0 {
+        for (idx, line) in lines.iter().take(25).enumerate() {
+            out.push_str(&format!("{}| {}\n", idx + 1, line));
+        }
+        if total > 25 {
+            out.push_str(&format!("... ({} more lines)\n", total - 25));
+        }
+    }
+
+    out
+}
+
+/// Detects C/C++ function signatures or JS/TS class methods while filtering out if/for/while/calls
+fn looks_like_method_sig(t: &str, allow_semicolon_proto: bool) -> bool {
+    if is_control_flow_prefix(t) {
+        return false;
+    }
+    let Some(open_paren) = t.find('(') else {
+        return false;
+    };
+    if !t.contains(')') {
+        return false;
+    }
+    let before_paren = &t[..open_paren];
+    if before_paren.contains('=') || before_paren.contains('.') || before_paren.contains("->") {
+        return false;
+    }
+    if t.ends_with(';') && !allow_semicolon_proto {
+        return false;
+    }
+    t.ends_with('{')
+        || t.ends_with(')')
+        || t.ends_with("const")
+        || t.ends_with("override")
+        || (allow_semicolon_proto && t.ends_with(';'))
+        || t.contains("): ")
+}
+
+fn is_control_flow_prefix(t: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "if ", "if(", "else ", "else{", "for ", "for(", "while ", "while(", "switch ",
+        "switch(", "catch ", "catch(", "return ", "throw ", "delete ", "sizeof(", "using ",
+        "new ",
+    ];
+    PREFIXES.iter().any(|p| t.starts_with(p))
+}
+
+/// Formats optional project structure tree + selected files (full or outline-only) for AI chat
 pub fn pack_context(
     root: &Path,
     files: &[ProjectFileItem],
     include_tree: bool,
     include_line_numbers: bool,
+    outline_only: bool,
     cfg: &AppConfig,
 ) -> (String, usize) {
     let mut out = String::new();
@@ -286,18 +493,28 @@ pub fn pack_context(
             continue;
         };
 
-        out.push_str(&format!("=== FILE: {} ===\n", f.rel_path));
-        if include_line_numbers {
-            for (idx, line) in content.lines().enumerate() {
-                out.push_str(&format!("{}| {}\n", idx + 1, line));
-            }
+        if outline_only {
+            let line_cnt = content.lines().count();
+            out.push_str(&format!(
+                "=== OUTLINE: {} ({line_cnt} lines) ===\n",
+                f.rel_path
+            ));
+            out.push_str(&extract_file_outline(&content, &f.rel_path));
+            out.push('\n');
         } else {
-            out.push_str(&content);
-            if !content.ends_with('\n') {
-                out.push('\n');
+            out.push_str(&format!("=== FILE: {} ===\n", f.rel_path));
+            if include_line_numbers {
+                for (idx, line) in content.lines().enumerate() {
+                    out.push_str(&format!("{}| {}\n", idx + 1, line));
+                }
+            } else {
+                out.push_str(&content);
+                if !content.ends_with('\n') {
+                    out.push('\n');
+                }
             }
+            out.push('\n');
         }
-        out.push('\n');
     }
 
     let est_tokens = out.len() / 4;
@@ -380,7 +597,7 @@ mod tests {
         assert_eq!(items.len(), 2);
         items[1].selected = true; // src/main.rs
 
-        let (packed, tokens) = pack_context(&dir, &items, true, true, &cfg);
+        let (packed, tokens) = pack_context(&dir, &items, true, true, false, &cfg);
         assert!(tokens > 0);
         assert!(packed.contains("=== PROJECT STRUCTURE ==="));
         assert!(packed.contains("├── src/"));
@@ -410,5 +627,79 @@ mod tests {
 
         assert!(matches_pack_filter("scripts/enemy.gd", "^scripts/ *.gd !player"));
         assert!(!matches_pack_filter("scripts/player.gd", "^scripts/ *.gd !player"));
+    }
+
+    #[test]
+    fn outline_only_extracts_signatures_and_line_numbers_compactly() {
+        let sample = [
+            "pub struct Config {",
+            "    pub port: u16,",
+            "}",
+            "impl Config {",
+            "    pub fn new() -> Self {",
+            "        let a = 1;",
+            "        let b = 2;",
+            "        let c = 3;",
+            "        Self { port: 80 }",
+            "    }",
+            "}",
+        ]
+        .join("\n");
+
+        let outline = extract_file_outline(&sample, "config.rs");
+        assert!(outline.contains("1| pub struct Config {"));
+        assert!(outline.contains("4| impl Config {"));
+        assert!(outline.contains("5|     pub fn new() -> Self {"));
+        assert!(!outline.contains("let a = 1;"));
+    }
+
+    #[test]
+    fn outline_supports_cpp_js_python_sql_and_css() {
+        let cpp = [
+            "int main(int argc, char** argv) {",
+            "    int x = compute(argc);",
+            "    if (x > 0) {",
+            "        return 0;",
+            "    }",
+            "}",
+            "static void draw_ui(int w);",
+        ]
+        .join("\n");
+        let cpp_out = extract_file_outline(&cpp, "src/main.hpp");
+        assert!(cpp_out.contains("1| int main(int argc, char** argv) {"));
+        assert!(cpp_out.contains("7| static void draw_ui(int w);"));
+        assert!(!cpp_out.contains("int x = compute"));
+        assert!(!cpp_out.contains("if (x > 0)"));
+
+        let js = [
+            "const fetchUser = async (id) => {",
+            "    return await api(id);",
+            "};",
+            "class Panel {",
+            "  render() {",
+            "    return null;",
+            "  }",
+            "}",
+        ]
+        .join("\n");
+        let js_out = extract_file_outline(&js, "ui/panel.ts");
+        assert!(js_out.contains("1| const fetchUser = async (id) => {"));
+        assert!(js_out.contains("4| class Panel {"));
+        assert!(js_out.contains("5|   render() {"));
+        assert!(!js_out.contains("return await api"));
+
+        let py = "# just a comment\ndef run_task():\n    x = 1\n";
+        let py_out = extract_file_outline(py, "task.py");
+        assert!(!py_out.contains("just a comment"));
+        assert!(py_out.contains("2| def run_task():"));
+
+        let sql = "CREATE TABLE users (\n  id INT\n);\n";
+        assert!(extract_file_outline(sql, "schema.sql").contains("1| CREATE TABLE users ("));
+
+        let css = ".card {\n  padding: 8px;\n}\n@media (max-width: 600px) {\n}\n";
+        let css_out = extract_file_outline(css, "style.css");
+        assert!(css_out.contains("1| .card {"));
+        assert!(css_out.contains("4| @media (max-width: 600px) {"));
+        assert!(!css_out.contains("padding: 8px"));
     }
 }

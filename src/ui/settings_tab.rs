@@ -1,0 +1,405 @@
+use crate::config::{AccentPreset, AppConfig, StorageLocation};
+use crate::ui::app::AiPatchApp;
+use crate::ui::theme::{self, FluentPalette};
+use eframe::egui::{self, Margin, RichText};
+
+impl AiPatchApp {
+    pub(super) fn render_settings_tab(&mut self, ui: &mut egui::Ui, p: &FluentPalette) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Settings").size(20.0).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Reset to Defaults").clicked() {
+                    let saved_prompt = self.config.custom_prompt.clone();
+                    let saved_last_dir = self.config.last_project_dir.clone();
+                    self.config = AppConfig::default();
+                    self.config.custom_prompt = saved_prompt;
+                    self.config.last_project_dir = saved_last_dir;
+                    self.sync_ignore_texts();
+                    self.save_config();
+                    self.files_loaded = false;
+                    self.notify("Settings reset to defaults.", false);
+                }
+            });
+        });
+        ui.add_space(8.0);
+
+        let mut changed = false;
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Frame::new()
+                .inner_margin(Margin {
+                    left: 2,
+                    right: 14,
+                    top: 0,
+                    bottom: 8,
+                })
+                .show(ui, |ui| {
+                    // 1. Appearance & Accent Theme
+                    ui.label(
+                        RichText::new("Appearance & Accent Theme")
+                            .strong()
+                            .color(p.accent),
+                    );
+                    ui.add_space(4.0);
+                    theme::fluent_card(p).show(ui, |ui| {
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Dark Mode",
+                            "Switch between Windows 11 Fluent Dark and Light themes.",
+                            &mut self.config.dark_mode,
+                            p,
+                        );
+                        ui.separator();
+
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Accent Color")
+                                        .color(p.text_primary)
+                                        .strong()
+                                        .size(13.5),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Current accent: {}",
+                                        self.config.accent_color.label()
+                                    ))
+                                    .color(p.text_secondary)
+                                    .size(11.5),
+                                );
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    for preset in AccentPreset::ALL.iter().rev() {
+                                        let (c, _) =
+                                            theme::accent_rgb(*preset, self.config.dark_mode);
+                                        let selected = self.config.accent_color == *preset;
+                                        if theme::accent_swatch(ui, c, selected, preset.label(), p)
+                                        {
+                                            self.config.accent_color = *preset;
+                                            changed = true;
+                                        }
+                                    }
+                                },
+                            );
+                        });
+
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Always on Top",
+                            "Pin AiPatch above your browser while chatting with AI.",
+                            &mut self.config.always_on_top,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_percent_slider_row(
+                            ui,
+                            "ui_scale",
+                            "UI Scale",
+                            "Adjust overall interface zoom level (85% - 135%).",
+                            &mut self.config.ui_scale,
+                            0.85..=1.35,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_u64_slider_row(
+                            ui,
+                            "toast_secs",
+                            "Notification Duration",
+                            "How long floating toast notifications stay visible.",
+                            &mut self.config.toast_duration_secs,
+                            1..=15,
+                            Some(1.0),
+                            "sec",
+                            p,
+                        );
+                    });
+
+                    ui.add_space(12.0);
+
+                    // 2. Clipboard & Automation
+                    ui.label(
+                        RichText::new("Clipboard & Automation")
+                            .strong()
+                            .color(p.accent),
+                    );
+                    ui.add_space(4.0);
+                    theme::fluent_card(p).show(ui, |ui| {
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Auto-Watch Clipboard",
+                            "Automatically detect valid @@ patch blocks whenever you copy from AI.",
+                            &mut self.config.auto_watch_clipboard,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Auto-Apply on Detect (Zero-Click Mode)",
+                            "Immediately apply valid patches without waiting for confirmation (Backup recommended).",
+                            &mut self.config.auto_apply_on_detect,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Bring Window to Front on Detect",
+                            "Focus AiPatch window automatically when a patch is copied.",
+                            &mut self.config.focus_window_on_detect,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Clear Clipboard After Apply",
+                            "Empty clipboard after applying a patch successfully.",
+                            &mut self.config.clear_clipboard_after_apply,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_u64_slider_row(
+                            ui,
+                            "poll_ms",
+                            "Clipboard Poll Interval",
+                            "How often AiPatch checks the clipboard when Auto-Watch is enabled.",
+                            &mut self.config.clipboard_poll_ms,
+                            200..=2000,
+                            Some(50.0),
+                            "ms",
+                            p,
+                        );
+                    });
+
+                    ui.add_space(12.0);
+
+                    // 3. Patch Engine & Safety
+                    ui.label(RichText::new("Patch Engine & Safety").strong().color(p.accent));
+                    ui.add_space(4.0);
+                    theme::fluent_card(p).show(ui, |ui| {
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Enable Automatic Backup / Undo",
+                            "Create a full snapshot before every patch so you can undo anytime.",
+                            &mut self.config.enable_backup_undo,
+                            p,
+                        );
+                        ui.separator();
+                        let mut max_hist = self.config.max_backup_history as u64;
+                        if theme::setting_u64_slider_row(
+                            ui,
+                            "max_backups",
+                            "Max Backup Snapshots",
+                            "Maximum number of historical Undo snapshots kept per project.",
+                            &mut max_hist,
+                            5..=100,
+                            Some(1.0),
+                            "",
+                            p,
+                        ) {
+                            self.config.max_backup_history = max_hist as usize;
+                            changed = true;
+                        }
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Smart Fuzzy Whitespace Matching",
+                            "Fallback to indentation-tolerant matching if exact @@FIND fails.",
+                            &mut self.config.enable_fuzzy_matching,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Anti-Lazy AI Guard",
+                            "Reject patches containing @@... inside @@WITH or @@NEW to prevent accidental code loss.",
+                            &mut self.config.block_lazy_placeholders,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Preserve Original Line Endings (CRLF / LF)",
+                            "Keep Windows CRLF or Unix LF intact on edited files.",
+                            &mut self.config.preserve_line_endings,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Allow File Deletion (@@DEL)",
+                            "Permit patches to delete files or folders inside the project.",
+                            &mut self.config.allow_file_deletion,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Allow File Move/Rename (@@MOV)",
+                            "Permit patches to move or rename files inside the project.",
+                            &mut self.config.allow_file_move,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Protect Self Executable",
+                            "Prevent patches from modifying or deleting AiPatch.exe.",
+                            &mut self.config.protect_self_executable,
+                            p,
+                        );
+                    });
+
+                    ui.add_space(12.0);
+
+                    // 4. Portable Mode, Updates & Storage
+                    ui.label(
+                        RichText::new("Portable Mode, Updates & Storage")
+                            .strong()
+                            .color(p.accent),
+                    );
+                    ui.add_space(4.0);
+                    theme::fluent_card(p).show(ui, |ui| {
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Per-Project Settings Profiles",
+                            "Automatically save & load app settings and Context Pack rules separately for each project folder.",
+                            &mut self.config.per_project_settings,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Check for Updates on Startup",
+                            "Silently check GitHub Releases in the background when AiPatch launches.",
+                            &mut self.config.check_updates_on_startup,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Start in Executable Directory",
+                            "Automatically target the folder where AiPatch.exe is located.",
+                            &mut self.config.default_to_exe_dir,
+                            p,
+                        );
+                        ui.separator();
+                        ui.label(
+                            RichText::new("Config & Backup Storage Location:")
+                                .strong()
+                                .size(13.0),
+                        );
+                        ui.horizontal(|ui| {
+                            if ui
+                                .radio_value(
+                                    &mut self.config.storage_location,
+                                    StorageLocation::PortableNextToExe,
+                                    "Portable (.aipatch next to EXE)",
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                            if ui
+                                .radio_value(
+                                    &mut self.config.storage_location,
+                                    StorageLocation::SystemAppData,
+                                    "Clean Project Folder (System AppData)",
+                                )
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Global config: {}",
+                                self.config.config_file_path().display()
+                            ))
+                            .monospace()
+                            .size(11.0)
+                            .color(p.text_secondary),
+                        );
+                        if self.config.per_project_settings {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Project profile: {}",
+                                    self.config.project_profile_path(&self.project_root).display()
+                                ))
+                                .monospace()
+                                .size(11.0)
+                                .color(p.text_secondary),
+                            );
+                        }
+                    });
+
+                    ui.add_space(12.0);
+
+                    // 5. Context Packer
+                    ui.label(RichText::new("Context Packer").strong().color(p.accent));
+                    ui.add_space(4.0);
+                    theme::fluent_card(p).show(ui, |ui| {
+                        let mut max_kb = self.config.pack_max_file_size_kb as u64;
+                        if theme::setting_u64_slider_row(
+                            ui,
+                            "max_file_kb",
+                            "Max File Size",
+                            "Skip text files larger than this limit during project scan (also editable in Context Pack -> Pack Rules).",
+                            &mut max_kb,
+                            32..=4096,
+                            Some(32.0),
+                            "KB",
+                            p,
+                        ) {
+                            self.config.pack_max_file_size_kb = max_kb as usize;
+                            changed = true;
+                            self.files_loaded = false;
+                        }
+                        ui.separator();
+                        ui.label("Ignored Folders (comma-separated):");
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.ignore_folders_text)
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .changed()
+                        {
+                            self.config.pack_ignore_folders = self
+                                .ignore_folders_text
+                                .split(',')
+                                .map(|s| s.trim().trim_matches('/').to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            changed = true;
+                            self.files_loaded = false;
+                        }
+                        ui.add_space(6.0);
+                        ui.label("Ignored File Patterns (comma-separated, supports * wildcards):");
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.ignore_files_text)
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .changed()
+                        {
+                            self.config.pack_ignore_file_patterns = self
+                                .ignore_files_text
+                                .split(',')
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            changed = true;
+                            self.files_loaded = false;
+                        }
+                    });
+                });
+        });
+
+        if changed {
+            self.save_config();
+            self.refresh_preview();
+        }
+    }
+}
