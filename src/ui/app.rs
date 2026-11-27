@@ -167,6 +167,8 @@ pub struct AiPatchApp {
     config: AppConfig,
     project_root: PathBuf,
     active_tab: ActiveTab,
+    show_recent_projects: bool,
+    projects_btn_rect: egui::Rect,
 
     // Background worker channel (updates, prompt checks, and file scanning)
     bg_tx: Sender<BgEvent>,
@@ -189,6 +191,9 @@ pub struct AiPatchApp {
     // Context Pack tab state
     project_files: Vec<ProjectFileItem>,
     file_filter: String,
+    show_pack_rules: bool,
+    new_ignore_folder: String,
+    new_ignore_file_pattern: String,
     collapsed_pack_folders: HashSet<String>,
     files_loaded: bool,
     scanning_files: bool,
@@ -220,7 +225,8 @@ pub struct AiPatchApp {
     scroll_to_updater_section: bool,
 
     // Settings tab state
-    ignore_patterns_text: String,
+    ignore_folders_text: String,
+    ignore_files_text: String,
 
     // Toast notifications and cached window/theme state
     toast: Option<Toast>,
@@ -233,8 +239,6 @@ impl AiPatchApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::setup_native_fonts(&cc.egui_ctx);
         let mut config = AppConfig::load();
-        theme::apply_fluent_style(&cc.egui_ctx, config.dark_mode, config.accent_color);
-        cc.egui_ctx.set_zoom_factor(config.ui_scale);
 
         // Remember last selected project folder if it still exists; otherwise fall back to EXE dir
         let project_root = config
@@ -249,6 +253,13 @@ impl AiPatchApp {
                     std::env::current_dir().unwrap_or_else(|_| AppConfig::exe_dir())
                 }
             });
+
+        // Load saved per-project profile (Context Pack rules + app settings) for this workspace
+        config.load_project_profile(&project_root);
+        config.record_recent_project(&project_root);
+        let _ = config.save();
+        theme::apply_fluent_style(&cc.egui_ctx, config.dark_mode, config.accent_color);
+        cc.egui_ctx.set_zoom_factor(config.ui_scale);
 
         // Detect if the updated app ships a newer built-in prompt without touching the user's custom prompt
         let builtin_hash = crate::config::prompt_hash(MAGIC_PROMPT);
@@ -273,8 +284,14 @@ impl AiPatchApp {
             .and_then(|c| c.get_text().ok())
             .unwrap_or_default();
 
-        let history_records = backup::list_snapshots(&config);
-        let ignore_patterns_text = config.pack_ignore_patterns.join(", ");
+        let history_records = backup::list_snapshots_for_project(
+            &config,
+            &project_root,
+            !config.history_current_project_only,
+        );
+        let ignore_folders_text = config.pack_ignore_folders.join(", ");
+        let ignore_files_text = config.pack_ignore_file_patterns.join(", ");
+        let initial_filter = config.pack_last_filter.clone();
         let prompt_draft = config.active_prompt().to_string();
         let theme_key = (config.dark_mode, config.accent_color);
         let check_on_start = config.check_updates_on_startup;
@@ -286,6 +303,8 @@ impl AiPatchApp {
             config,
             project_root,
             active_tab: ActiveTab::Patch,
+            show_recent_projects: false,
+            projects_btn_rect: egui::Rect::NOTHING,
             bg_tx,
             bg_rx,
             clipboard,
@@ -299,7 +318,10 @@ impl AiPatchApp {
             parse_error: None,
             last_backup: None,
             project_files: Vec::new(),
-            file_filter: String::new(),
+            file_filter: initial_filter,
+            show_pack_rules: false,
+            new_ignore_folder: String::new(),
+            new_ignore_file_pattern: String::new(),
             collapsed_pack_folders: HashSet::new(),
             files_loaded: false,
             prompt_edit_mode: false,
@@ -318,7 +340,8 @@ impl AiPatchApp {
             available_release: None,
             last_update_status: format!("Current version: v{APP_VERSION}"),
             scroll_to_updater_section: false,
-            ignore_patterns_text,
+            ignore_folders_text,
+            ignore_files_text,
             toast: None,
             theme_applied: Some(theme_key),
             applied_always_on_top: None,
@@ -490,8 +513,56 @@ impl AiPatchApp {
     }
 
     fn save_config(&mut self) {
-        if let Err(e) = self.config.save() {
+        if let Err(e) = self.config.save_for_project(&self.project_root) {
             self.notify(format!("Config save failed: {e}"), true);
+        }
+    }
+
+    fn load_visible_history(&self) -> Vec<BackupRecord> {
+        backup::list_snapshots_for_project(
+            &self.config,
+            &self.project_root,
+            !self.config.history_current_project_only,
+        )
+    }
+
+    fn sync_ignore_texts(&mut self) {
+        self.ignore_folders_text = self.config.pack_ignore_folders.join(", ");
+        self.ignore_files_text = self.config.pack_ignore_file_patterns.join(", ");
+    }
+
+    fn switch_project_root(&mut self, new_root: PathBuf, is_exe_dir: bool) {
+        self.project_root = new_root;
+        self.show_recent_projects = false;
+        self.config.last_project_dir = if is_exe_dir {
+            None
+        } else {
+            Some(self.project_root.to_string_lossy().to_string())
+        };
+        self.config.record_recent_project(&self.project_root);
+        let _ = self.config.save();
+
+        let loaded_profile = self.config.load_project_profile(&self.project_root);
+        self.file_filter = self.config.pack_last_filter.clone();
+        self.sync_ignore_texts();
+        self.collapsed_pack_folders.clear();
+        self.selected_history_ids.clear();
+        self.expanded_snapshot_id = None;
+        self.files_loaded = false;
+        self.history_records = self.load_visible_history();
+        self.refresh_preview();
+
+        let folder_name = self
+            .project_root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("project");
+        if is_exe_dir {
+            self.notify("Switched to EXE directory.", false);
+        } else if loaded_profile {
+            self.notify(format!("Switched to '{folder_name}' (saved profile loaded)."), false);
+        } else {
+            self.notify(format!("Switched project to '{folder_name}'."), false);
         }
     }
 
@@ -615,7 +686,7 @@ impl AiPatchApp {
             Ok(report) => {
                 if let Some(snap) = report.backup {
                     self.last_backup = Some(snap);
-                    self.history_records = backup::list_snapshots(&self.config);
+                    self.history_records = self.load_visible_history();
                 }
                 if self.config.clear_clipboard_after_apply {
                     let _ = self.set_clipboard_text("");
@@ -780,7 +851,7 @@ impl AiPatchApp {
                         }
                         }
                         if tab == ActiveTab::History {
-                            self.history_records = backup::list_snapshots(&self.config);
+                            self.history_records = self.load_visible_history();
                         }
                     }
                     ui.add_space(3.0);
@@ -943,13 +1014,7 @@ impl AiPatchApp {
                         .on_hover_text("Use portable executable directory")
                         .clicked()
                     {
-                        self.project_root = AppConfig::exe_dir();
-                        self.config.last_project_dir = None;
-                        self.save_config();
-                        self.collapsed_pack_folders.clear();
-                        self.files_loaded = false;
-                        self.refresh_preview();
-                        self.notify("Switched to EXE directory.", false);
+                        self.switch_project_root(AppConfig::exe_dir(), true);
                     }
 
                     if ui.button("Change Folder...").clicked() {
@@ -957,30 +1022,323 @@ impl AiPatchApp {
                             .set_directory(&self.project_root)
                             .pick_folder()
                         {
-                            self.config.last_project_dir =
-                                Some(dir.to_string_lossy().to_string());
-                            self.save_config();
-                            self.project_root = dir;
-                            self.collapsed_pack_folders.clear();
-                            self.files_loaded = false;
-                            self.refresh_preview();
+                            self.switch_project_root(dir, false);
                         }
                     }
 
                     ui.add_space(6.0);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("Project:").color(p.text_secondary).size(12.5));
-                        let path_str = self.project_root.to_string_lossy().to_string();
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&path_str).monospace().strong().size(12.5),
-                            )
-                            .truncate(),
+                        let open = self.show_recent_projects;
+                        let proj_btn = egui::Button::new(
+                            RichText::new(if open { "Projects ^" } else { "Projects v" })
+                                .color(if open { p.accent } else { p.text_primary })
+                                .strong()
+                                .size(12.0),
                         )
-                        .on_hover_text(path_str);
+                        .fill(if open { p.accent_soft } else { p.control_bg })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if open { p.accent } else { p.control_border },
+                        ))
+                        .corner_radius(CornerRadius::same(6));
+
+                        let btn_resp = ui
+                            .add(proj_btn)
+                            .on_hover_text("Switch between recently opened projects");
+                        self.projects_btn_rect = btn_resp.rect;
+                        if btn_resp.clicked() {
+                            self.show_recent_projects = !self.show_recent_projects;
+                        }
+
+                        let path_str = self.project_root.to_string_lossy().to_string();
+                        let path_resp = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(&path_str).monospace().strong().size(12.5),
+                                )
+                                .truncate()
+                                .sense(egui::Sense::click()),
+                            )
+                            .on_hover_text(format!("{path_str}\n(Click to open Recent Projects)"));
+                        if path_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if path_resp.clicked() {
+                            self.show_recent_projects = !self.show_recent_projects;
+                        }
                     });
                 });
             });
+    }
+
+    fn render_recent_projects_popover(&mut self, ctx: &egui::Context, p: &FluentPalette) {
+        if !self.show_recent_projects {
+            return;
+        }
+
+        let pos = egui::pos2(
+            self.projects_btn_rect.left().max(216.0),
+            self.projects_btn_rect.bottom() + 6.0,
+        );
+        let active_key = crate::config::normalize_project_key(&self.project_root);
+        let recents = self.config.recent_projects.clone();
+
+        let mut switch_to: Option<PathBuf> = None;
+        let mut remove_entry: Option<String> = None;
+        let mut clear_others = false;
+        let mut browse_new = false;
+
+        let area_resp = egui::Area::new(egui::Id::new("recent_projects_popover"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(p.card_bg)
+                    .stroke(Stroke::new(1.0_f32, p.card_border))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(12))
+                    .shadow(egui::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 0,
+                        color: Color32::from_black_alpha(if self.config.dark_mode { 130 } else { 42 }),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(330.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Recent Projects").strong().size(13.5));
+                            theme::badge(
+                                ui,
+                                &recents.len().to_string(),
+                                p.accent,
+                                p.accent_soft,
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if recents.len() > 1 && ui.button("Clear Others").clicked() {
+                                    clear_others = true;
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+
+                        egui::ScrollArea::vertical()
+                            .id_salt("recent_projects_scroll")
+                            .max_height(240.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for (idx, path_str) in recents.iter().enumerate() {
+                                    let pb = PathBuf::from(path_str);
+                                    let is_active =
+                                        crate::config::normalize_project_key(&pb) == active_key;
+                                    let exists = pb.is_dir();
+                                    let folder_name = pb
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or(path_str.as_str())
+                                        .to_string();
+
+                                    ui.push_id(("recent_proj", idx), |ui| {
+                                        let row_fill = if is_active {
+                                            p.accent_soft
+                                        } else {
+                                            Color32::TRANSPARENT
+                                        };
+                                        let row_stroke = if is_active {
+                                            Stroke::new(1.0_f32, p.accent)
+                                        } else {
+                                            Stroke::NONE
+                                        };
+
+                                        egui::Frame::new()
+                                            .fill(row_fill)
+                                            .stroke(row_stroke)
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(Margin::symmetric(8, 4))
+                                            .show(ui, |ui| {
+                                                ui.set_min_width(ui.available_width());
+                                                let mut row_clicked = false;
+                                                let mut row_hovered = false;
+
+                                                ui.horizontal(|ui| {
+                                                    if is_active {
+                                                        ui.label(
+                                                            RichText::new("●")
+                                                                .color(p.accent)
+                                                                .size(10.0),
+                                                        );
+                                                    }
+                                                    let name_resp = ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(&folder_name)
+                                                                .strong()
+                                                                .size(13.0)
+                                                                .color(if exists {
+                                                                    p.text_primary
+                                                                } else {
+                                                                    p.text_secondary
+                                                                }),
+                                                        )
+                                                        .selectable(false)
+                                                        .sense(egui::Sense::click()),
+                                                    );
+                                                    row_clicked |= name_resp.clicked();
+                                                    row_hovered |= name_resp.hovered();
+
+                                                    if !exists {
+                                                        ui.label(
+                                                            RichText::new("(missing)")
+                                                                .color(p.danger)
+                                                                .size(11.0),
+                                                        );
+                                                    }
+
+                                                    if !is_active {
+                                                        ui.with_layout(
+                                                            egui::Layout::right_to_left(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                let (x_rect, x_resp) =
+                                                                    ui.allocate_exact_size(
+                                                                        Vec2::splat(18.0),
+                                                                        egui::Sense::click(),
+                                                                    );
+                                                                if x_resp.hovered() {
+                                                                    ui.ctx().set_cursor_icon(
+                                                                        egui::CursorIcon::PointingHand,
+                                                                    );
+                                                                }
+                                                                if ui.is_rect_visible(x_rect) {
+                                                                    let c = x_rect.center();
+                                                                    let r = 3.5;
+                                                                    let col = if x_resp.hovered() {
+                                                                        p.danger
+                                                                    } else {
+                                                                        p.text_secondary
+                                                                    };
+                                                                    let st = Stroke::new(1.4_f32, col);
+                                                                    ui.painter().line_segment(
+                                                                        [
+                                                                            egui::pos2(c.x - r, c.y - r),
+                                                                            egui::pos2(c.x + r, c.y + r),
+                                                                        ],
+                                                                        st,
+                                                                    );
+                                                                    ui.painter().line_segment(
+                                                                        [
+                                                                            egui::pos2(c.x + r, c.y - r),
+                                                                            egui::pos2(c.x - r, c.y + r),
+                                                                        ],
+                                                                        st,
+                                                                    );
+                                                                }
+                                                                if x_resp
+                                                                    .on_hover_text(
+                                                                        "Remove from recent list",
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    remove_entry =
+                                                                        Some(path_str.clone());
+                                                                }
+                                                            },
+                                                        );
+                                                    }
+                                                });
+
+                                                let path_resp = ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(path_str)
+                                                            .monospace()
+                                                            .size(11.0)
+                                                            .color(p.text_secondary),
+                                                    )
+                                                    .truncate()
+                                                    .selectable(false)
+                                                    .sense(egui::Sense::click()),
+                                                );
+                                                row_clicked |= path_resp.clicked();
+                                                row_hovered |= path_resp.hovered();
+
+                                                if row_hovered {
+                                                    ui.ctx().set_cursor_icon(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
+                                                }
+                                                if row_clicked && !is_active {
+                                                    if exists {
+                                                        switch_to = Some(pb);
+                                                    } else {
+                                                        self.notify(
+                                                            format!(
+                                                                "Folder no longer exists: {path_str}"
+                                                            ),
+                                                            true,
+                                                        );
+                                                    }
+                                                }
+                                            });
+                                        ui.add_space(3.0);
+                                    });
+                                }
+                            });
+
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.add(theme::primary_button("+ Browse Folder...", p)).clicked() {
+                                browse_new = true;
+                            }
+                            if ui.button("EXE Folder").clicked() {
+                                switch_to = Some(AppConfig::exe_dir());
+                            }
+                        });
+                    });
+            });
+
+        if let Some(dir) = switch_to {
+            let is_exe = crate::config::normalize_project_key(&dir)
+                == crate::config::normalize_project_key(&AppConfig::exe_dir());
+            self.switch_project_root(dir, is_exe);
+            return;
+        }
+        if let Some(rm) = remove_entry {
+            self.config.remove_recent_project(&rm);
+            let _ = self.config.save();
+            return;
+        }
+        if clear_others {
+            self.config.recent_projects.clear();
+            self.config.record_recent_project(&self.project_root);
+            let _ = self.config.save();
+            return;
+        }
+        if browse_new {
+            self.show_recent_projects = false;
+            if let Some(dir) = rfd::FileDialog::new()
+                .set_directory(&self.project_root)
+                .pick_folder()
+            {
+                self.switch_project_root(dir, false);
+            }
+            return;
+        }
+
+        // Close on Escape or clicking outside the popover and toggle button
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let outside_click = ctx.input(|i| i.pointer.any_pressed())
+            && ctx
+                .input(|i| i.pointer.interact_pos())
+                .is_some_and(|pt| {
+                    !area_resp.response.rect.contains(pt) && !self.projects_btn_rect.contains(pt)
+                });
+        if esc || outside_click {
+            self.show_recent_projects = false;
+        }
     }
 
     fn render_patch_tab(&mut self, ui: &mut egui::Ui, p: &FluentPalette) {
@@ -1592,7 +1950,26 @@ impl AiPatchApp {
             self.spawn_scan_project_files(ctx.clone());
         }
 
-        if ui.available_width() >= 590.0 {
+        let total_rules =
+            self.config.pack_ignore_folders.len() + self.config.pack_ignore_file_patterns.len();
+        let rules_btn_lbl = format!("Pack Rules ({total_rules})");
+        let rules_active = self.show_pack_rules;
+        let make_rules_btn = || {
+            let active = rules_active;
+            egui::Button::new(
+                RichText::new(&rules_btn_lbl)
+                    .color(if active { p.accent } else { p.text_primary })
+                    .strong(),
+            )
+            .fill(if active { p.accent_soft } else { p.control_bg })
+            .stroke(Stroke::new(
+                1.0_f32,
+                if active { p.accent } else { p.control_border },
+            ))
+            .corner_radius(CornerRadius::same(6))
+        };
+
+        if ui.available_width() >= 690.0 {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Context Pack (Send to AI)").size(20.0).strong());
                 if self.scanning_files {
@@ -1605,6 +1982,9 @@ impl AiPatchApp {
                         .clicked()
                     {
                         self.spawn_scan_project_files(ctx.clone());
+                    }
+                    if ui.add(make_rules_btn()).clicked() {
+                        self.show_pack_rules = !self.show_pack_rules;
                     }
                     if ui.button("Clear Selection").clicked() {
                         for f in &mut self.project_files {
@@ -1642,6 +2022,9 @@ impl AiPatchApp {
                         f.selected = false;
                     }
                 }
+                if ui.add(make_rules_btn()).clicked() {
+                    self.show_pack_rules = !self.show_pack_rules;
+                }
                 if ui
                     .add_enabled(!self.scanning_files, egui::Button::new("Refresh"))
                     .clicked()
@@ -1660,17 +2043,24 @@ impl AiPatchApp {
                     ui.label(RichText::new("Filter:").color(p.text_secondary).size(13.0));
                     let clear_w = if self.file_filter.is_empty() { 0.0 } else { 32.0 };
                     let w = (avail_w - 465.0 - clear_w).clamp(160.0, 380.0);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.file_filter)
-                            .hint_text("Filter: name, *.ts, .rs$, *.js,*.css, !*.test.ts")
-                            .margin(Margin::symmetric(10, 6))
-                            .desired_width(w),
-                    )
-                    .on_hover_text(
-                        "Advanced Filter Syntax:\n• *.ts  — exact extension (excludes .d.ts / .test.ts)\n• .rs$ / ^src/  — ends with / starts with\n• *.ts, *.json  — match either (OR)\n• !test  — exclude matching files\n• src/ *.rs  — match both (AND)",
-                    );
+                    let resp = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.file_filter)
+                                .hint_text("Filter: name, *.ts, .rs$, *.js,*.css, !*.test.ts")
+                                .margin(Margin::symmetric(10, 6))
+                                .desired_width(w),
+                        )
+                        .on_hover_text(
+                            "Advanced Filter Syntax:\n• *.ts  — exact extension (excludes .d.ts / .test.ts)\n• .rs$ / ^src/  — ends with / starts with\n• *.ts, *.json  — match either (OR)\n• !test  — exclude matching files\n• src/ *.rs  — match both (AND)",
+                        );
+                    if resp.changed() {
+                        self.config.pack_last_filter = self.file_filter.clone();
+                        self.save_config();
+                    }
                     if !self.file_filter.is_empty() && theme::icon_clear_button(ui, p) {
                         self.file_filter.clear();
+                        self.config.pack_last_filter.clear();
+                        self.save_config();
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1701,17 +2091,24 @@ impl AiPatchApp {
                     ui.label(RichText::new("Filter:").color(p.text_secondary).size(13.0));
                     let clear_w = if self.file_filter.is_empty() { 0.0 } else { 32.0 };
                     let w = (ui.available_width() - clear_w - 6.0).max(120.0);
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.file_filter)
-                            .hint_text("Filter: name, *.ts, .rs$, *.js,*.css, !*.test.ts")
-                            .margin(Margin::symmetric(10, 6))
-                            .desired_width(w),
-                    )
-                    .on_hover_text(
-                        "Advanced Filter Syntax:\n• *.ts  — exact extension (excludes .d.ts / .test.ts)\n• .rs$ / ^src/  — ends with / starts with\n• *.ts, *.json  — match either (OR)\n• !test  — exclude matching files\n• src/ *.rs  — match both (AND)",
-                    );
+                    let resp = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.file_filter)
+                                .hint_text("Filter: name, *.ts, .rs$, *.js,*.css, !*.test.ts")
+                                .margin(Margin::symmetric(10, 6))
+                                .desired_width(w),
+                        )
+                        .on_hover_text(
+                            "Advanced Filter Syntax:\n• *.ts  — exact extension (excludes .d.ts / .test.ts)\n• .rs$ / ^src/  — ends with / starts with\n• *.ts, *.json  — match either (OR)\n• !test  — exclude matching files\n• src/ *.rs  — match both (AND)",
+                        );
+                    if resp.changed() {
+                        self.config.pack_last_filter = self.file_filter.clone();
+                        self.save_config();
+                    }
                     if !self.file_filter.is_empty() && theme::icon_clear_button(ui, p) {
                         self.file_filter.clear();
+                        self.config.pack_last_filter.clear();
+                        self.save_config();
                     }
                 });
                 ui.add_space(6.0);
@@ -1739,6 +2136,157 @@ impl AiPatchApp {
                 });
             }
         });
+
+        if self.show_pack_rules {
+            ui.add_space(8.0);
+            let mut rules_changed = false;
+            theme::fluent_card(p).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Project Scan & Exclusion Rules")
+                            .strong()
+                            .color(p.accent)
+                            .size(13.5),
+                    );
+                    let scope_txt = if self.config.per_project_settings {
+                        "Saved automatically for this project"
+                    } else {
+                        "Global rules"
+                    };
+                    ui.label(RichText::new(format!("({scope_txt})")).color(p.text_secondary).size(11.5));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Reset Rules").clicked() {
+                            let def = AppConfig::default();
+                            self.config.pack_ignore_folders = def.pack_ignore_folders;
+                            self.config.pack_ignore_file_patterns = def.pack_ignore_file_patterns;
+                            self.config.pack_max_file_size_kb = def.pack_max_file_size_kb;
+                            rules_changed = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+
+                // 1. Ignored Folders
+                ui.label(RichText::new("Ignored Folders:").strong().size(12.0));
+                ui.horizontal_wrapped(|ui| {
+                    let mut remove_idx = None;
+                    for (idx, folder) in self.config.pack_ignore_folders.iter().enumerate() {
+                        if render_removable_chip(ui, &format!("{folder}/"), p) {
+                            remove_idx = Some(idx);
+                        }
+                    }
+                    if let Some(idx) = remove_idx {
+                        self.config.pack_ignore_folders.remove(idx);
+                        rules_changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.new_ignore_folder)
+                            .hint_text("Add folder (e.g. addons, .godot, coverage)...")
+                            .margin(Margin::symmetric(8, 4))
+                            .desired_width(260.0),
+                    );
+                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if (ui.button("Add Folder").clicked() || enter)
+                        && !self.new_ignore_folder.trim().is_empty()
+                    {
+                        for part in self.new_ignore_folder.split(',') {
+                            let clean = part.trim().trim_matches('/').to_string();
+                            if !clean.is_empty()
+                                && !self
+                                    .config
+                                    .pack_ignore_folders
+                                    .iter()
+                                    .any(|x| x.eq_ignore_ascii_case(&clean))
+                            {
+                                self.config.pack_ignore_folders.push(clean);
+                                rules_changed = true;
+                            }
+                        }
+                        self.new_ignore_folder.clear();
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                // 2. Ignored File Patterns
+                ui.label(
+                    RichText::new("Ignored File Patterns (supports * wildcards):")
+                        .strong()
+                        .size(12.0),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    let mut remove_idx = None;
+                    for (idx, pat) in self.config.pack_ignore_file_patterns.iter().enumerate() {
+                        if render_removable_chip(ui, pat, p) {
+                            remove_idx = Some(idx);
+                        }
+                    }
+                    if let Some(idx) = remove_idx {
+                        self.config.pack_ignore_file_patterns.remove(idx);
+                        rules_changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.new_ignore_file_pattern)
+                            .hint_text("Add pattern (e.g. *.uid, *.min.js, *test*)...")
+                            .margin(Margin::symmetric(8, 4))
+                            .desired_width(260.0),
+                    );
+                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if (ui.button("Add Pattern").clicked() || enter)
+                        && !self.new_ignore_file_pattern.trim().is_empty()
+                    {
+                        for part in self.new_ignore_file_pattern.split(',') {
+                            let clean = part.trim().to_string();
+                            if !clean.is_empty()
+                                && !self
+                                    .config
+                                    .pack_ignore_file_patterns
+                                    .iter()
+                                    .any(|x| x.eq_ignore_ascii_case(&clean))
+                            {
+                                self.config.pack_ignore_file_patterns.push(clean);
+                                rules_changed = true;
+                            }
+                        }
+                        self.new_ignore_file_pattern.clear();
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
+
+                // 3. Max File Size Limit (synced with Settings)
+                let mut max_kb = self.config.pack_max_file_size_kb as u64;
+                if theme::setting_u64_slider_row(
+                    ui,
+                    "pack_rules_max_kb",
+                    "Max File Size",
+                    "Skip files larger than this limit during project scan.",
+                    &mut max_kb,
+                    32..=4096,
+                    Some(32.0),
+                    "KB",
+                    p,
+                ) {
+                    self.config.pack_max_file_size_kb = max_kb as usize;
+                    rules_changed = true;
+                }
+            });
+
+            if rules_changed {
+                self.sync_ignore_texts();
+                self.save_config();
+                self.spawn_scan_project_files(ctx.clone());
+            }
+        }
 
         ui.add_space(8.0);
 
@@ -2199,14 +2747,32 @@ impl AiPatchApp {
             .collect();
         self.selected_history_ids.retain(|id| valid_ids.contains(id));
 
+        let clear_btn_lbl = if self.config.history_current_project_only {
+            "Clear Project History"
+        } else {
+            "Clear All History"
+        };
         ui.horizontal(|ui| {
             ui.label(RichText::new("Backup History & Undo").size(20.0).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Refresh").clicked() {
-                    self.history_records = backup::list_snapshots(&self.config);
+                    self.history_records = self.load_visible_history();
                 }
-                if !self.history_records.is_empty() && ui.button("Clear All History").clicked() {
+                if !self.history_records.is_empty() && ui.button(clear_btn_lbl).clicked() {
                     self.confirm_action = Some(ConfirmAction::ClearAllHistory);
+                }
+                if theme::fluent_checkbox(
+                    ui,
+                    &mut self.config.history_current_project_only,
+                    "Current Project Only",
+                    p,
+                )
+                .changed()
+                {
+                    self.save_config();
+                    self.selected_history_ids.clear();
+                    self.expanded_snapshot_id = None;
+                    self.history_records = self.load_visible_history();
                 }
             });
         });
@@ -2215,10 +2781,12 @@ impl AiPatchApp {
         if self.history_records.is_empty() {
             theme::fluent_card(p).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(
-                    RichText::new("No backups recorded yet. Snapshots are created automatically before each Apply.")
-                        .color(p.text_secondary),
-                );
+                let empty_msg = if self.config.history_current_project_only {
+                    "No backups recorded for this project yet. Uncheck 'Current Project Only' to view snapshots from other projects."
+                } else {
+                    "No backups recorded yet. Snapshots are created automatically before each Apply."
+                };
+                ui.label(RichText::new(empty_msg).color(p.text_secondary));
             });
             return;
         }
@@ -3138,10 +3706,19 @@ impl AiPatchApp {
                         "Re-apply {} selected RESTORED snapshot(s)? They will be validated and applied from oldest to newest.",
                         list.len()
                     ),
-                    ConfirmAction::ClearAllHistory => format!(
-                        "Are you sure you want to permanently delete ALL {} backup snapshot(s)? This cannot be undone.",
-                        self.history_records.len()
-                    ),
+                    ConfirmAction::ClearAllHistory => {
+                        if self.config.history_current_project_only {
+                            format!(
+                                "Are you sure you want to permanently delete all {} backup snapshot(s) for the current project? Other projects' history will remain intact.",
+                                self.history_records.len()
+                            )
+                        } else {
+                            format!(
+                                "Are you sure you want to permanently delete ALL {} backup snapshot(s) across all projects? This cannot be undone.",
+                                self.history_records.len()
+                            )
+                        }
+                    }
                 };
 
                 ui.label(RichText::new(msg).color(p.text_primary).size(13.5));
@@ -3189,7 +3766,7 @@ impl AiPatchApp {
                         if self.expanded_snapshot_id.as_deref() == Some(rec.manifest.id.as_str()) {
                             self.expanded_snapshot_id = None;
                         }
-                        self.history_records = backup::list_snapshots(&self.config);
+                        self.history_records = self.load_visible_history();
                         self.notify("Snapshot deleted.", false);
                     }
                     Err(e) => self.notify(e, true),
@@ -3207,13 +3784,13 @@ impl AiPatchApp {
                             }
                         }
                     }
-                    self.history_records = backup::list_snapshots(&self.config);
+                    self.history_records = self.load_visible_history();
                     self.notify(format!("Deleted {del_count} snapshot(s)."), false);
                 }
                 ConfirmAction::RestoreSingleSnapshot(rec) => match backup::restore_snapshot(&rec) {
                     Ok(n) => {
                         self.selected_history_ids.remove(&rec.manifest.id);
-                        self.history_records = backup::list_snapshots(&self.config);
+                        self.history_records = self.load_visible_history();
                         self.files_loaded = false;
                         self.notify(
                             format!("Restored {n} item(s) from snapshot {}!", rec.manifest.id),
@@ -3243,7 +3820,7 @@ impl AiPatchApp {
                         }
                     }
                     self.selected_history_ids.clear();
-                    self.history_records = backup::list_snapshots(&self.config);
+                    self.history_records = self.load_visible_history();
                     self.files_loaded = false;
                     if let Some(err) = last_err {
                         self.notify(
@@ -3263,7 +3840,7 @@ impl AiPatchApp {
                     match applier::reapply_snapshot(&rec, &self.config) {
                         Ok(n) => {
                             self.selected_history_ids.remove(&rec.manifest.id);
-                            self.history_records = backup::list_snapshots(&self.config);
+                            self.history_records = self.load_visible_history();
                             self.files_loaded = false;
                             self.notify(
                                 format!(
@@ -3274,7 +3851,7 @@ impl AiPatchApp {
                             );
                         }
                         Err(e) => {
-                            self.history_records = backup::list_snapshots(&self.config);
+                            self.history_records = self.load_visible_history();
                             self.reapply_error_dialog = Some((e, rec.manifest.raw_patch));
                         }
                     }
@@ -3312,7 +3889,7 @@ impl AiPatchApp {
                     }
 
                     self.selected_history_ids.clear();
-                    self.history_records = backup::list_snapshots(&self.config);
+                    self.history_records = self.load_visible_history();
                     self.files_loaded = false;
 
                     if let Some((err_msg, raw)) = failed {
@@ -3324,16 +3901,25 @@ impl AiPatchApp {
                         );
                     }
                 }
-                ConfirmAction::ClearAllHistory => match backup::clear_all_snapshots(&self.config) {
-                    Ok(()) => {
-                        self.history_records.clear();
-                        self.selected_history_ids.clear();
-                        self.expanded_snapshot_id = None;
-                        self.last_backup = None;
-                        self.notify("All backup history cleared.", false);
+                ConfirmAction::ClearAllHistory => {
+                    let res = if self.config.history_current_project_only {
+                        backup::clear_project_snapshots(&self.config, &self.project_root)
+                            .map(|n| format!("Cleared {n} snapshot(s) for this project."))
+                    } else {
+                        backup::clear_all_snapshots(&self.config)
+                            .map(|()| "All backup history cleared.".to_string())
+                    };
+                    match res {
+                        Ok(msg) => {
+                            self.history_records = self.load_visible_history();
+                            self.selected_history_ids.clear();
+                            self.expanded_snapshot_id = None;
+                            self.last_backup = None;
+                            self.notify(msg, false);
+                        }
+                        Err(e) => self.notify(e, true),
                     }
-                    Err(e) => self.notify(e, true),
-                },
+                }
             }
         }
 
@@ -3348,10 +3934,13 @@ impl AiPatchApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Reset to Defaults").clicked() {
                     let saved_prompt = self.config.custom_prompt.clone();
+                    let saved_last_dir = self.config.last_project_dir.clone();
                     self.config = AppConfig::default();
                     self.config.custom_prompt = saved_prompt;
-                    self.ignore_patterns_text = self.config.pack_ignore_patterns.join(", ");
+                    self.config.last_project_dir = saved_last_dir;
+                    self.sync_ignore_texts();
                     self.save_config();
+                    self.files_loaded = false;
                     self.notify("Settings reset to defaults.", false);
                 }
             });
@@ -3433,6 +4022,18 @@ impl AiPatchApp {
                             "Adjust overall interface zoom level (85% - 135%).",
                             &mut self.config.ui_scale,
                             0.85..=1.35,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_u64_slider_row(
+                            ui,
+                            "toast_secs",
+                            "Notification Duration",
+                            "How long floating toast notifications stay visible.",
+                            &mut self.config.toast_duration_secs,
+                            1..=15,
+                            Some(1.0),
+                            "sec",
                             p,
                         );
                     });
@@ -3579,6 +4180,14 @@ impl AiPatchApp {
                     theme::fluent_card(p).show(ui, |ui| {
                         changed |= theme::setting_toggle_row(
                             ui,
+                            "Per-Project Settings Profiles",
+                            "Automatically save & load app settings and Context Pack rules separately for each project folder.",
+                            &mut self.config.per_project_settings,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
                             "Check for Updates on Startup",
                             "Silently check GitHub Releases in the background when AiPatch launches.",
                             &mut self.config.check_updates_on_startup,
@@ -3623,13 +4232,24 @@ impl AiPatchApp {
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(format!(
-                                "Active config path: {}",
+                                "Global config: {}",
                                 self.config.config_file_path().display()
                             ))
                             .monospace()
                             .size(11.0)
                             .color(p.text_secondary),
                         );
+                        if self.config.per_project_settings {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Project profile: {}",
+                                    self.config.project_profile_path(&self.project_root).display()
+                                ))
+                                .monospace()
+                                .size(11.0)
+                                .color(p.text_secondary),
+                            );
+                        }
                     });
 
                     ui.add_space(12.0);
@@ -3643,9 +4263,9 @@ impl AiPatchApp {
                             ui,
                             "max_file_kb",
                             "Max File Size",
-                            "Skip text files larger than this limit during project scan.",
+                            "Skip text files larger than this limit during project scan (also editable in Context Pack -> Pack Rules).",
                             &mut max_kb,
-                            32..=2048,
+                            32..=4096,
                             Some(32.0),
                             "KB",
                             p,
@@ -3655,16 +4275,34 @@ impl AiPatchApp {
                             self.files_loaded = false;
                         }
                         ui.separator();
-                        ui.label("Ignore Patterns (comma-separated):");
+                        ui.label("Ignored Folders (comma-separated):");
                         if ui
                             .add(
-                                egui::TextEdit::singleline(&mut self.ignore_patterns_text)
+                                egui::TextEdit::singleline(&mut self.ignore_folders_text)
                                     .desired_width(f32::INFINITY),
                             )
                             .changed()
                         {
-                            self.config.pack_ignore_patterns = self
-                                .ignore_patterns_text
+                            self.config.pack_ignore_folders = self
+                                .ignore_folders_text
+                                .split(',')
+                                .map(|s| s.trim().trim_matches('/').to_string())
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            changed = true;
+                            self.files_loaded = false;
+                        }
+                        ui.add_space(6.0);
+                        ui.label("Ignored File Patterns (comma-separated, supports * wildcards):");
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.ignore_files_text)
+                                    .desired_width(f32::INFINITY),
+                            )
+                            .changed()
+                        {
+                            self.config.pack_ignore_file_patterns = self
+                                .ignore_files_text
                                 .split(',')
                                 .map(|s| s.trim().to_string())
                                 .filter(|s| !s.is_empty())
@@ -3905,6 +4543,53 @@ impl AiPatchApp {
     }
 }
 
+/// Compact Fluent removable tag pill used in Context Pack -> Pack Rules
+fn render_removable_chip(ui: &mut egui::Ui, label: &str, p: &FluentPalette) -> bool {
+    let mut removed = false;
+    egui::Frame::new()
+        .fill(p.control_bg)
+        .stroke(Stroke::new(1.0_f32, p.control_border))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(9, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.label(
+                    RichText::new(label)
+                        .monospace()
+                        .size(11.5)
+                        .color(p.text_primary),
+                );
+                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::click());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if ui.is_rect_visible(rect) {
+                    let c = rect.center();
+                    let r = 3.2;
+                    let col = if resp.hovered() {
+                        p.danger
+                    } else {
+                        p.text_secondary
+                    };
+                    let st = Stroke::new(1.4_f32, col);
+                    ui.painter().line_segment(
+                        [egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)],
+                        st,
+                    );
+                    ui.painter().line_segment(
+                        [egui::pos2(c.x + r, c.y - r), egui::pos2(c.x - r, c.y + r)],
+                        st,
+                    );
+                }
+                if resp.clicked() {
+                    removed = true;
+                }
+            });
+        });
+    removed
+}
+
 impl eframe::App for AiPatchApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Process completed background worker events
@@ -3938,35 +4623,57 @@ impl eframe::App for AiPatchApp {
 
         let p = FluentPalette::for_theme(self.config.dark_mode, self.config.accent_color);
 
-        // Slim bottom toast bar (auto-dismisses after 3s even when Auto-Watch is OFF)
+        // Minimal floating Windows 11 Fluent toast (bottom-right, zero layout shift, configurable duration)
         let mut dismiss_toast = false;
+        let toast_ttl = Duration::from_secs(self.config.toast_duration_secs.clamp(1, 15));
         if let Some(toast) = &self.toast {
-            if toast.created.elapsed() < Duration::from_secs(3) {
-                ctx.request_repaint_after(Duration::from_millis(400));
-                let (bg, fg, border) = match (self.config.dark_mode, toast.is_error) {
-                    (true, true) => (Color32::from_rgb(56, 24, 28), p.danger, p.danger),
-                    (true, false) => (Color32::from_rgb(24, 48, 28), p.success, p.success),
-                    (false, true) => (
-                        Color32::from_rgb(253, 231, 233),
-                        Color32::from_rgb(160, 22, 22),
-                        Color32::from_rgb(196, 43, 28),
-                    ),
-                    (false, false) => (
-                        Color32::from_rgb(223, 246, 221),
-                        Color32::from_rgb(12, 95, 18),
-                        Color32::from_rgb(15, 123, 15),
-                    ),
-                };
+            let elapsed = toast.created.elapsed();
+            if elapsed < toast_ttl {
+                let remaining = toast_ttl.saturating_sub(elapsed).as_secs_f32();
+                let alpha = (remaining / 0.35).clamp(0.0, 1.0);
+                ctx.request_repaint_after(Duration::from_millis(if remaining < 0.45 { 16 } else { 250 }));
 
-                egui::TopBottomPanel::bottom("toast_bar")
-                    .frame(
+                let dot_col = if toast.is_error { p.danger } else { p.success };
+                let bg = p.card_bg.gamma_multiply(alpha);
+                let border = if toast.is_error {
+                    p.danger.gamma_multiply(alpha * 0.7)
+                } else {
+                    p.card_border.gamma_multiply(alpha)
+                };
+                let text_col = p.text_primary.gamma_multiply(alpha);
+                let dot_a = dot_col.gamma_multiply(alpha);
+
+                egui::Area::new(egui::Id::new("fluent_floating_toast"))
+                    .order(egui::Order::Foreground)
+                    .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-20.0, -18.0))
+                    .interactable(false)
+                    .show(ctx, |ui| {
                         egui::Frame::new()
                             .fill(bg)
                             .stroke(Stroke::new(1.0_f32, border))
-                            .inner_margin(Margin::symmetric(16, 7)),
-                    )
-                    .show(ctx, |ui| {
-                        ui.label(RichText::new(&toast.message).color(fg).strong());
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(14, 9))
+                            .shadow(egui::Shadow {
+                                offset: [0, 4],
+                                blur: 14,
+                                spread: 0,
+                                color: Color32::from_black_alpha(
+                                    ((if self.config.dark_mode { 115.0 } else { 40.0 }) * alpha)
+                                        as u8,
+                                ),
+                            })
+                            .show(ui, |ui| {
+                                ui.set_max_width(480.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("●").color(dot_a).size(11.0));
+                                    ui.label(
+                                        RichText::new(&toast.message)
+                                            .color(text_col)
+                                            .size(12.5)
+                                            .strong(),
+                                    );
+                                });
+                            });
                     });
             } else {
                 dismiss_toast = true;
@@ -3978,6 +4685,7 @@ impl eframe::App for AiPatchApp {
 
         self.render_sidebar(ctx, &p);
         self.render_top_bar(ctx, &p);
+        self.render_recent_projects_popover(ctx, &p);
         self.render_confirm_modal(ctx, &p);
 
         egui::CentralPanel::default()

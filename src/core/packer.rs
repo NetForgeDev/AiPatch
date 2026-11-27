@@ -49,22 +49,19 @@ fn walk_dir(root: &Path, dir: &Path, cfg: &AppConfig, out: &mut Vec<ProjectFileI
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
 
-        if is_ignored(&name, &cfg.pack_ignore_patterns) {
-            continue;
-        }
-
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
 
         if file_type.is_dir() {
-            // Skip Rust internal build folders even when targeting inside target/debug
-            if matches!(name.as_str(), "deps" | "incremental" | ".fingerprint") {
+            if is_ignored_folder(&name, cfg)
+                || matches!(name.as_str(), "deps" | "incremental" | ".fingerprint")
+            {
                 continue;
             }
             walk_dir(root, &path, cfg, out);
         } else if file_type.is_file() {
-            if has_known_binary_ext(&path) {
+            if is_ignored_file(&name, cfg) || has_known_binary_ext(&path) {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
@@ -216,18 +213,22 @@ fn append_tree_dir(
     let mut entries: Vec<(String, std::path::PathBuf, bool)> = Vec::new();
     for entry in read_dir.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if is_ignored(&name, &cfg.pack_ignore_patterns) {
-            continue;
-        }
         let Ok(ft) = entry.file_type() else {
             continue;
         };
         let is_dir = ft.is_dir();
-        if is_dir && matches!(name.as_str(), "deps" | "incremental" | ".fingerprint") {
-            continue;
-        }
-        if is_dir || ft.is_file() {
-            entries.push((name, entry.path(), is_dir));
+        if is_dir {
+            if is_ignored_folder(&name, cfg)
+                || matches!(name.as_str(), "deps" | "incremental" | ".fingerprint")
+            {
+                continue;
+            }
+            entries.push((name, entry.path(), true));
+        } else if ft.is_file() {
+            if is_ignored_file(&name, cfg) {
+                continue;
+            }
+            entries.push((name, entry.path(), false));
         }
     }
 
@@ -312,24 +313,40 @@ fn has_known_binary_ext(path: &Path) -> bool {
         .any(|&b| ext.eq_ignore_ascii_case(b))
 }
 
-fn is_ignored(name: &str, patterns: &[String]) -> bool {
-    for pat in patterns {
-        let p = pat.trim();
-        if p.is_empty() {
-            continue;
-        }
-        if let Some(ext) = p.strip_prefix("*.") {
-            if name.len() > ext.len()
-                && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext)
-                && name.as_bytes()[name.len() - ext.len() - 1] == b'.'
-            {
-                return true;
+fn is_ignored_folder(name: &str, cfg: &AppConfig) -> bool {
+    let name_lc = name.to_lowercase();
+    cfg.pack_ignore_folders
+        .iter()
+        .chain(cfg.pack_ignore_patterns.iter())
+        .any(|pat| {
+            let p = pat.trim().trim_end_matches('/').to_lowercase();
+            if p.is_empty() || p.starts_with("*.") {
+                return false;
             }
-        } else if name.eq_ignore_ascii_case(p) {
-            return true;
-        }
-    }
-    false
+            if p.contains('*') || p.contains('?') {
+                glob_match(&p, &name_lc)
+            } else {
+                name_lc == p
+            }
+        })
+}
+
+fn is_ignored_file(name: &str, cfg: &AppConfig) -> bool {
+    let name_lc = name.to_lowercase();
+    cfg.pack_ignore_file_patterns
+        .iter()
+        .chain(cfg.pack_ignore_patterns.iter())
+        .any(|pat| {
+            let p = pat.trim().to_lowercase();
+            if p.is_empty() {
+                return false;
+            }
+            if p.contains('*') || p.contains('?') {
+                glob_match(&p, &name_lc)
+            } else {
+                name_lc == p
+            }
+        })
 }
 
 fn is_likely_binary(path: &Path) -> bool {

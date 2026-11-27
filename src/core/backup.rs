@@ -136,7 +136,7 @@ pub fn create_snapshot(
     };
 
     write_manifest(&snap_dir, &manifest)?;
-    prune_old_backups(cfg);
+    prune_old_backups(cfg, project_root);
 
     Ok(BackupRecord {
         dir: snap_dir,
@@ -162,6 +162,38 @@ fn write_manifest(snap_dir: &Path, manifest: &BackupManifest) -> Result<(), Stri
         .map_err(|e| format!("Failed to serialize backup manifest: {e}"))?;
     fs::write(snap_dir.join("manifest.json"), json)
         .map_err(|e| format!("Failed to write backup manifest: {e}"))
+}
+
+/// Case-insensitive normalized path comparison (handles Windows drive/slash differences cleanly)
+pub fn paths_match(a: &Path, b: &Path) -> bool {
+    crate::config::normalize_project_key(a) == crate::config::normalize_project_key(b)
+}
+
+/// Lists snapshots filtered to the active project (or all projects if `include_all` is true)
+pub fn list_snapshots_for_project(
+    cfg: &AppConfig,
+    project_root: &Path,
+    include_all: bool,
+) -> Vec<BackupRecord> {
+    let all = list_snapshots(cfg);
+    if include_all {
+        return all;
+    }
+    all.into_iter()
+        .filter(|r| paths_match(Path::new(&r.manifest.project_root), project_root))
+        .collect()
+}
+
+/// Clears only snapshots belonging to the specified project
+pub fn clear_project_snapshots(cfg: &AppConfig, project_root: &Path) -> Result<usize, String> {
+    let matching = list_snapshots_for_project(cfg, project_root, false);
+    let mut removed = 0usize;
+    for rec in matching {
+        fs::remove_dir_all(&rec.dir)
+            .map_err(|e| format!("Failed to delete snapshot '{}': {e}", rec.manifest.id))?;
+        removed += 1;
+    }
+    Ok(removed)
 }
 
 pub fn list_snapshots(cfg: &AppConfig) -> Vec<BackupRecord> {
@@ -333,8 +365,8 @@ pub fn clear_all_snapshots(cfg: &AppConfig) -> Result<(), String> {
     Ok(())
 }
 
-fn prune_old_backups(cfg: &AppConfig) {
-    let records = list_snapshots(cfg);
+fn prune_old_backups(cfg: &AppConfig, project_root: &Path) {
+    let records = list_snapshots_for_project(cfg, project_root, false);
     if records.len() > cfg.max_backup_history {
         for old in &records[cfg.max_backup_history..] {
             let _ = fs::remove_dir_all(&old.dir);
