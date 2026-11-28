@@ -14,10 +14,12 @@ Portable Windows x64 Rust (`eframe` / `egui`) GUI utility implementing a token-m
 - `src/core/backup.rs` — Project-scoped snapshot creation, restore, and manifest updates under `{data_dir}/backups/`.
 - `src/core/packer.rs` — Background project scanner, tree builder (`build_project_tree`), advanced filter (`matches_pack_filter`), `Outline Only` signature extractor, and context exporter.
 - `src/ui/theme.rs` — Windows 11 Fluent Design 2 palette (Dark/Light + 7 accents), native fonts, custom checkboxes/toggles/sliders/icons.
-- `src/ui/app.rs` — Core `AiPatchApp` state, clipboard watcher, background task loop, sidebar, top bar + Recent Projects popover, floating toast.
+- `src/ui/app.rs` — Core `AiPatchApp` state, clipboard watcher, native Win32 foreground focus (no `Alt` key injection), background task loop, sidebar, top bar + Recent Projects popover, floating toast.
 - `src/ui/*_tab.rs` — Modular UI views (`patch_tab`, `pack_tab`, `prompt_tab`, `history_tab`, `settings_tab`, `about_tab`).
+- `LICENSE` & `NOTICE` — Licensed under `GPL-3.0-only` (Copyright © 2026 NetForgeDev); `AiPatch` name & `< ✦ >` logo are reserved for official releases.
 
 ## Key Design Invariants
-1. **Pure Rust, single portable `.exe`:** No Electron/WebView2, no `.bat` scripts, `#[serde(default)]` on config structs.
+1. **Pure Rust, single portable `.exe`:** No Electron/WebView2, no `.bat` scripts, `#[serde(default)]` on config structs, `GPL-3.0-only` license.
 2. **Safety sandbox:** All patch paths pass `resolve_safe_path`; `build_plan` validates in-memory before touching disk.
 3. **Responsive egui UI:** Every tab adapts below ~680px width; lists use virtualized `ScrollArea::show_rows`.
+4. **No fake Alt keypresses on Windows:** Always use `win32_focus` instead of `ViewportCommand::Focus` so global hotkeys (e.g. Mumble Right Alt) are never triggered.
