@@ -1,0 +1,1583 @@
+use crate::config::{AccentPreset, AppConfig};
+use crate::core::applier::{self, OpStatus, PatchPlan};
+use crate::core::backup::{self, BackupRecord};
+use crate::core::packer::{self, ProjectFileItem};
+use crate::core::parser;
+use crate::prompt::MAGIC_PROMPT;
+use crate::ui::theme::{self, FluentPalette};
+use crate::updater::{self, ReleaseInfo, APP_VERSION};
+use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActiveTab {
+    Patch,
+    ContextPack,
+    Prompt,
+    History,
+    Settings,
+    About,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HistoryDetailTab {
+    BeforeAfter,
+    RawPatch,
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum PackRow {
+    Folder {
+        full_path: String,
+        name: String,
+        depth: usize,
+        expanded: bool,
+        file_indices: Vec<usize>,
+        total_tokens: usize,
+    },
+    File {
+        file_idx: usize,
+        name: String,
+        depth: usize,
+    },
+}
+
+pub(super) struct PackTreeNode {
+    subfolders: BTreeMap<String, PackTreeNode>,
+    files: Vec<(String, usize)>,
+}
+
+impl PackTreeNode {
+    pub(super) fn new() -> Self {
+        Self {
+            subfolders: BTreeMap::new(),
+            files: Vec::new(),
+        }
+    }
+
+    pub(super) fn insert(&mut self, rel_path: &str, file_idx: usize) {
+        let mut parts = rel_path.split('/').peekable();
+        let mut cur = self;
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
+                cur.files.push((part.to_string(), file_idx));
+            } else {
+                cur = cur
+                    .subfolders
+                    .entry(part.to_string())
+                    .or_insert_with(PackTreeNode::new);
+            }
+        }
+    }
+
+    fn collect_stats(&self, files: &[ProjectFileItem]) -> (Vec<usize>, usize) {
+        let mut indices = Vec::new();
+        let mut tokens = 0usize;
+        for child in self.subfolders.values() {
+            let (ci, ct) = child.collect_stats(files);
+            indices.extend(ci);
+            tokens += ct;
+        }
+        for &(_, idx) in &self.files {
+            indices.push(idx);
+            tokens += files[idx].est_tokens;
+        }
+        (indices, tokens)
+    }
+
+    pub(super) fn flatten(
+        &self,
+        prefix: &str,
+        depth: usize,
+        force_expand: bool,
+        collapsed: &HashSet<String>,
+        files: &[ProjectFileItem],
+        out: &mut Vec<PackRow>,
+    ) {
+        for (dir_name, child) in &self.subfolders {
+            let full_path = if prefix.is_empty() {
+                dir_name.clone()
+            } else {
+                format!("{prefix}/{dir_name}")
+            };
+            let expanded = force_expand || !collapsed.contains(&full_path);
+            let (file_indices, total_tokens) = child.collect_stats(files);
+            out.push(PackRow::Folder {
+                full_path: full_path.clone(),
+                name: dir_name.clone(),
+                depth,
+                expanded,
+                file_indices,
+                total_tokens,
+            });
+            if expanded {
+                child.flatten(&full_path, depth + 1, force_expand, collapsed, files, out);
+            }
+        }
+        for (file_name, file_idx) in &self.files {
+            out.push(PackRow::File {
+                file_idx: *file_idx,
+                name: file_name.clone(),
+                depth,
+            });
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) enum ConfirmAction {
+    DeleteSingleSnapshot(BackupRecord),
+    DeleteSelectedSnapshots(Vec<BackupRecord>),
+    RestoreSingleSnapshot(BackupRecord),
+    RestoreSelectedSnapshots(Vec<BackupRecord>),
+    ReapplySingleSnapshot(BackupRecord),
+    ReapplySelectedSnapshots(Vec<BackupRecord>),
+    ClearAllHistory,
+}
+
+pub(super) enum BgEvent {
+    AppUpdateChecked {
+        silent: bool,
+        result: Result<Option<ReleaseInfo>, String>,
+    },
+    AppUpdateProgress {
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    AppUpdateInstallFinished(Result<(), String>),
+    PromptUpdateChecked {
+        silent: bool,
+        result: Result<Option<String>, String>,
+    },
+    FilesScanned {
+        generation: u64,
+        files: Vec<ProjectFileItem>,
+    },
+}
+
+pub(super) struct Toast {
+    pub(super) message: String,
+    pub(super) is_error: bool,
+    pub(super) created: Instant,
+}
+
+pub struct AiPatchApp {
+    pub(super) config: AppConfig,
+    pub(super) project_root: PathBuf,
+    pub(super) active_tab: ActiveTab,
+    show_recent_projects: bool,
+    projects_btn_rect: egui::Rect,
+
+    // Background worker channel (updates, prompt checks, and file scanning)
+    bg_tx: Sender<BgEvent>,
+    bg_rx: Receiver<BgEvent>,
+
+    // Clipboard watcher state
+    clipboard: Option<arboard::Clipboard>,
+    last_clipboard_seen: String,
+    last_poll_time: Instant,
+
+    // Patch tab state
+    pub(super) raw_input: String,
+    pub(super) show_raw_editor: bool,
+    pub(super) patch_filter: String,
+    pub(super) excluded_patch_indices: HashSet<usize>,
+    pub(super) current_plan: Option<PatchPlan>,
+    pub(super) parse_error: Option<String>,
+    pub(super) last_backup: Option<BackupRecord>,
+
+    // Context Pack tab state
+    pub(super) project_files: Vec<ProjectFileItem>,
+    pub(super) file_filter: String,
+    pub(super) show_pack_rules: bool,
+    pub(super) new_ignore_folder: String,
+    pub(super) new_ignore_file_pattern: String,
+    pub(super) collapsed_pack_folders: HashSet<String>,
+    pub(super) files_loaded: bool,
+    pub(super) scanning_files: bool,
+    scan_generation: u64,
+
+    // Magic Prompt tab state
+    pub(super) prompt_edit_mode: bool,
+    pub(super) prompt_draft: String,
+    pub(super) checking_prompt_update: bool,
+    pub(super) pending_prompt_update: Option<String>,
+
+    // History & Undo tab state
+    pub(super) history_records: Vec<BackupRecord>,
+    pub(super) history_filter: String,
+    pub(super) selected_history_ids: HashSet<String>,
+    pub(super) confirm_action: Option<ConfirmAction>,
+    pub(super) reapply_error_dialog: Option<(String, String)>,
+    pub(super) expanded_snapshot_id: Option<String>,
+    pub(super) history_detail_tab: HistoryDetailTab,
+    pub(super) selected_history_op_idx: usize,
+
+    // About & self-updater state
+    pub(super) checking_app_update: bool,
+    pub(super) installing_app_update: bool,
+    pub(super) update_downloaded_bytes: u64,
+    pub(super) update_total_bytes: Option<u64>,
+    pub(super) available_release: Option<ReleaseInfo>,
+    pub(super) last_update_status: String,
+    pub(super) scroll_to_updater_section: bool,
+
+    // Settings tab state
+    pub(super) ignore_folders_text: String,
+    pub(super) ignore_files_text: String,
+
+    // Toast notifications and cached window/theme state
+    pub(super) toast: Option<Toast>,
+    theme_applied: Option<(bool, AccentPreset)>,
+    applied_always_on_top: Option<bool>,
+    applied_ui_scale: f32,
+}
+
+impl AiPatchApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        theme::setup_native_fonts(&cc.egui_ctx);
+        let mut config = AppConfig::load();
+
+        // Remember last selected project folder if it still exists; otherwise fall back to EXE dir
+        let project_root = config
+            .last_project_dir
+            .as_deref()
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| {
+                if config.default_to_exe_dir {
+                    AppConfig::exe_dir()
+                } else {
+                    std::env::current_dir().unwrap_or_else(|_| AppConfig::exe_dir())
+                }
+            });
+
+        // Load saved per-project profile (Context Pack rules + app settings) for this workspace
+        config.load_project_profile(&project_root);
+        config.record_recent_project(&project_root);
+        let _ = config.save();
+        theme::apply_fluent_style(&cc.egui_ctx, config.dark_mode, config.accent_color);
+        cc.egui_ctx.set_zoom_factor(config.ui_scale);
+
+        // Detect if the updated app ships a newer built-in prompt without touching the user's custom prompt
+        let builtin_hash = crate::config::prompt_hash(MAGIC_PROMPT);
+        let mut initial_prompt_update: Option<String> = None;
+        if config.custom_prompt.is_some() {
+            if let Some(prev_hash) = config.last_seen_builtin_prompt_hash {
+                if prev_hash != builtin_hash
+                    && config.active_prompt().trim() != MAGIC_PROMPT.trim()
+                {
+                    initial_prompt_update = Some(MAGIC_PROMPT.to_string());
+                }
+            }
+        }
+        if config.last_seen_builtin_prompt_hash != Some(builtin_hash) {
+            config.last_seen_builtin_prompt_hash = Some(builtin_hash);
+            let _ = config.save();
+        }
+
+        let mut clipboard = arboard::Clipboard::new().ok();
+        let initial_clip = clipboard
+            .as_mut()
+            .and_then(|c| c.get_text().ok())
+            .unwrap_or_default();
+
+        let history_records = backup::list_snapshots_for_project(
+            &config,
+            &project_root,
+            !config.history_current_project_only,
+        );
+        let ignore_folders_text = config.pack_ignore_folders.join(", ");
+        let ignore_files_text = config.pack_ignore_file_patterns.join(", ");
+        let initial_filter = config.pack_last_filter.clone();
+        let prompt_draft = config.active_prompt().to_string();
+        let theme_key = (config.dark_mode, config.accent_color);
+        let check_on_start = config.check_updates_on_startup;
+        let initial_scale = config.ui_scale;
+
+        let (bg_tx, bg_rx) = mpsc::channel();
+
+        let mut app = Self {
+            config,
+            project_root,
+            active_tab: ActiveTab::Patch,
+            show_recent_projects: false,
+            projects_btn_rect: egui::Rect::NOTHING,
+            bg_tx,
+            bg_rx,
+            clipboard,
+            last_clipboard_seen: initial_clip,
+            last_poll_time: Instant::now(),
+            raw_input: String::new(),
+            show_raw_editor: false,
+            patch_filter: String::new(),
+            excluded_patch_indices: HashSet::new(),
+            current_plan: None,
+            parse_error: None,
+            last_backup: None,
+            project_files: Vec::new(),
+            file_filter: initial_filter,
+            show_pack_rules: false,
+            new_ignore_folder: String::new(),
+            new_ignore_file_pattern: String::new(),
+            collapsed_pack_folders: HashSet::new(),
+            files_loaded: false,
+            prompt_edit_mode: false,
+            prompt_draft,
+            checking_prompt_update: false,
+            pending_prompt_update: initial_prompt_update,
+            history_records,
+            history_filter: String::new(),
+            selected_history_ids: HashSet::new(),
+            confirm_action: None,
+            reapply_error_dialog: None,
+            checking_app_update: false,
+            installing_app_update: false,
+            update_downloaded_bytes: 0,
+            update_total_bytes: None,
+            available_release: None,
+            last_update_status: format!("Current version: v{APP_VERSION}"),
+            scroll_to_updater_section: false,
+            ignore_folders_text,
+            ignore_files_text,
+            toast: None,
+            theme_applied: Some(theme_key),
+            applied_always_on_top: None,
+            applied_ui_scale: initial_scale,
+            scanning_files: false,
+            scan_generation: 0,
+            expanded_snapshot_id: None,
+            history_detail_tab: HistoryDetailTab::BeforeAfter,
+            selected_history_op_idx: 0,
+        };
+
+        // Run silent background app & prompt update checks on startup if enabled
+        if check_on_start {
+            app.spawn_check_app_update(true, cc.egui_ctx.clone());
+            app.spawn_check_prompt_update(true, cc.egui_ctx.clone());
+        }
+
+        app
+    }
+
+    pub(super) fn spawn_check_app_update(&mut self, silent: bool, ctx: egui::Context) {
+        if self.checking_app_update {
+            return;
+        }
+        self.checking_app_update = true;
+        if !silent {
+            self.last_update_status = "Checking GitHub releases...".into();
+        }
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let result = updater::check_app_update();
+            let _ = tx.send(BgEvent::AppUpdateChecked { silent, result });
+            ctx.request_repaint();
+        });
+    }
+
+    pub(super) fn spawn_install_app_update(&mut self, url: String, ctx: egui::Context) {
+        if self.installing_app_update {
+            return;
+        }
+        self.installing_app_update = true;
+        self.update_downloaded_bytes = 0;
+        self.update_total_bytes = None;
+        self.last_update_status = "Starting download...".into();
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let tx_prog = tx.clone();
+            let ctx_prog = ctx.clone();
+            let result = updater::download_and_replace_exe(&url, move |downloaded, total| {
+                let _ = tx_prog.send(BgEvent::AppUpdateProgress { downloaded, total });
+                ctx_prog.request_repaint();
+            });
+            let _ = tx.send(BgEvent::AppUpdateInstallFinished(result));
+            ctx.request_repaint();
+        });
+    }
+
+    pub(super) fn spawn_check_prompt_update(&mut self, silent: bool, ctx: egui::Context) {
+        if self.checking_prompt_update {
+            return;
+        }
+        self.checking_prompt_update = true;
+        let current = self.config.active_prompt().to_string();
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let result = updater::check_prompt_update(&current);
+            let _ = tx.send(BgEvent::PromptUpdateChecked { silent, result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn process_bg_events(&mut self, ctx: &egui::Context) {
+        while let Ok(ev) = self.bg_rx.try_recv() {
+            match ev {
+                BgEvent::AppUpdateChecked { silent, result } => {
+                    self.checking_app_update = false;
+                    match result {
+                        Ok(Some(rel)) => {
+                            self.last_update_status =
+                                format!("New version {} is available!", rel.version);
+                            self.available_release = Some(rel);
+                        }
+                        Ok(None) => {
+                            self.available_release = None;
+                            self.last_update_status =
+                                format!("You are up to date (v{APP_VERSION}).");
+                            if !silent {
+                                self.notify("AiPatch is already up to date!", false);
+                            }
+                        }
+                        Err(e) => {
+                            if !silent {
+                                self.last_update_status = e.clone();
+                                self.notify(e, true);
+                            }
+                        }
+                    }
+                }
+                BgEvent::AppUpdateProgress { downloaded, total } => {
+                    self.update_downloaded_bytes = downloaded;
+                    self.update_total_bytes = total;
+                    if let Some(tot) = total.filter(|&t| t > 0) {
+                        let pct = ((downloaded as f64 / tot as f64) * 100.0).min(100.0);
+                        self.last_update_status = format!(
+                            "Downloading update: {:.0}% ({:.2} / {:.2} MB)",
+                            pct,
+                            downloaded as f64 / 1_048_576.0,
+                            tot as f64 / 1_048_576.0
+                        );
+                    } else {
+                        self.last_update_status = format!(
+                            "Downloading update: {:.2} MB...",
+                            downloaded as f64 / 1_048_576.0
+                        );
+                    }
+                }
+                BgEvent::AppUpdateInstallFinished(result) => {
+                    self.installing_app_update = false;
+                    match result {
+                        Ok(()) => {
+                            // New version has spawned; exit this older instance cleanly
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        Err(e) => {
+                            self.last_update_status = format!("Update failed: {e}");
+                            self.notify(format!("Update failed: {e}"), true);
+                        }
+                    }
+                }
+                BgEvent::PromptUpdateChecked { silent, result } => {
+                    self.checking_prompt_update = false;
+                    match result {
+                        Ok(Some(new_prompt)) => {
+                            self.pending_prompt_update = Some(new_prompt);
+                            if !silent {
+                                self.notify("A newer Magic Prompt is available on GitHub!", false);
+                            }
+                        }
+                        Ok(None) => {
+                            if !silent {
+                                self.pending_prompt_update = None;
+                                self.notify("Your Magic Prompt is already up to date.", false);
+                            }
+                        }
+                        Err(e) => {
+                            if !silent {
+                                self.notify(e, true);
+                            }
+                        }
+                    }
+                }
+                BgEvent::FilesScanned { generation, files } => {
+                    if generation == self.scan_generation {
+                        self.project_files = files;
+                        self.files_loaded = true;
+                        self.scanning_files = false;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn notify(&mut self, msg: impl Into<String>, is_error: bool) {
+        self.toast = Some(Toast {
+            message: msg.into(),
+            is_error,
+            created: Instant::now(),
+        });
+    }
+
+    pub(super) fn save_config(&mut self) {
+        if let Err(e) = self.config.save_for_project(&self.project_root) {
+            self.notify(format!("Config save failed: {e}"), true);
+        }
+    }
+
+    pub(super) fn load_visible_history(&self) -> Vec<BackupRecord> {
+        backup::list_snapshots_for_project(
+            &self.config,
+            &self.project_root,
+            !self.config.history_current_project_only,
+        )
+    }
+
+    pub(super) fn sync_ignore_texts(&mut self) {
+        self.ignore_folders_text = self.config.pack_ignore_folders.join(", ");
+        self.ignore_files_text = self.config.pack_ignore_file_patterns.join(", ");
+    }
+
+    fn switch_project_root(&mut self, new_root: PathBuf, is_exe_dir: bool) {
+        self.project_root = new_root;
+        self.show_recent_projects = false;
+        self.config.last_project_dir = if is_exe_dir {
+            None
+        } else {
+            Some(self.project_root.to_string_lossy().to_string())
+        };
+        self.config.record_recent_project(&self.project_root);
+        let _ = self.config.save();
+
+        let loaded_profile = self.config.load_project_profile(&self.project_root);
+        self.file_filter = self.config.pack_last_filter.clone();
+        self.sync_ignore_texts();
+        self.collapsed_pack_folders.clear();
+        self.selected_history_ids.clear();
+        self.expanded_snapshot_id = None;
+        self.files_loaded = false;
+        self.history_records = self.load_visible_history();
+        self.refresh_preview();
+
+        let folder_name = self
+            .project_root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("project");
+        if is_exe_dir {
+            self.notify("Switched to EXE directory.", false);
+        } else if loaded_profile {
+            self.notify(format!("Switched to '{folder_name}' (saved profile loaded)."), false);
+        } else {
+            self.notify(format!("Switched project to '{folder_name}'."), false);
+        }
+    }
+
+    fn get_clipboard_text(&mut self) -> Option<String> {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        self.clipboard.as_mut()?.get_text().ok()
+    }
+
+    pub(super) fn set_clipboard_text(&mut self, text: &str) -> bool {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        if let Some(cb) = self.clipboard.as_mut() {
+            if cb.set_text(text.to_string()).is_ok() {
+                self.last_clipboard_seen = text.to_string();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn copy_error_context_for_ai(&mut self, rel_path: &str, err_msg: &str) {
+        let payload = applier::build_smart_error_context(&self.project_root, rel_path, err_msg);
+        let est_tokens = payload.len() / 4;
+        if self.set_clipboard_text(&payload) {
+            self.notify(
+                format!(
+                    "Copied compact error context for '{rel_path}' (~{est_tokens} tokens)! Paste into AI chat."
+                ),
+                false,
+            );
+        }
+    }
+
+    pub(super) fn paste_patch_from_clipboard(&mut self) {
+        let Some(txt) = self.get_clipboard_text() else {
+            self.notify("Could not read clipboard.", true);
+            return;
+        };
+        if txt.trim().is_empty() {
+            self.notify("Clipboard is empty.", true);
+            return;
+        }
+        match parser::parse_patch(&txt, self.config.block_lazy_placeholders) {
+            Ok(doc) if doc.operations.is_empty() => {
+                self.notify(
+                    "Clipboard does not contain any valid @@ patch commands.",
+                    true,
+                );
+            }
+            Ok(doc) => {
+                self.raw_input = txt;
+                self.parse_error = None;
+                self.excluded_patch_indices.clear();
+                self.current_plan =
+                    Some(applier::build_plan(&doc, &self.project_root, &self.config));
+            }
+            Err(err) => {
+                self.raw_input = txt;
+                self.current_plan = None;
+                self.excluded_patch_indices.clear();
+                self.parse_error = Some(err.to_string());
+                self.notify("Invalid @@ patch syntax. See error details below.", true);
+            }
+        }
+    }
+
+    pub(super) fn refresh_preview(&mut self) {
+        self.excluded_patch_indices.clear();
+        if self.raw_input.trim().is_empty() {
+            self.current_plan = None;
+            self.parse_error = None;
+            return;
+        }
+        match parser::parse_patch(&self.raw_input, self.config.block_lazy_placeholders) {
+            Ok(doc) => {
+                self.parse_error = None;
+                let plan = applier::build_plan(&doc, &self.project_root, &self.config);
+                self.current_plan = Some(plan);
+            }
+            Err(err) => {
+                self.current_plan = None;
+                self.parse_error = Some(err.to_string());
+            }
+        }
+    }
+
+    pub(super) fn execute_current_plan(&mut self) {
+        let Some(plan) = self.current_plan.clone() else {
+            return;
+        };
+        let selected_previews: Vec<_> = plan
+            .previews
+            .into_iter()
+            .enumerate()
+            .filter(|(idx, _)| !self.excluded_patch_indices.contains(idx))
+            .map(|(_, item)| item)
+            .collect();
+
+        if selected_previews.is_empty() {
+            self.notify("No operations selected to apply.", true);
+            return;
+        }
+
+        let filtered_plan = PatchPlan {
+            has_errors: selected_previews
+                .iter()
+                .any(|item| matches!(item.status, OpStatus::Error(_))),
+            previews: selected_previews,
+            warnings: plan.warnings,
+        };
+
+        match applier::apply_plan(
+            &filtered_plan,
+            &self.raw_input,
+            &self.project_root,
+            &self.config,
+        ) {
+            Ok(report) => {
+                if let Some(snap) = report.backup {
+                    self.last_backup = Some(snap);
+                    self.history_records = self.load_visible_history();
+                }
+                if self.config.clear_clipboard_after_apply {
+                    let _ = self.set_clipboard_text("");
+                }
+                if report.errors.is_empty() {
+                    self.notify(
+                        format!("Applied {} operation(s) successfully!", report.applied_count),
+                        false,
+                    );
+                    self.raw_input.clear();
+                    self.excluded_patch_indices.clear();
+                    self.patch_filter.clear();
+                    self.current_plan = None;
+                    self.files_loaded = false;
+                } else {
+                    self.notify(
+                        format!(
+                            "Applied {} ops with {} error(s): {}",
+                            report.applied_count,
+                            report.errors.len(),
+                            report.errors.join("; ")
+                        ),
+                        true,
+                    );
+                }
+            }
+            Err(e) => self.notify(e, true),
+        }
+    }
+
+    fn poll_clipboard_if_enabled(&mut self, ctx: &egui::Context) {
+        if !self.config.auto_watch_clipboard {
+            return;
+        }
+        let interval = Duration::from_millis(self.config.clipboard_poll_ms.max(150));
+        ctx.request_repaint_after(interval);
+
+        if self.last_poll_time.elapsed() < interval {
+            return;
+        }
+        self.last_poll_time = Instant::now();
+
+        let Some(text) = self.get_clipboard_text() else {
+            return;
+        };
+        if text == self.last_clipboard_seen || text.trim().is_empty() {
+            return;
+        }
+        self.last_clipboard_seen = text.clone();
+
+        if parser::is_likely_patch(&text) {
+            self.raw_input = text;
+            self.refresh_preview();
+            self.active_tab = ActiveTab::Patch;
+
+            if self.config.focus_window_on_detect {
+                focus_app_window(ctx, self.config.always_on_top);
+            }
+
+            if self.config.auto_apply_on_detect {
+                if let Some(plan) = &self.current_plan {
+                    if !plan.has_errors && !plan.previews.is_empty() {
+                        self.execute_current_plan();
+                        return;
+                    }
+                }
+            }
+
+            self.notify("AI Patch detected from clipboard! Review & Apply.", false);
+        }
+    }
+
+    pub(super) fn spawn_scan_project_files(&mut self, ctx: egui::Context) {
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        let gen = self.scan_generation;
+        self.scanning_files = true;
+        self.files_loaded = false;
+
+        let root = self.project_root.clone();
+        let cfg = self.config.clone();
+        let tx = self.bg_tx.clone();
+
+        std::thread::spawn(move || {
+            let files = packer::scan_project_files(&root, &cfg);
+            let _ = tx.send(BgEvent::FilesScanned {
+                generation: gen,
+                files,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn render_sidebar(&mut self, ctx: &egui::Context, p: &FluentPalette) {
+        egui::SidePanel::left("fluent_nav_rail")
+            .resizable(false)
+            .exact_width(204.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.sidebar_bg)
+                    .inner_margin(Margin::same(12))
+                    .stroke(Stroke::new(1.0_f32, p.card_border)),
+            )
+            .show(ctx, |ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    theme::badge(ui, "AI", p.accent_text, p.accent);
+                    ui.label(RichText::new("AiPatch").size(18.0).strong());
+                });
+                ui.label(
+                    RichText::new(format!("Portable Token Saver  v{APP_VERSION}"))
+                        .size(11.0)
+                        .color(p.text_secondary),
+                );
+                ui.add_space(14.0);
+
+                let prompt_nav_label = if self.pending_prompt_update.is_some() {
+                    "Magic Prompt  ●"
+                } else {
+                    "Magic Prompt"
+                };
+                let nav_items = [
+                    (ActiveTab::Patch, "Patch Applier"),
+                    (ActiveTab::ContextPack, "Context Pack"),
+                    (ActiveTab::Prompt, prompt_nav_label),
+                    (ActiveTab::History, "History & Undo"),
+                    (ActiveTab::Settings, "Settings"),
+                    (ActiveTab::About, "About & Updates"),
+                ];
+
+                for (tab, label) in nav_items {
+                    let selected = self.active_tab == tab;
+                    let fill = if selected {
+                        p.card_bg
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    let stroke = if selected {
+                        Stroke::new(1.0_f32, p.card_border)
+                    } else {
+                        Stroke::NONE
+                    };
+
+                    let btn = egui::Button::new(
+                        RichText::new(label)
+                            .size(13.5)
+                            .color(if selected { p.accent } else { p.text_primary })
+                            .strong(),
+                    )
+                    .min_size(Vec2::new(180.0, 34.0))
+                    .fill(fill)
+                    .stroke(stroke)
+                    .corner_radius(CornerRadius::same(6));
+
+                    if ui.add(btn).clicked() {
+                        self.active_tab = tab;
+                        if tab == ActiveTab::ContextPack && !self.files_loaded {
+                            if tab == ActiveTab::ContextPack
+                            && !self.files_loaded
+                            && !self.scanning_files
+                        {
+                            self.spawn_scan_project_files(ctx.clone());
+                        }
+                        }
+                        if tab == ActiveTab::History {
+                            self.history_records = self.load_visible_history();
+                        }
+                    }
+                    ui.add_space(3.0);
+                }
+
+                // Bottom sidebar section: compact quick controls and theme toggle
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    ui.add_space(2.0);
+                    let theme_label = if self.config.dark_mode {
+                        "Switch to Light Theme"
+                    } else {
+                        "Switch to Dark Theme"
+                    };
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(180.0, 32.0),
+                        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                        |ui| {
+                            if ui.button(theme_label).clicked() {
+                                self.config.dark_mode = !self.config.dark_mode;
+                                self.save_config();
+                            }
+                        },
+                    );
+
+                    ui.add_space(8.0);
+
+                    // Compact Quick Controls card (bottom-up order to fit tightly)
+                    let mut quick_changed = false;
+                    egui::Frame::new()
+                        .fill(p.card_bg)
+                        .stroke(Stroke::new(1.0_f32, p.card_border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(158.0);
+                            // Rows are ordered bottom-to-top inside the bottom_up container
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Always on Top")
+                                        .size(11.5)
+                                        .color(p.text_secondary),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        quick_changed |= theme::fluent_toggle(
+                                            ui,
+                                            &mut self.config.always_on_top,
+                                            p,
+                                        )
+                                        .changed();
+                                    },
+                                );
+                            });
+
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Zero-Click Apply")
+                                        .size(11.5)
+                                        .color(p.text_secondary),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        quick_changed |= theme::fluent_toggle(
+                                            ui,
+                                            &mut self.config.auto_apply_on_detect,
+                                            p,
+                                        )
+                                        .changed();
+                                    },
+                                );
+                            });
+
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Auto-Watch")
+                                        .size(11.5)
+                                        .color(p.text_secondary),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        quick_changed |= theme::fluent_toggle(
+                                            ui,
+                                            &mut self.config.auto_watch_clipboard,
+                                            p,
+                                        )
+                                        .changed();
+                                    },
+                                );
+                            });
+
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                let (dot, txt) = if self.config.auto_watch_clipboard {
+                                    (p.success, "Quick Controls")
+                                } else {
+                                    (p.text_secondary, "Quick Controls")
+                                };
+                                ui.label(RichText::new("●").color(dot).size(11.0));
+                                ui.label(
+                                    RichText::new(txt)
+                                        .color(p.text_primary)
+                                        .size(12.0)
+                                        .strong(),
+                                );
+                            });
+                        });
+
+                    if quick_changed {
+                        self.save_config();
+                    }
+
+                    // Subtle update badge shown only when a newer GitHub release is detected
+                    if let Some(rel) = self.available_release.clone() {
+                        ui.add_space(8.0);
+                        let upd_btn = egui::Button::new(
+                            RichText::new(format!("Update {} Available", rel.version))
+                                .color(p.accent)
+                                .strong()
+                                .size(12.0),
+                        )
+                        .min_size(Vec2::new(180.0, 32.0))
+                        .fill(p.accent_soft)
+                        .stroke(Stroke::new(1.0_f32, p.accent))
+                        .corner_radius(CornerRadius::same(6));
+
+                        if ui.add(upd_btn).clicked() {
+                            self.active_tab = ActiveTab::About;
+                            self.scroll_to_updater_section = true;
+                        }
+                    }
+                });
+            });
+    }
+
+    fn render_top_bar(&mut self, ctx: &egui::Context, p: &FluentPalette) {
+        egui::TopBottomPanel::top("top_project_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(p.canvas_bg)
+                    .inner_margin(Margin::symmetric(16, 10))
+                    .stroke(Stroke::new(1.0_f32, p.card_border)),
+            )
+            .show(ctx, |ui| {
+                // Place right-side action buttons first so the project path truncates cleanly instead of overlapping
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(theme::primary_button("Copy Magic Prompt", p)).clicked() {
+                        let active = self.config.active_prompt().to_string();
+                        if self.set_clipboard_text(&active) {
+                            self.notify("Magic Prompt copied! Paste into any AI chat.", false);
+                        }
+                    }
+
+                    if ui
+                        .button("EXE Folder")
+                        .on_hover_text("Use portable executable directory")
+                        .clicked()
+                    {
+                        self.switch_project_root(AppConfig::exe_dir(), true);
+                    }
+
+                    if ui.button("Change Folder...").clicked() {
+                        if let Some(dir) = rfd::FileDialog::new()
+                            .set_directory(&self.project_root)
+                            .pick_folder()
+                        {
+                            self.switch_project_root(dir, false);
+                        }
+                    }
+
+                    ui.add_space(6.0);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let open = self.show_recent_projects;
+                        let proj_btn = egui::Button::new(
+                            RichText::new(if open { "Projects ^" } else { "Projects v" })
+                                .color(if open { p.accent } else { p.text_primary })
+                                .strong()
+                                .size(12.0),
+                        )
+                        .fill(if open { p.accent_soft } else { p.control_bg })
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            if open { p.accent } else { p.control_border },
+                        ))
+                        .corner_radius(CornerRadius::same(6));
+
+                        let btn_resp = ui
+                            .add(proj_btn)
+                            .on_hover_text("Switch between recently opened projects");
+                        self.projects_btn_rect = btn_resp.rect;
+                        if btn_resp.clicked() {
+                            self.show_recent_projects = !self.show_recent_projects;
+                        }
+
+                        let path_str = self.project_root.to_string_lossy().to_string();
+                        let path_resp = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(&path_str).monospace().strong().size(12.5),
+                                )
+                                .truncate()
+                                .sense(egui::Sense::click()),
+                            )
+                            .on_hover_text(format!("{path_str}\n(Click to open Recent Projects)"));
+                        if path_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if path_resp.clicked() {
+                            self.show_recent_projects = !self.show_recent_projects;
+                        }
+                    });
+                });
+            });
+    }
+
+    fn render_recent_projects_popover(&mut self, ctx: &egui::Context, p: &FluentPalette) {
+        if !self.show_recent_projects {
+            return;
+        }
+
+        let pos = egui::pos2(
+            self.projects_btn_rect.left().max(216.0),
+            self.projects_btn_rect.bottom() + 6.0,
+        );
+        let active_key = crate::config::normalize_project_key(&self.project_root);
+        let recents = self.config.recent_projects.clone();
+
+        let mut switch_to: Option<PathBuf> = None;
+        let mut remove_entry: Option<String> = None;
+        let mut clear_others = false;
+        let mut browse_new = false;
+
+        let area_resp = egui::Area::new(egui::Id::new("recent_projects_popover"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(p.card_bg)
+                    .stroke(Stroke::new(1.0_f32, p.card_border))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(12))
+                    .shadow(egui::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 0,
+                        color: Color32::from_black_alpha(if self.config.dark_mode { 130 } else { 42 }),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(330.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Recent Projects").strong().size(13.5));
+                            theme::badge(
+                                ui,
+                                &recents.len().to_string(),
+                                p.accent,
+                                p.accent_soft,
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if recents.len() > 1 && ui.button("Clear Others").clicked() {
+                                    clear_others = true;
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+
+                        egui::ScrollArea::vertical()
+                            .id_salt("recent_projects_scroll")
+                            .max_height(240.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for (idx, path_str) in recents.iter().enumerate() {
+                                    let pb = PathBuf::from(path_str);
+                                    let is_active =
+                                        crate::config::normalize_project_key(&pb) == active_key;
+                                    let exists = pb.is_dir();
+                                    let folder_name = pb
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or(path_str.as_str())
+                                        .to_string();
+
+                                    ui.push_id(("recent_proj", idx), |ui| {
+                                        let row_fill = if is_active {
+                                            p.accent_soft
+                                        } else {
+                                            Color32::TRANSPARENT
+                                        };
+                                        let row_stroke = if is_active {
+                                            Stroke::new(1.0_f32, p.accent)
+                                        } else {
+                                            Stroke::NONE
+                                        };
+
+                                        let mut prepared = egui::Frame::new()
+                                            .fill(row_fill)
+                                            .stroke(row_stroke)
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(Margin::symmetric(8, 5))
+                                            .begin(ui);
+
+                                        {
+                                            let cui = &mut prepared.content_ui;
+                                            cui.set_min_width(cui.available_width());
+                                            cui.horizontal(|ui| {
+                                                if is_active {
+                                                    ui.label(
+                                                        RichText::new("●")
+                                                            .color(p.accent)
+                                                            .size(10.0),
+                                                    );
+                                                }
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&folder_name)
+                                                            .strong()
+                                                            .size(13.0)
+                                                            .color(if exists {
+                                                                p.text_primary
+                                                            } else {
+                                                                p.text_secondary
+                                                            }),
+                                                    )
+                                                    .selectable(false),
+                                                );
+                                                if !exists {
+                                                    ui.label(
+                                                        RichText::new("(missing)")
+                                                            .color(p.danger)
+                                                            .size(11.0),
+                                                    );
+                                                }
+                                            });
+
+                                            // Reserve space on the right for the remove 'x' icon on inactive rows
+                                            let path_max_w = if is_active {
+                                                cui.available_width()
+                                            } else {
+                                                (cui.available_width() - 24.0).max(80.0)
+                                            };
+                                            cui.allocate_ui_with_layout(
+                                                Vec2::new(path_max_w, 16.0),
+                                                egui::Layout::left_to_right(egui::Align::Center),
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(path_str)
+                                                                .monospace()
+                                                                .size(11.0)
+                                                                .color(p.text_secondary),
+                                                        )
+                                                        .truncate()
+                                                        .selectable(false),
+                                                    );
+                                                },
+                                            );
+                                        }
+
+                                        let card_resp = prepared.allocate_space(ui);
+                                        let card_hit = ui.interact(
+                                            card_resp.rect,
+                                            ui.id().with("proj_card_hit"),
+                                            egui::Sense::click(),
+                                        );
+
+                                        let mut x_hovered = false;
+                                        let mut x_clicked = false;
+                                        let x_rect = egui::Rect::from_center_size(
+                                            egui::pos2(
+                                                card_resp.rect.right() - 16.0,
+                                                card_resp.rect.center().y,
+                                            ),
+                                            Vec2::splat(20.0),
+                                        );
+
+                                        if !is_active {
+                                            let x_resp = ui
+                                                .interact(
+                                                    x_rect,
+                                                    ui.id().with("proj_card_rm"),
+                                                    egui::Sense::click(),
+                                                )
+                                                .on_hover_text("Remove from recent list");
+                                            x_hovered = x_resp.hovered();
+                                            x_clicked = x_resp.clicked();
+                                        }
+
+                                        if !is_active && card_hit.hovered() && !x_hovered {
+                                            prepared.frame.fill = p.surface_hover;
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        } else if x_hovered {
+                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+
+                                        prepared.paint(ui);
+
+                                        if !is_active && ui.is_rect_visible(x_rect) {
+                                            let c = x_rect.center();
+                                            let r = 3.5;
+                                            let col = if x_hovered {
+                                                p.danger
+                                            } else {
+                                                p.text_secondary
+                                            };
+                                            let st = Stroke::new(1.4_f32, col);
+                                            ui.painter().line_segment(
+                                                [
+                                                    egui::pos2(c.x - r, c.y - r),
+                                                    egui::pos2(c.x + r, c.y + r),
+                                                ],
+                                                st,
+                                            );
+                                            ui.painter().line_segment(
+                                                [
+                                                    egui::pos2(c.x + r, c.y - r),
+                                                    egui::pos2(c.x - r, c.y + r),
+                                                ],
+                                                st,
+                                            );
+                                        }
+
+                                        if x_clicked {
+                                            remove_entry = Some(path_str.clone());
+                                        } else if card_hit.clicked() && !is_active {
+                                            if exists {
+                                                switch_to = Some(pb);
+                                            } else {
+                                                self.notify(
+                                                    format!("Folder no longer exists: {path_str}"),
+                                                    true,
+                                                );
+                                            }
+                                        }
+                                        ui.add_space(3.0);
+                                    });
+                                }
+                            });
+
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui.add(theme::primary_button("+ Browse Folder...", p)).clicked() {
+                                browse_new = true;
+                            }
+                            if ui.button("EXE Folder").clicked() {
+                                switch_to = Some(AppConfig::exe_dir());
+                            }
+                        });
+                    });
+            });
+
+        if let Some(dir) = switch_to {
+            let is_exe = crate::config::normalize_project_key(&dir)
+                == crate::config::normalize_project_key(&AppConfig::exe_dir());
+            self.switch_project_root(dir, is_exe);
+            return;
+        }
+        if let Some(rm) = remove_entry {
+            self.config.remove_recent_project(&rm);
+            let _ = self.config.save();
+            return;
+        }
+        if clear_others {
+            self.config.recent_projects.clear();
+            self.config.record_recent_project(&self.project_root);
+            let _ = self.config.save();
+            return;
+        }
+        if browse_new {
+            self.show_recent_projects = false;
+            if let Some(dir) = rfd::FileDialog::new()
+                .set_directory(&self.project_root)
+                .pick_folder()
+            {
+                self.switch_project_root(dir, false);
+            }
+            return;
+        }
+
+        // Close on Escape or clicking outside the popover and toggle button
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let outside_click = ctx.input(|i| i.pointer.any_pressed())
+            && ctx
+                .input(|i| i.pointer.interact_pos())
+                .is_some_and(|pt| {
+                    !area_resp.response.rect.contains(pt) && !self.projects_btn_rect.contains(pt)
+                });
+        if esc || outside_click {
+            self.show_recent_projects = false;
+        }
+    }
+
+}
+
+/// Brings AiPatch to the foreground without simulating an Alt (VK_MENU) keypress,
+/// preventing accidental triggers of global hotkeys (like Mumble's Right Alt mute).
+fn focus_app_window(ctx: &egui::Context, keep_always_on_top: bool) {
+    #[cfg(windows)]
+    {
+        let _ = ctx;
+        unsafe {
+            win32_focus::bring_current_process_window_to_front(keep_always_on_top);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = keep_always_on_top;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+}
+
+#[cfg(windows)]
+mod win32_focus {
+    const GW_OWNER: u32 = 4;
+    const SW_RESTORE: i32 = 9;
+    const HWND_TOPMOST: isize = -1;
+    const HWND_NOTOPMOST: isize = -2;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcessId() -> u32;
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(lp_enum_func: unsafe extern "system" fn(isize, isize) -> i32, l_param: isize) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn GetWindow(hwnd: isize, u_cmd: u32) -> isize;
+        fn GetForegroundWindow() -> isize;
+        fn IsIconic(hwnd: isize) -> i32;
+        fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+        fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn BringWindowToTop(hwnd: isize) -> i32;
+        fn SetWindowPos(
+            hwnd: isize,
+            hwnd_insert_after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> i32;
+    }
+
+    struct SearchCtx {
+        pid: u32,
+        found_hwnd: isize,
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: isize, l_param: isize) -> i32 {
+        let ctx = &mut *(l_param as *mut SearchCtx);
+        let mut win_pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut win_pid);
+        if win_pid == ctx.pid && IsWindowVisible(hwnd) != 0 && GetWindow(hwnd, GW_OWNER) == 0 {
+            ctx.found_hwnd = hwnd;
+            return 0;
+        }
+        1
+    }
+
+    pub unsafe fn bring_current_process_window_to_front(keep_always_on_top: bool) {
+        let mut ctx = SearchCtx {
+            pid: GetCurrentProcessId(),
+            found_hwnd: 0,
+        };
+        EnumWindows(enum_cb, (&mut ctx as *mut SearchCtx) as isize);
+        let hwnd = ctx.found_hwnd;
+        if hwnd == 0 {
+            return;
+        }
+
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+
+        let fg = GetForegroundWindow();
+        if fg == hwnd {
+            return;
+        }
+
+        let fg_tid = if fg != 0 {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        } else {
+            0
+        };
+        let cur_tid = GetCurrentThreadId();
+        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(fg_tid, cur_tid, 1) != 0;
+
+        let ok = SetForegroundWindow(hwnd) != 0;
+        BringWindowToTop(hwnd);
+
+        if attached {
+            AttachThreadInput(fg_tid, cur_tid, 0);
+        }
+
+        // If Windows still blocked foreground focus, briefly raise above other windows without touching keyboard input
+        if !ok && !keep_always_on_top {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+            SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+        }
+    }
+}
+
+impl eframe::App for AiPatchApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Process completed background worker events
+        self.process_bg_events(ctx);
+
+        // Apply live theme or accent color changes
+        let wanted_theme = (self.config.dark_mode, self.config.accent_color);
+        if self.theme_applied != Some(wanted_theme) {
+            theme::apply_fluent_style(ctx, self.config.dark_mode, self.config.accent_color);
+            self.theme_applied = Some(wanted_theme);
+        }
+
+        // Apply live Always on Top window level changes
+        if self.applied_always_on_top != Some(self.config.always_on_top) {
+            let level = if self.config.always_on_top {
+                egui::WindowLevel::AlwaysOnTop
+            } else {
+                egui::WindowLevel::Normal
+            };
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+            self.applied_always_on_top = Some(self.config.always_on_top);
+        }
+
+        // Apply zoom factor only after pointer release so dragging the UI Scale slider stays smooth
+        let pointer_down = ctx.input(|i| i.pointer.any_down());
+        if !pointer_down && (self.applied_ui_scale - self.config.ui_scale).abs() > 0.001 {
+            ctx.set_zoom_factor(self.config.ui_scale);
+            self.applied_ui_scale = self.config.ui_scale;
+        }
+        self.poll_clipboard_if_enabled(ctx);
+
+        let p = FluentPalette::for_theme(self.config.dark_mode, self.config.accent_color);
+
+        // Minimal floating Windows 11 Fluent toast (bottom-right, zero layout shift, configurable duration)
+        let mut dismiss_toast = false;
+        let toast_ttl = Duration::from_secs(self.config.toast_duration_secs.clamp(1, 15));
+        if let Some(toast) = &self.toast {
+            let elapsed = toast.created.elapsed();
+            if elapsed < toast_ttl {
+                let remaining = toast_ttl.saturating_sub(elapsed).as_secs_f32();
+                let alpha = (remaining / 0.35).clamp(0.0, 1.0);
+                ctx.request_repaint_after(Duration::from_millis(if remaining < 0.45 { 16 } else { 250 }));
+
+                let dot_col = if toast.is_error { p.danger } else { p.success };
+                let bg = p.card_bg.gamma_multiply(alpha);
+                let border = if toast.is_error {
+                    p.danger.gamma_multiply(alpha * 0.7)
+                } else {
+                    p.card_border.gamma_multiply(alpha)
+                };
+                let text_col = p.text_primary.gamma_multiply(alpha);
+                let dot_a = dot_col.gamma_multiply(alpha);
+
+                egui::Area::new(egui::Id::new("fluent_floating_toast"))
+                    .order(egui::Order::Foreground)
+                    .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-20.0, -18.0))
+                    .interactable(false)
+                    .show(ctx, |ui| {
+                        egui::Frame::new()
+                            .fill(bg)
+                            .stroke(Stroke::new(1.0_f32, border))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(14, 9))
+                            .shadow(egui::Shadow {
+                                offset: [0, 4],
+                                blur: 14,
+                                spread: 0,
+                                color: Color32::from_black_alpha(
+                                    ((if self.config.dark_mode { 115.0 } else { 40.0 }) * alpha)
+                                        as u8,
+                                ),
+                            })
+                            .show(ui, |ui| {
+                                ui.set_max_width(480.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("●").color(dot_a).size(11.0));
+                                    ui.label(
+                                        RichText::new(&toast.message)
+                                            .color(text_col)
+                                            .size(12.5)
+                                            .strong(),
+                                    );
+                                });
+                            });
+                    });
+            } else {
+                dismiss_toast = true;
+            }
+        }
+        if dismiss_toast {
+            self.toast = None;
+        }
+
+        self.render_sidebar(ctx, &p);
+        self.render_top_bar(ctx, &p);
+        self.render_recent_projects_popover(ctx, &p);
+        self.render_confirm_modal(ctx, &p);
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(p.canvas_bg).inner_margin(Margin::same(18)))
+            .show(ctx, |ui| match self.active_tab {
+                ActiveTab::Patch => self.render_patch_tab(ui, &p),
+                ActiveTab::ContextPack => self.render_pack_tab(ui, ctx, &p),
+                ActiveTab::Prompt => self.render_prompt_tab(ui, ctx, &p),
+                ActiveTab::History => self.render_history_tab(ui, &p),
+                ActiveTab::Settings => self.render_settings_tab(ui, &p),
+                ActiveTab::About => self.render_about_tab(ui, ctx, &p),
+            });
+    }
+}

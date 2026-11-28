@@ -1,0 +1,619 @@
+use crate::core::applier::{DiffLine, OpStatus};
+use crate::core::backup;
+use crate::ui::app::AiPatchApp;
+use crate::ui::theme::{self, FluentPalette};
+use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
+
+impl AiPatchApp {
+    pub(super) fn render_patch_tab(&mut self, ui: &mut egui::Ui, p: &FluentPalette) {
+        let (total_ops, selected_ops, selected_has_errors) = self
+            .current_plan
+            .as_ref()
+            .map(|pl| {
+                let total = pl.previews.len();
+                let mut sel = 0;
+                let mut err = false;
+                for (idx, item) in pl.previews.iter().enumerate() {
+                    if !self.excluded_patch_indices.contains(&idx) {
+                        sel += 1;
+                        if matches!(item.status, OpStatus::Error(_)) {
+                            err = true;
+                        }
+                    }
+                }
+                (total, sel, err)
+            })
+            .unwrap_or((0, 0, false));
+
+        let can_apply = selected_ops > 0 && !selected_has_errors;
+        let apply_lbl = if total_ops > 0 && selected_ops != total_ops {
+            format!("Apply Selected ({selected_ops}/{total_ops})")
+        } else {
+            "Apply Changes".into()
+        };
+        let has_visible_content = !self.raw_input.is_empty()
+            && (self.parse_error.is_some() || total_ops > 0 || self.show_raw_editor);
+        let needed_w = if self.last_backup.is_some() { 680.0 } else { 600.0 };
+
+        if ui.available_width() >= needed_w {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Patch Applier").size(20.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(can_apply, theme::primary_button(&apply_lbl, p))
+                        .clicked()
+                    {
+                        self.execute_current_plan();
+                    }
+                    if let Some(last) = self.last_backup.clone() {
+                        if ui.button("Undo Last").clicked() {
+                            match backup::restore_snapshot(&last) {
+                                Ok(n) => {
+                                    self.notify(format!("Restored {n} item(s) from backup!"), false);
+                                    self.last_backup = None;
+                                    self.files_loaded = false;
+                                }
+                                Err(e) => self.notify(e, true),
+                            }
+                        }
+                    }
+                    if ui.button("Paste Clipboard").clicked() {
+                        self.paste_patch_from_clipboard();
+                    }
+                    if has_visible_content && ui.button("Clear").clicked() {
+                        self.raw_input.clear();
+                        self.excluded_patch_indices.clear();
+                        self.patch_filter.clear();
+                        self.current_plan = None;
+                        self.parse_error = None;
+                    }
+                    theme::fluent_checkbox(ui, &mut self.show_raw_editor, "Raw Editor", p);
+                });
+            });
+        } else {
+            ui.label(RichText::new("Patch Applier").size(20.0).strong());
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                theme::fluent_checkbox(ui, &mut self.show_raw_editor, "Raw Editor", p);
+                if has_visible_content && ui.button("Clear").clicked() {
+                    self.raw_input.clear();
+                    self.excluded_patch_indices.clear();
+                    self.patch_filter.clear();
+                    self.current_plan = None;
+                    self.parse_error = None;
+                }
+                if ui.button("Paste Clipboard").clicked() {
+                    self.paste_patch_from_clipboard();
+                }
+                if let Some(last) = self.last_backup.clone() {
+                    if ui.button("Undo Last").clicked() {
+                        match backup::restore_snapshot(&last) {
+                            Ok(n) => {
+                                self.notify(format!("Restored {n} item(s) from backup!"), false);
+                                self.last_backup = None;
+                                self.files_loaded = false;
+                            }
+                            Err(e) => self.notify(e, true),
+                        }
+                    }
+                }
+                if ui
+                    .add_enabled(can_apply, theme::primary_button(&apply_lbl, p))
+                    .clicked()
+                {
+                    self.execute_current_plan();
+                }
+            });
+        }
+
+        ui.add_space(10.0);
+
+        if self.show_raw_editor {
+            theme::fluent_card(p).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Raw Patch Editor (@@ syntax highlighted)")
+                            .size(12.0)
+                            .color(p.text_secondary),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Close Raw Editor").clicked() {
+                            self.show_raw_editor = false;
+                        }
+                        ui.label(
+                            RichText::new(format!("{} line(s)", self.raw_input.lines().count()))
+                                .size(11.5)
+                                .color(p.text_secondary),
+                        );
+                    });
+                });
+                ui.add_space(4.0);
+
+                let accent_col = p.accent;
+                let warn_col = p.warning;
+                let ok_col = p.success;
+                let text_col = p.text_primary;
+                let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
+                    let mut job = egui::text::LayoutJob::default();
+                    job.wrap.max_width = wrap_width;
+                    let font_id = egui::FontId::monospace(12.5);
+                    let raw = buf.as_str();
+
+                    for chunk in raw.split_inclusive('\n') {
+                        let trimmed = chunk.trim_start();
+                        let t = trimmed.trim_end();
+                        if t.starts_with("@@NEW ")
+                            || t.starts_with("@@EDIT ")
+                            || t.starts_with("@@DEL ")
+                            || t.starts_with("@@MOV ")
+                            || t.starts_with("@@CPY ")
+                        {
+                            if let Some(space_pos) = chunk.find(' ') {
+                                let (kw, rest) = chunk.split_at(space_pos);
+                                job.append(
+                                    kw,
+                                    0.0,
+                                    egui::TextFormat::simple(font_id.clone(), accent_col),
+                                );
+                                job.append(
+                                    rest,
+                                    0.0,
+                                    egui::TextFormat::simple(font_id.clone(), ok_col),
+                                );
+                                continue;
+                            }
+                        }
+
+                        let color = if t == "@@END" {
+                            accent_col
+                        } else if t == "@@FIND"
+                            || t == "@@AFTER"
+                            || t == "@@BEFORE"
+                            || t == "@@WITH"
+                            || t == "@@..."
+                            || t.starts_with("@@SUB ")
+                            || t.starts_with("@@SUB* ")
+                            || t.starts_with("@@LINE ")
+                            || t.starts_with("@@FROM ")
+                        {
+                            warn_col
+                        } else {
+                            text_col
+                        };
+                        job.append(chunk, 0.0, egui::TextFormat::simple(font_id.clone(), color));
+                    }
+
+                    ui.fonts_mut(|f| f.layout_job(job))
+                };
+
+                egui::ScrollArea::both()
+                    .id_salt("raw_patch_editor_scroll")
+                    .max_height(220.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let resp = ui.add(
+                            egui::TextEdit::multiline(&mut self.raw_input)
+                                .desired_rows(10)
+                                .desired_width(f32::INFINITY)
+                                .layouter(&mut layouter),
+                        );
+                        if resp.changed() {
+                            self.refresh_preview();
+                        }
+                    });
+            });
+            ui.add_space(10.0);
+        }
+
+        if let Some(err) = &self.parse_error {
+            egui::Frame::new()
+                .fill(p.danger_bg)
+                .stroke(Stroke::new(1.0_f32, p.danger))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!("Parse Error: {err}"))
+                            .color(p.danger)
+                            .strong(),
+                    );
+                });
+            ui.add_space(8.0);
+        }
+
+        if let Some(plan) = self.current_plan.clone() {
+            for w in &plan.warnings {
+                egui::Frame::new()
+                    .fill(p.warning_bg)
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("Warning: {w}"))
+                                .color(p.warning)
+                                .size(12.0),
+                        );
+                    });
+                ui.add_space(4.0);
+            }
+
+            if plan.previews.is_empty() {
+                self.render_empty_patch_state(ui, p);
+                return;
+            }
+
+            // Responsive search bar & bulk selection controls (wraps cleanly on narrow windows)
+            theme::fluent_card(p).show(ui, |ui| {
+                let avail_w = ui.available_width();
+                if avail_w >= 650.0 {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Search:").color(p.text_secondary).size(13.0));
+                        let input_w = (avail_w - 375.0).clamp(150.0, 320.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.patch_filter)
+                                .hint_text("Filter by file or NEW / EDIT / DEL / MOV...")
+                                .margin(Margin::symmetric(10, 6))
+                                .desired_width(input_w),
+                        );
+                        if !self.patch_filter.is_empty() && theme::icon_clear_button(ui, p) {
+                            self.patch_filter.clear();
+                        }
+
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Deselect All").clicked() {
+                                for idx in 0..plan.previews.len() {
+                                    self.excluded_patch_indices.insert(idx);
+                                }
+                            }
+                            if ui.button("Select All").clicked() {
+                                self.excluded_patch_indices.clear();
+                            }
+                            ui.label(
+                                RichText::new(format!("Selected: {selected_ops}/{total_ops}"))
+                                    .color(p.text_secondary)
+                                    .size(12.0),
+                            );
+                        });
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Search:").color(p.text_secondary).size(13.0));
+                        let clear_reserve = if self.patch_filter.is_empty() { 0.0 } else { 32.0 };
+                        let input_w = (ui.available_width() - clear_reserve - 6.0).max(120.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.patch_filter)
+                                .hint_text("Filter by file or NEW / EDIT / DEL / MOV...")
+                                .margin(Margin::symmetric(10, 6))
+                                .desired_width(input_w),
+                        );
+                        if !self.patch_filter.is_empty() && theme::icon_clear_button(ui, p) {
+                            self.patch_filter.clear();
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Selected: {selected_ops}/{total_ops}"))
+                                .color(p.text_secondary)
+                                .size(12.0),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Deselect All").clicked() {
+                                for idx in 0..plan.previews.len() {
+                                    self.excluded_patch_indices.insert(idx);
+                                }
+                            }
+                            if ui.button("Select All").clicked() {
+                                self.excluded_patch_indices.clear();
+                            }
+                        });
+                    });
+                }
+            });
+            ui.add_space(8.0);
+
+            let q = self.patch_filter.to_lowercase();
+
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(Margin {
+                        left: 2,
+                        right: 14,
+                        top: 0,
+                        bottom: 8,
+                    })
+                    .show(ui, |ui| {
+                        let mut shown = 0usize;
+                        let mut copy_error_ctx: Option<(String, String)> = None;
+                        for (idx, item) in plan.previews.iter().enumerate() {
+                            if !q.is_empty()
+                                && !item.title.to_lowercase().contains(&q)
+                                && !item.badge.to_lowercase().contains(&q)
+                            {
+                                continue;
+                            }
+                            shown += 1;
+                            let mut included = !self.excluded_patch_indices.contains(&idx);
+
+                            ui.push_id(("patch_op", idx), |ui| {
+                                theme::fluent_card(p).show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        if theme::fluent_checkbox(ui, &mut included, "", p)
+                                            .on_hover_text("Include or skip this change when applying")
+                                            .changed()
+                                        {
+                                            if included {
+                                                self.excluded_patch_indices.remove(&idx);
+                                            } else {
+                                                self.excluded_patch_indices.insert(idx);
+                                            }
+                                        }
+
+                                        let (fg, bg) = match item.badge {
+                                            "NEW" => (p.success, p.success_bg),
+                                            "EDIT" => (p.info, p.info_bg),
+                                            "DEL" => (p.danger, p.danger_bg),
+                                            _ => (p.warning, p.warning_bg),
+                                        };
+                                        theme::badge(ui, item.badge, fg, bg);
+
+                                        let title_color = if included {
+                                            p.text_primary
+                                        } else {
+                                            p.text_secondary
+                                        };
+                                        let mut title_rt = RichText::new(&item.title)
+                                            .monospace()
+                                            .strong()
+                                            .color(title_color)
+                                            .size(13.5);
+                                        if !included {
+                                            title_rt = title_rt.strikethrough();
+                                        }
+                                        ui.label(title_rt);
+
+                                        if !included {
+                                            theme::badge(ui, "SKIPPED", p.warning, p.warning_bg);
+                                        }
+
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if item.removed_lines > 0 {
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "-{}",
+                                                            item.removed_lines
+                                                        ))
+                                                        .color(p.danger)
+                                                        .monospace()
+                                                        .strong(),
+                                                    );
+                                                }
+                                                if item.added_lines > 0 {
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "+{}",
+                                                            item.added_lines
+                                                        ))
+                                                        .color(p.success)
+                                                        .monospace()
+                                                        .strong(),
+                                                    );
+                                                }
+                                            },
+                                        );
+                                    });
+
+                                    ui.add_space(4.0);
+                                    match &item.status {
+                                        OpStatus::Ready { note } => {
+                                            ui.label(
+                                                RichText::new(note)
+                                                    .color(p.text_secondary)
+                                                    .size(12.0),
+                                            );
+                                        }
+                                        OpStatus::Error(err) => {
+                                            ui.label(
+                                                RichText::new(format!("Error: {err}"))
+                                                    .color(p.danger)
+                                                    .strong()
+                                                    .size(12.5),
+                                            );
+                                            if item.badge == "EDIT" {
+                                                ui.add_space(4.0);
+                                                if ui
+                                                    .button("Copy File & Error for AI")
+                                                    .on_hover_text(
+                                                        "Copies the error and compact numbered excerpt so AI can fix it immediately.",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    copy_error_ctx =
+                                                        Some((item.title.clone(), err.clone()));
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if !item.diff_lines.is_empty() {
+                                        ui.add_space(6.0);
+                                        let header_txt = format!(
+                                            "Preview Diff ({} line(s))",
+                                            item.diff_lines.len()
+                                        );
+                                        egui::CollapsingHeader::new(
+                                            RichText::new(header_txt)
+                                                .size(12.0)
+                                                .color(p.accent)
+                                                .strong(),
+                                        )
+                                        .id_salt(format!("diff_{idx}"))
+                                        .default_open(false)
+                                        .show(ui, |ui| {
+                                            egui::Frame::new()
+                                                .fill(p.canvas_bg)
+                                                .stroke(Stroke::new(1.0_f32, p.card_border))
+                                                .corner_radius(CornerRadius::same(6))
+                                                .inner_margin(Margin::same(8))
+                                                .show(ui, |ui| {
+                                                    ui.set_min_width(ui.available_width());
+                                                    egui::ScrollArea::both()
+                                                        .id_salt(format!("diff_scroll_{idx}"))
+                                                        .max_height(260.0)
+                                                        .auto_shrink([false, true])
+                                                        .show_rows(
+                                                            ui,
+                                                            20.0,
+                                                            item.diff_lines.len(),
+                                                            |ui, range| {
+                                                                for line_idx in range {
+                                                                    match &item.diff_lines[line_idx]
+                                                                    {
+                                                                        DiffLine::Context(t)
+                                                                            if t == "···" =>
+                                                                        {
+                                                                            ui.label(
+                                                                                RichText::new(
+                                                                                    "── ··· ──",
+                                                                                )
+                                                                                .monospace()
+                                                                                .size(11.5)
+                                                                                .color(p.accent)
+                                                                                .strong(),
+                                                                            );
+                                                                        }
+                                                                        DiffLine::Context(t) => {
+                                                                            ui.label(
+                                                                                RichText::new(
+                                                                                    format!(
+                                                                                        "   {t}"
+                                                                                    ),
+                                                                                )
+                                                                                .monospace()
+                                                                                .size(12.0)
+                                                                                .color(
+                                                                                    p.text_secondary,
+                                                                                ),
+                                                                            );
+                                                                        }
+                                                                        DiffLine::Added(t) => {
+                                                                            egui::Frame::new()
+                                                                                .fill(p.success_bg)
+                                                                                .corner_radius(
+                                                                                    CornerRadius::same(3),
+                                                                                )
+                                                                                .inner_margin(
+                                                                                    Margin::symmetric(6, 1),
+                                                                                )
+                                                                                .show(ui, |ui| {
+                                                                                    ui.set_min_width(
+                                                                                        ui.available_width(),
+                                                                                    );
+                                                                                    ui.label(
+                                                                                        RichText::new(
+                                                                                            format!(
+                                                                                                "+  {t}"
+                                                                                            ),
+                                                                                        )
+                                                                                        .monospace()
+                                                                                        .size(12.0)
+                                                                                        .color(
+                                                                                            p.success,
+                                                                                        ),
+                                                                                    );
+                                                                                });
+                                                                        }
+                                                                        DiffLine::Removed(t) => {
+                                                                            egui::Frame::new()
+                                                                                .fill(p.danger_bg)
+                                                                                .corner_radius(
+                                                                                    CornerRadius::same(3),
+                                                                                )
+                                                                                .inner_margin(
+                                                                                    Margin::symmetric(6, 1),
+                                                                                )
+                                                                                .show(ui, |ui| {
+                                                                                    ui.set_min_width(
+                                                                                        ui.available_width(),
+                                                                                    );
+                                                                                    ui.label(
+                                                                                        RichText::new(
+                                                                                            format!(
+                                                                                                "-  {t}"
+                                                                                            ),
+                                                                                        )
+                                                                                        .monospace()
+                                                                                        .size(12.0)
+                                                                                        .color(
+                                                                                            p.danger,
+                                                                                        ),
+                                                                                    );
+                                                                                });
+                                                                        }
+                                                                    }
+                                                                }
+                                                            },
+                                                        );
+                                                });
+                                        });
+                                    }
+                                });
+                            });
+                            ui.add_space(8.0);
+                        }
+
+                        if let Some((path, err)) = copy_error_ctx {
+                            self.copy_error_context_for_ai(&path, &err);
+                        }
+
+                        if shown == 0 {
+                            theme::fluent_card(p).show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("No patch operations match your search filter.")
+                                        .color(p.text_secondary),
+                                );
+                            });
+                        }
+                    });
+            });
+        } else if self.parse_error.is_none() {
+            self.render_empty_patch_state(ui, p);
+        }
+    }
+
+    fn render_empty_patch_state(&mut self, ui: &mut egui::Ui, p: &FluentPalette) {
+        theme::fluent_card(p).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                ui.add_space(28.0);
+                ui.label(RichText::new("Waiting for AI Patch...").size(18.0).strong());
+                ui.add_space(6.0);
+                let hint = if self.config.auto_watch_clipboard {
+                    "Copy any @@ patch block from ChatGPT, Claude, or Gemini — it will appear here automatically."
+                } else {
+                    "Auto-Watch is OFF. Click 'Paste Clipboard' or open 'Raw Editor' to load a patch."
+                };
+                ui.label(RichText::new(hint).color(p.text_secondary).size(13.0));
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    ui.add_space((ui.available_width() - 260.0).max(0.0) * 0.5);
+                    if ui.add(theme::primary_button("Paste Clipboard", p)).clicked() {
+                        self.paste_patch_from_clipboard();
+                    }
+                    let raw_btn_lbl = if self.show_raw_editor {
+                        "Close Raw Editor"
+                    } else {
+                        "Open Raw Editor"
+                    };
+                    if ui.button(raw_btn_lbl).clicked() {
+                        self.show_raw_editor = !self.show_raw_editor;
+                    }
+                });
+                ui.add_space(28.0);
+            });
+        });
+    }
+}

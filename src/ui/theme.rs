@@ -1,0 +1,704 @@
+use crate::config::AccentPreset;
+use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, Stroke, StrokeKind, Vec2};
+use std::sync::Arc;
+
+#[derive(Clone, Copy)]
+pub struct FluentPalette {
+    pub canvas_bg: Color32,
+    pub sidebar_bg: Color32,
+    pub card_bg: Color32,
+    pub card_border: Color32,
+    pub control_bg: Color32,
+    pub control_border: Color32,
+    pub surface_hover: Color32,
+    pub text_primary: Color32,
+    pub text_secondary: Color32,
+    pub accent: Color32,
+    pub accent_soft: Color32,
+    pub accent_text: Color32,
+    pub success: Color32,
+    pub success_bg: Color32,
+    pub danger: Color32,
+    pub danger_bg: Color32,
+    pub warning: Color32,
+    pub warning_bg: Color32,
+    pub info: Color32,
+    pub info_bg: Color32,
+}
+
+pub fn accent_rgb(preset: AccentPreset, dark: bool) -> (Color32, Color32) {
+    // Returns (primary accent color, contrasting foreground text color)
+    if dark {
+        let c = match preset {
+            AccentPreset::Blue => Color32::from_rgb(96, 205, 255),
+            AccentPreset::Emerald => Color32::from_rgb(76, 205, 138),
+            AccentPreset::Purple => Color32::from_rgb(180, 145, 255),
+            AccentPreset::Orange => Color32::from_rgb(255, 162, 76),
+            AccentPreset::Rose => Color32::from_rgb(255, 132, 186),
+            AccentPreset::Crimson => Color32::from_rgb(255, 118, 128),
+            AccentPreset::Teal => Color32::from_rgb(64, 224, 208),
+        };
+        (c, Color32::from_rgb(14, 18, 22))
+    } else {
+        let c = match preset {
+            AccentPreset::Blue => Color32::from_rgb(0, 103, 192),
+            AccentPreset::Emerald => Color32::from_rgb(16, 124, 65),
+            AccentPreset::Purple => Color32::from_rgb(116, 77, 169),
+            AccentPreset::Orange => Color32::from_rgb(209, 73, 0),
+            AccentPreset::Rose => Color32::from_rgb(194, 57, 179),
+            AccentPreset::Crimson => Color32::from_rgb(196, 43, 28),
+            AccentPreset::Teal => Color32::from_rgb(0, 130, 114),
+        };
+        (c, Color32::WHITE)
+    }
+}
+
+impl FluentPalette {
+    pub fn for_theme(dark: bool, preset: AccentPreset) -> Self {
+        let (accent, accent_text) = accent_rgb(preset, dark);
+        let accent_soft = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 30);
+
+        if dark {
+            Self {
+                canvas_bg: Color32::from_rgb(32, 32, 32),
+                sidebar_bg: Color32::from_rgb(24, 24, 24),
+                card_bg: Color32::from_rgb(43, 43, 43),
+                card_border: Color32::from_rgb(60, 60, 60),
+                control_bg: Color32::from_rgb(58, 58, 58),
+                control_border: Color32::from_rgb(86, 86, 86),
+                surface_hover: Color32::from_rgb(68, 68, 68),
+                text_primary: Color32::from_rgb(245, 245, 245),
+                text_secondary: Color32::from_rgb(172, 172, 172),
+                accent,
+                accent_soft,
+                accent_text,
+                success: Color32::from_rgb(108, 203, 95),
+                success_bg: Color32::from_rgba_unmultiplied(108, 203, 95, 32),
+                danger: Color32::from_rgb(255, 138, 148),
+                danger_bg: Color32::from_rgba_unmultiplied(255, 110, 120, 34),
+                warning: Color32::from_rgb(252, 210, 64),
+                warning_bg: Color32::from_rgba_unmultiplied(252, 210, 64, 28),
+                info: accent,
+                info_bg: accent_soft,
+            }
+        } else {
+            Self {
+                canvas_bg: Color32::from_rgb(243, 243, 243),
+                sidebar_bg: Color32::from_rgb(235, 235, 235),
+                card_bg: Color32::from_rgb(255, 255, 255),
+                card_border: Color32::from_rgb(224, 224, 224),
+                control_bg: Color32::from_rgb(236, 236, 236),
+                control_border: Color32::from_rgb(186, 186, 186),
+                surface_hover: Color32::from_rgb(228, 228, 228),
+                text_primary: Color32::from_rgb(24, 24, 24),
+                text_secondary: Color32::from_rgb(96, 96, 96),
+                accent,
+                accent_soft,
+                accent_text,
+                success: Color32::from_rgb(15, 123, 15),
+                success_bg: Color32::from_rgba_unmultiplied(15, 123, 15, 26),
+                danger: Color32::from_rgb(196, 43, 28),
+                danger_bg: Color32::from_rgba_unmultiplied(196, 43, 28, 26),
+                warning: Color32::from_rgb(157, 93, 0),
+                warning_bg: Color32::from_rgba_unmultiplied(157, 93, 0, 26),
+                info: accent,
+                info_bg: accent_soft,
+            }
+        }
+    }
+}
+
+/// Loads native Windows system fonts (Segoe UI and Cascadia Mono / Consolas)
+pub fn setup_native_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+
+    let ui_font_candidates = [
+        r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+    ];
+    for path in ui_font_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts
+                .font_data
+                .insert("win_ui".to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+            if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                fam.insert(0, "win_ui".to_owned());
+            }
+            break;
+        }
+    }
+
+    let mono_font_candidates = [
+        r"C:\Windows\Fonts\CascadiaMono.ttf",
+        r"C:\Windows\Fonts\consola.ttf",
+    ];
+    for path in mono_font_candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert(
+                "win_mono".to_owned(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+                fam.insert(0, "win_mono".to_owned());
+            }
+            break;
+        }
+    }
+
+    ctx.set_fonts(fonts);
+}
+
+/// Applies Windows 11 Fluent Design 2 styling with the selected theme and accent color
+pub fn apply_fluent_style(ctx: &egui::Context, dark: bool, preset: AccentPreset) {
+    let p = FluentPalette::for_theme(dark, preset);
+    let mut style = (*ctx.style()).clone();
+
+    style.visuals = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+
+    style.visuals.panel_fill = p.canvas_bg;
+    style.visuals.window_fill = p.card_bg;
+    style.visuals.extreme_bg_color = if dark {
+        Color32::from_rgb(24, 24, 24)
+    } else {
+        Color32::from_rgb(248, 248, 248)
+    };
+    style.visuals.faint_bg_color = p.surface_hover;
+    style.visuals.slider_trailing_fill = true;
+
+    style.visuals.selection.bg_fill = p.accent;
+    style.visuals.selection.stroke = Stroke::new(1.0_f32, p.accent_text);
+
+    style.visuals.widgets.noninteractive.bg_fill = p.card_bg;
+    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
+    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.card_border);
+    style.visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
+
+    style.visuals.widgets.inactive.bg_fill = p.control_bg;
+    style.visuals.widgets.inactive.weak_bg_fill = p.control_bg;
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.control_border);
+    style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
+    style.visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+
+    style.visuals.widgets.hovered.bg_fill = p.surface_hover;
+    style.visuals.widgets.hovered.weak_bg_fill = p.surface_hover;
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
+    style.visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+
+    style.visuals.widgets.active.bg_fill = p.surface_hover;
+    style.visuals.widgets.active.weak_bg_fill = p.surface_hover;
+    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    style.visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
+    style.visuals.widgets.active.corner_radius = CornerRadius::same(6);
+
+    style.visuals.widgets.open.bg_fill = p.surface_hover;
+    style.visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
+    style.visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, p.accent);
+
+    style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+    style.spacing.button_padding = Vec2::new(12.0, 6.0);
+    style.spacing.window_margin = Margin::same(14);
+    style.spacing.slider_width = 190.0;
+
+    ctx.set_style(style);
+}
+
+pub fn fluent_card(p: &FluentPalette) -> Frame {
+    Frame::new()
+        .fill(p.card_bg)
+        .stroke(Stroke::new(1.0_f32, p.card_border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(14))
+}
+
+pub fn primary_button(text: &str, p: &FluentPalette) -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new(text.to_string()).color(p.accent_text).strong())
+        .fill(p.accent)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(6))
+}
+
+pub fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
+    Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(7, 2))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(text).color(fg).strong().size(11.0));
+        });
+}
+
+pub fn fluent_toggle(ui: &mut egui::Ui, on: &mut bool, p: &FluentPalette) -> egui::Response {
+    let desired_size = Vec2::new(40.0, 20.0);
+    let (rect, mut response) = ui.allocate_exact_size(desired_size, egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+
+    if ui.is_rect_visible(rect) {
+        let how_on = ui.ctx().animate_bool_responsive(response.id, *on);
+        let radius = (rect.height() * 0.5) as u8;
+
+        let bg_fill = if *on { p.accent } else { p.control_bg };
+        let border = if *on {
+            Stroke::NONE
+        } else {
+            Stroke::new(1.0_f32, p.control_border)
+        };
+
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(radius), bg_fill);
+        if border != Stroke::NONE {
+            ui.painter()
+                .rect_stroke(rect, CornerRadius::same(radius), border, StrokeKind::Inside);
+        }
+
+        let knob_radius = rect.height() * 0.34;
+        let x = egui::lerp((rect.left() + 10.0)..=(rect.right() - 10.0), how_on);
+        let center = egui::pos2(x, rect.center().y);
+        let knob_color = if *on { p.accent_text } else { p.text_primary };
+        ui.painter().circle_filled(center, knob_radius, knob_color);
+    }
+
+    response
+}
+
+pub fn setting_toggle_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: &str,
+    value: &mut bool,
+    p: &FluentPalette,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(
+                egui::RichText::new(title)
+                    .color(p.text_primary)
+                    .strong()
+                    .size(13.5),
+            );
+            ui.label(
+                egui::RichText::new(subtitle)
+                    .color(p.text_secondary)
+                    .size(11.5),
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if fluent_toggle(ui, value, p).changed() {
+                changed = true;
+            }
+        });
+    });
+    changed
+}
+
+/// Aligned numeric slider row paired with a directly editable text box (no drag cursor)
+pub fn setting_u64_slider_row(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    title: &str,
+    subtitle: &str,
+    value: &mut u64,
+    range: std::ops::RangeInclusive<u64>,
+    step: Option<f64>,
+    unit: &str,
+    p: &FluentPalette,
+) -> bool {
+    let mut changed = false;
+    let min_v = *range.start();
+    let max_v = *range.end();
+
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(
+                egui::RichText::new(title)
+                    .color(p.text_primary)
+                    .strong()
+                    .size(13.5),
+            );
+            ui.label(
+                egui::RichText::new(subtitle)
+                    .color(p.text_secondary)
+                    .size(11.5),
+            );
+        });
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Fixed-width unit label to keep all numeric boxes vertically aligned
+            ui.allocate_ui_with_layout(
+                Vec2::new(26.0, 22.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    if !unit.is_empty() {
+                        ui.label(
+                            egui::RichText::new(unit)
+                                .color(p.text_secondary)
+                                .size(11.5),
+                        );
+                    }
+                },
+            );
+
+            // Editable input with temporary buffer so multi-digit typing is not clamped mid-edit
+            let edit_id = ui.make_persistent_id(format!("num_edit_{id_salt}"));
+            let mut buf = ui
+                .data_mut(|d| d.get_temp::<String>(edit_id))
+                .unwrap_or_else(|| value.to_string());
+
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut buf)
+                    .id(edit_id)
+                    .font(egui::TextStyle::Monospace)
+                    .horizontal_align(egui::Align::Center)
+                    .desired_width(58.0),
+            );
+
+            let enter_pressed =
+                resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+            if resp.lost_focus() || enter_pressed {
+                if let Ok(parsed) = buf.trim().parse::<u64>() {
+                    let clamped = parsed.clamp(min_v, max_v);
+                    if clamped != *value {
+                        *value = clamped;
+                        changed = true;
+                    }
+                }
+                buf = value.to_string();
+                if enter_pressed {
+                    resp.surrender_focus();
+                }
+            } else if !resp.has_focus() {
+                buf = value.to_string();
+            }
+
+            ui.data_mut(|d| d.insert_temp(edit_id, buf));
+
+            ui.add_space(6.0);
+
+            let mut slider = egui::Slider::new(value, range).show_value(false);
+            if let Some(s) = step {
+                slider = slider.step_by(s);
+            }
+            if ui.add(slider).changed() {
+                changed = true;
+            }
+        });
+    });
+
+    changed
+}
+
+/// Percentage slider row for UI Scale (user can type values like 100 or 115)
+pub fn setting_percent_slider_row(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    title: &str,
+    subtitle: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    p: &FluentPalette,
+) -> bool {
+    let min_pct = (*range.start() * 100.0).round() as u64;
+    let max_pct = (*range.end() * 100.0).round() as u64;
+    let mut pct = (*value * 100.0).round() as u64;
+
+    if setting_u64_slider_row(
+        ui,
+        id_salt,
+        title,
+        subtitle,
+        &mut pct,
+        min_pct..=max_pct,
+        Some(5.0),
+        "%",
+        p,
+    ) {
+        *value = (pct as f32) / 100.0;
+        return true;
+    }
+    false
+}
+
+/// Clickable circular Fluent accent color swatch
+pub fn accent_swatch(
+    ui: &mut egui::Ui,
+    color: Color32,
+    selected: bool,
+    tooltip: &str,
+    p: &FluentPalette,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let center = rect.center();
+        if selected {
+            ui.painter()
+                .circle_stroke(center, 12.5, Stroke::new(2.0_f32, p.text_primary));
+        } else if resp.hovered() {
+            ui.painter()
+                .circle_stroke(center, 12.5, Stroke::new(1.5_f32, p.text_secondary));
+        }
+        ui.painter().circle_filled(center, 9.0, color);
+    }
+    resp.on_hover_text(tooltip).clicked()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckState {
+    Unchecked,
+    Partial,
+    Checked,
+}
+
+/// Vector-painted expand/collapse triangle for folder tree rows
+pub fn folder_arrow_button(ui: &mut egui::Ui, expanded: bool, p: &FluentPalette) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(4), p.surface_hover);
+        }
+        let c = rect.center();
+        let col = if resp.hovered() {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
+        let pts = if expanded {
+            vec![
+                egui::pos2(c.x - 4.0, c.y - 2.0),
+                egui::pos2(c.x + 4.0, c.y - 2.0),
+                egui::pos2(c.x, c.y + 3.0),
+            ]
+        } else {
+            vec![
+                egui::pos2(c.x - 2.0, c.y - 4.0),
+                egui::pos2(c.x + 3.0, c.y),
+                egui::pos2(c.x - 2.0, c.y + 4.0),
+            ]
+        };
+        ui.painter()
+            .add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+    }
+    resp.clicked()
+}
+
+/// Windows 11 Fluent tri-state rounded-square checkbox (Unchecked / Partial / Checked)
+pub fn fluent_tristate_checkbox(
+    ui: &mut egui::Ui,
+    state: CheckState,
+    text: impl Into<egui::WidgetText>,
+    p: &FluentPalette,
+) -> bool {
+    let widget_text: egui::WidgetText = text.into();
+    let has_label = !widget_text.text().is_empty();
+
+    let inner = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        let (rect, box_resp) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::click());
+        let mut hovered = box_resp.hovered();
+        let mut clicked = box_resp.clicked();
+
+        if has_label {
+            let lbl_resp = ui.add(
+                egui::Label::new(widget_text)
+                    .selectable(false)
+                    .sense(egui::Sense::click()),
+            );
+            hovered |= lbl_resp.hovered();
+            clicked |= lbl_resp.clicked();
+        }
+
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+
+        if ui.is_rect_visible(rect) {
+            let radius = CornerRadius::same(4);
+            match state {
+                CheckState::Checked | CheckState::Partial => {
+                    ui.painter().rect_filled(rect, radius, p.accent);
+                    if hovered {
+                        ui.painter().rect_stroke(
+                            rect,
+                            radius,
+                            Stroke::new(1.0_f32, p.text_primary),
+                            StrokeKind::Outside,
+                        );
+                    }
+                    let c = rect.center();
+                    let mark_stroke = Stroke::new(2.0_f32, p.accent_text);
+                    if state == CheckState::Checked {
+                        ui.painter().line_segment(
+                            [egui::pos2(c.x - 4.2, c.y + 0.3), egui::pos2(c.x - 1.1, c.y + 3.4)],
+                            mark_stroke,
+                        );
+                        ui.painter().line_segment(
+                            [egui::pos2(c.x - 1.1, c.y + 3.4), egui::pos2(c.x + 4.4, c.y - 3.1)],
+                            mark_stroke,
+                        );
+                    } else {
+                        ui.painter().line_segment(
+                            [egui::pos2(c.x - 4.0, c.y), egui::pos2(c.x + 4.0, c.y)],
+                            mark_stroke,
+                        );
+                    }
+                }
+                CheckState::Unchecked => {
+                    ui.painter().rect_filled(rect, radius, p.control_bg);
+                    let border_col = if hovered { p.accent } else { p.control_border };
+                    ui.painter().rect_stroke(
+                        rect,
+                        radius,
+                        Stroke::new(1.5_f32, border_col),
+                        StrokeKind::Inside,
+                    );
+                }
+            }
+        }
+
+        clicked
+    });
+
+    inner.inner
+}
+
+/// Windows 11 Fluent Design 2 rounded-square checkbox with theme accent color
+pub fn fluent_checkbox(
+    ui: &mut egui::Ui,
+    checked: &mut bool,
+    text: impl Into<egui::WidgetText>,
+    p: &FluentPalette,
+) -> egui::Response {
+    let widget_text: egui::WidgetText = text.into();
+    let has_label = !widget_text.text().is_empty();
+
+    let inner = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        let (rect, mut box_resp) =
+            ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::click());
+
+        let mut hovered = box_resp.hovered();
+        let mut clicked = box_resp.clicked();
+
+        if has_label {
+            let lbl_resp = ui.add(
+                egui::Label::new(widget_text)
+                    .selectable(false)
+                    .sense(egui::Sense::click()),
+            );
+            hovered |= lbl_resp.hovered();
+            clicked |= lbl_resp.clicked();
+            box_resp = box_resp.union(lbl_resp);
+        }
+
+        if clicked {
+            *checked = !*checked;
+            box_resp.mark_changed();
+        }
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+
+        if ui.is_rect_visible(rect) {
+            let radius = CornerRadius::same(4);
+            if *checked {
+                ui.painter().rect_filled(rect, radius, p.accent);
+                if hovered {
+                    ui.painter().rect_stroke(
+                        rect,
+                        radius,
+                        Stroke::new(1.0_f32, p.text_primary),
+                        StrokeKind::Outside,
+                    );
+                }
+                let c = rect.center();
+                let check_stroke = Stroke::new(2.0_f32, p.accent_text);
+                ui.painter().line_segment(
+                    [egui::pos2(c.x - 4.2, c.y + 0.3), egui::pos2(c.x - 1.1, c.y + 3.4)],
+                    check_stroke,
+                );
+                ui.painter().line_segment(
+                    [egui::pos2(c.x - 1.1, c.y + 3.4), egui::pos2(c.x + 4.4, c.y - 3.1)],
+                    check_stroke,
+                );
+            } else {
+                ui.painter().rect_filled(rect, radius, p.control_bg);
+                let border_col = if hovered { p.accent } else { p.control_border };
+                ui.painter().rect_stroke(
+                    rect,
+                    radius,
+                    Stroke::new(1.5_f32, border_col),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+
+        box_resp
+    });
+
+    inner.inner
+}
+
+/// Crisp vector-painted clear icon button for search inputs (zero font glyph issues)
+pub fn icon_clear_button(ui: &mut egui::Ui, p: &FluentPalette) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(5), p.surface_hover);
+        }
+        let c = rect.center();
+        let r = 4.2;
+        let col = if resp.hovered() {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
+        let stroke = Stroke::new(1.5_f32, col);
+        ui.painter()
+            .line_segment([egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)], stroke);
+        ui.painter()
+            .line_segment([egui::pos2(c.x + r, c.y - r), egui::pos2(c.x - r, c.y + r)], stroke);
+    }
+    resp.on_hover_text("Clear search").clicked()
+}
+
+/// Subtle vector-painted exclude/ignore icon button (circle with slash) for Context Pack rows
+pub fn icon_ignore_button(ui: &mut egui::Ui, tooltip: &str, p: &FluentPalette) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(4), p.danger_bg);
+        }
+        let c = rect.center();
+        let col = if resp.hovered() {
+            p.danger
+        } else {
+            p.text_secondary.gamma_multiply(0.7)
+        };
+        let r = 4.8;
+        ui.painter()
+            .circle_stroke(c, r, Stroke::new(1.3_f32, col));
+        let d = r * 0.68;
+        ui.painter().line_segment(
+            [egui::pos2(c.x - d, c.y + d), egui::pos2(c.x + d, c.y - d)],
+            Stroke::new(1.3_f32, col),
+        );
+    }
+    resp.on_hover_text(tooltip).clicked()
+}

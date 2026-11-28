@@ -1,0 +1,217 @@
+use crate::prompt::MAGIC_PROMPT;
+use crate::ui::app::AiPatchApp;
+use crate::ui::theme::{self, FluentPalette};
+use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
+
+impl AiPatchApp {
+    pub(super) fn render_prompt_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &FluentPalette,
+    ) {
+        let is_customized = self.config.custom_prompt.is_some();
+
+        let edit_label = if self.prompt_edit_mode {
+            "Done Editing"
+        } else {
+            "Edit Prompt"
+        };
+        let chk_label = if self.checking_prompt_update {
+            "Checking..."
+        } else {
+            "Check Prompt Update"
+        };
+
+        if ui.available_width() >= 730.0 {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Magic System Prompt").size(20.0).strong());
+                if is_customized {
+                    theme::badge(ui, "CUSTOM", p.warning, p.warning_bg);
+                } else {
+                    theme::badge(ui, "DEFAULT", p.accent, p.accent_soft);
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(theme::primary_button("Copy Prompt", p)).clicked() {
+                        let text = self.config.active_prompt().to_string();
+                        if self.set_clipboard_text(&text) {
+                            self.notify("Magic Prompt copied to clipboard!", false);
+                        }
+                    }
+                    if ui.button(edit_label).clicked() {
+                        self.prompt_edit_mode = !self.prompt_edit_mode;
+                        if self.prompt_edit_mode {
+                            self.prompt_draft = self.config.active_prompt().to_string();
+                        }
+                    }
+                    if ui
+                        .add_enabled(is_customized, egui::Button::new("Reset to Default"))
+                        .clicked()
+                    {
+                        self.config.custom_prompt = None;
+                        self.prompt_draft = MAGIC_PROMPT.to_string();
+                        self.save_config();
+                        self.notify("Prompt reset to built-in default.", false);
+                    }
+                    if ui
+                        .add_enabled(!self.checking_prompt_update, egui::Button::new(chk_label))
+                        .clicked()
+                    {
+                        self.spawn_check_prompt_update(false, ctx.clone());
+                    }
+                });
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Magic System Prompt").size(20.0).strong());
+                if is_customized {
+                    theme::badge(ui, "CUSTOM", p.warning, p.warning_bg);
+                } else {
+                    theme::badge(ui, "DEFAULT", p.accent, p.accent_soft);
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(!self.checking_prompt_update, egui::Button::new(chk_label))
+                    .clicked()
+                {
+                    self.spawn_check_prompt_update(false, ctx.clone());
+                }
+                if ui
+                    .add_enabled(is_customized, egui::Button::new("Reset to Default"))
+                    .clicked()
+                {
+                    self.config.custom_prompt = None;
+                    self.prompt_draft = MAGIC_PROMPT.to_string();
+                    self.save_config();
+                    self.notify("Prompt reset to built-in default.", false);
+                }
+                if ui.button(edit_label).clicked() {
+                    self.prompt_edit_mode = !self.prompt_edit_mode;
+                    if self.prompt_edit_mode {
+                        self.prompt_draft = self.config.active_prompt().to_string();
+                    }
+                }
+                if ui.add(theme::primary_button("Copy Prompt", p)).clicked() {
+                    let text = self.config.active_prompt().to_string();
+                    if self.set_clipboard_text(&text) {
+                        self.notify("Magic Prompt copied to clipboard!", false);
+                    }
+                }
+            });
+        }
+
+        ui.label(
+            RichText::new(
+                "Paste this once at the start of any AI chat. You can customize it freely or fetch prompt updates from GitHub without redownloading the app.",
+            )
+            .color(p.text_secondary),
+        );
+        ui.add_space(8.0);
+
+        if let Some(new_prompt) = self.pending_prompt_update.clone() {
+            egui::Frame::new()
+                .fill(p.accent_soft)
+                .stroke(Stroke::new(1.0_f32, p.accent))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("A newer Magic Prompt was found on GitHub (PROMPT.md).")
+                                .color(p.text_primary)
+                                .strong(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Dismiss").clicked() {
+                                self.pending_prompt_update = None;
+                            }
+                            if ui
+                                .add(theme::primary_button("Apply Updated Prompt", p))
+                                .clicked()
+                            {
+                                self.config.custom_prompt = Some(new_prompt.clone());
+                                self.prompt_draft = new_prompt;
+                                self.pending_prompt_update = None;
+                                self.save_config();
+                                self.notify("Magic Prompt updated from GitHub!", false);
+                            }
+                        });
+                    });
+                });
+            ui.add_space(8.0);
+        }
+
+        theme::fluent_card(p).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if self.prompt_edit_mode {
+                    let resp = ui.add(
+                        egui::TextEdit::multiline(&mut self.prompt_draft)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_rows(22)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if resp.changed() {
+                        if self.prompt_draft.trim() == MAGIC_PROMPT.trim() {
+                            self.config.custom_prompt = None;
+                        } else {
+                            self.config.custom_prompt = Some(self.prompt_draft.clone());
+                        }
+                        self.save_config();
+                    }
+                } else {
+                    egui::Frame::new()
+                        .fill(p.canvas_bg)
+                        .stroke(Stroke::new(1.0_f32, p.card_border))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::same(14))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            let prompt_text = self.config.active_prompt().to_string();
+                            for line in prompt_text.lines() {
+                                let trimmed = line.trim();
+                                let rich = if trimmed.starts_with("@@") {
+                                    RichText::new(line)
+                                        .monospace()
+                                        .color(p.accent)
+                                        .strong()
+                                        .size(12.5)
+                                } else if trimmed == "PROTOCOL:" || trimmed == "STRICT RULES:" {
+                                    RichText::new(line)
+                                        .monospace()
+                                        .color(p.warning)
+                                        .strong()
+                                        .size(13.0)
+                                } else if trimmed.starts_with('<') && trimmed.ends_with('>') {
+                                    RichText::new(line)
+                                        .monospace()
+                                        .color(p.success)
+                                        .size(12.5)
+                                } else if trimmed.starts_with('(')
+                                    || trimmed.starts_with("1.")
+                                    || trimmed.starts_with("2.")
+                                    || trimmed.starts_with("3.")
+                                    || trimmed.starts_with("4.")
+                                    || trimmed.starts_with("5.")
+                                {
+                                    RichText::new(line)
+                                        .monospace()
+                                        .color(p.text_secondary)
+                                        .strong()
+                                        .size(12.5)
+                                } else {
+                                    RichText::new(line)
+                                        .monospace()
+                                        .color(p.text_primary)
+                                        .size(12.5)
+                                };
+                                ui.label(rich);
+                            }
+                        });
+                }
+            });
+        });
+    }
+}
