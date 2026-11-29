@@ -547,8 +547,33 @@ impl AppConfig {
 }
 
 pub fn normalize_project_key(path: &Path) -> String {
-    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut s = canonical.to_string_lossy().replace('\\', "/");
+    // Canonicalize the nearest existing ancestor so Windows 8.3 short paths (e.g. RUNNER~1) match consistently even for not-yet-created subfolders
+    let resolved = if let Ok(c) = fs::canonicalize(path) {
+        c
+    } else {
+        let mut tail = Vec::new();
+        let mut cur = path;
+        let mut base = None;
+        while let Some(name) = cur.file_name() {
+            tail.push(name.to_os_string());
+            let Some(parent) = cur.parent() else { break };
+            if let Ok(c) = fs::canonicalize(parent) {
+                base = Some(c);
+                break;
+            }
+            cur = parent;
+        }
+        if let Some(mut b) = base {
+            for seg in tail.into_iter().rev() {
+                b.push(seg);
+            }
+            b
+        } else {
+            path.to_path_buf()
+        }
+    };
+
+    let mut s = resolved.to_string_lossy().replace('\\', "/");
     if let Some(stripped) = s.strip_prefix("//?/") {
         s = stripped.to_string();
     }

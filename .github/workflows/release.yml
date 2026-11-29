@@ -59,7 +59,8 @@ jobs:
 
           $highlights = ""
           if ((git cat-file -t $tag 2>$null) -eq "tag") {
-            $tagMsg = (git for-each-ref "refs/tags/$tag" --format="%(contents)" | Out-String).Trim()
+            $rawTagMsg = (git for-each-ref "refs/tags/$tag" --format="%(contents)" | Out-String)
+            $tagMsg = (($rawTagMsg -split '(?m)^-----BEGIN ')[0]).Trim()
             if ($tagMsg) {
               $highlights = $tagMsg
             }
