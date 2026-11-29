@@ -64,6 +64,8 @@ impl AiPatchApp {
                         self.raw_input.clear();
                         self.excluded_patch_indices.clear();
                         self.patch_filter.clear();
+                        self.current_doc = None;
+                        self.active_fix_target = None;
                         self.current_plan = None;
                         self.parse_error = None;
                     }
@@ -79,6 +81,8 @@ impl AiPatchApp {
                     self.raw_input.clear();
                     self.excluded_patch_indices.clear();
                     self.patch_filter.clear();
+                    self.current_doc = None;
+                    self.active_fix_target = None;
                     self.current_plan = None;
                     self.parse_error = None;
                 }
@@ -221,6 +225,38 @@ impl AiPatchApp {
             ui.add_space(8.0);
         }
 
+        if let Some(fix) = self.active_fix_target.clone() {
+            egui::Frame::new()
+                .fill(p.accent_soft)
+                .stroke(Stroke::new(1.0_f32, p.accent))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        theme::badge(ui, "FIX MODE", p.accent_text, p.accent);
+                        let blk = fix
+                            .failing_block_idx
+                            .map(|i| format!(" (Block #{})", i + 1))
+                            .unwrap_or_default();
+                        ui.label(
+                            RichText::new(format!(
+                                "Waiting for AI fix on '{}'{blk} — copy AI's fix to merge in-place without losing other files.",
+                                fix.path
+                            ))
+                            .color(p.text_primary)
+                            .size(12.0)
+                            .strong(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Cancel Fix Mode").clicked() {
+                                self.active_fix_target = None;
+                            }
+                        });
+                    });
+                });
+            ui.add_space(8.0);
+        }
+
         if let Some(plan) = self.current_plan.clone() {
             for w in &plan.warnings {
                 egui::Frame::new()
@@ -324,7 +360,7 @@ impl AiPatchApp {
                     })
                     .show(ui, |ui| {
                         let mut shown = 0usize;
-                        let mut copy_error_ctx: Option<(String, String)> = None;
+                        let mut copy_error_ctx: Option<(usize, String, String)> = None;
                         for (idx, item) in plan.previews.iter().enumerate() {
                             if !q.is_empty()
                                 && !item.title.to_lowercase().contains(&q)
@@ -432,7 +468,7 @@ impl AiPatchApp {
                                                     .clicked()
                                                 {
                                                     copy_error_ctx =
-                                                        Some((item.title.clone(), err.clone()));
+                                                        Some((idx, item.title.clone(), err.clone()));
                                                 }
                                             }
                                         }
@@ -565,8 +601,8 @@ impl AiPatchApp {
                             ui.add_space(8.0);
                         }
 
-                        if let Some((path, err)) = copy_error_ctx {
-                            self.copy_error_context_for_ai(&path, &err);
+                        if let Some((op_idx, path, err)) = copy_error_ctx {
+                            self.copy_error_context_for_ai(op_idx, &path, &err);
                         }
 
                         if shown == 0 {

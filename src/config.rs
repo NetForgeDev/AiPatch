@@ -9,6 +9,13 @@ pub enum StorageLocation {
     PortableNextToExe,
     /// Store config and backups in System AppData to keep the project folder spotless
     SystemAppData,
+    /// Store config, profiles, and backups in a user-selected custom folder
+    CustomFolder(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoragePointer {
+    custom_dir: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -276,19 +283,37 @@ impl AppConfig {
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
     }
 
-    pub fn data_dir(&self) -> PathBuf {
-        match self.storage_location {
+    pub fn system_appdata_dir() -> PathBuf {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            PathBuf::from(local_app_data).join("aipatch")
+        } else if let Ok(home) = std::env::var("HOME") {
+            PathBuf::from(home).join(".config").join("aipatch")
+        } else {
+            Self::exe_dir().join(".aipatch")
+        }
+    }
+
+    fn pointer_file_path() -> PathBuf {
+        Self::system_appdata_dir().join("pointer.json")
+    }
+
+    pub fn dir_for_location(loc: &StorageLocation) -> PathBuf {
+        match loc {
             StorageLocation::PortableNextToExe => Self::exe_dir().join(".aipatch"),
-            StorageLocation::SystemAppData => {
-                if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-                    PathBuf::from(local_app_data).join("aipatch")
-                } else if let Ok(home) = std::env::var("HOME") {
-                    PathBuf::from(home).join(".config").join("aipatch")
-                } else {
+            StorageLocation::SystemAppData => Self::system_appdata_dir(),
+            StorageLocation::CustomFolder(custom) => {
+                let trimmed = custom.trim();
+                if trimmed.is_empty() {
                     Self::exe_dir().join(".aipatch")
+                } else {
+                    PathBuf::from(trimmed)
                 }
             }
         }
+    }
+
+    pub fn data_dir(&self) -> PathBuf {
+        Self::dir_for_location(&self.storage_location)
     }
 
     pub fn config_file_path(&self) -> PathBuf {
@@ -358,6 +383,7 @@ impl AppConfig {
     }
 
     pub fn load() -> Self {
+        // 1. Portable config directly next to the executable takes priority when physically present
         let portable_path = Self::exe_dir().join(".aipatch").join("config.json");
         if let Ok(content) = fs::read_to_string(&portable_path) {
             if let Ok(cfg) = serde_json::from_str(&content) {
@@ -365,11 +391,23 @@ impl AppConfig {
             }
         }
 
-        let default_cfg = Self {
-            storage_location: StorageLocation::SystemAppData,
-            ..Self::default()
-        };
-        let appdata_path = default_cfg.config_file_path();
+        // 2. Check custom storage pointer in System AppData
+        let ptr_path = Self::pointer_file_path();
+        if let Ok(raw_ptr) = fs::read_to_string(&ptr_path) {
+            if let Ok(ptr) = serde_json::from_str::<StoragePointer>(&raw_ptr) {
+                let custom_dir = PathBuf::from(&ptr.custom_dir);
+                let custom_cfg = custom_dir.join("config.json");
+                if let Ok(content) = fs::read_to_string(&custom_cfg) {
+                    if let Ok(mut cfg) = serde_json::from_str::<Self>(&content) {
+                        cfg.storage_location = StorageLocation::CustomFolder(ptr.custom_dir);
+                        return cfg;
+                    }
+                }
+            }
+        }
+
+        // 3. System AppData default location
+        let appdata_path = Self::system_appdata_dir().join("config.json");
         if let Ok(content) = fs::read_to_string(&appdata_path) {
             if let Ok(cfg) = serde_json::from_str(&content) {
                 return cfg;
@@ -387,14 +425,120 @@ impl AppConfig {
             .map_err(|e| format!("Failed to serialize config: {e}"))?;
         fs::write(&path, json).map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
 
-        // Remove stale portable config next to the executable when switching to AppData
-        if self.storage_location == StorageLocation::SystemAppData {
-            let stale_portable = Self::exe_dir().join(".aipatch").join("config.json");
-            if stale_portable.exists() && stale_portable != path {
-                let _ = fs::remove_file(stale_portable);
+        // Sync bootstrap pointer so CustomFolder is found on next startup while Portable stays self-contained
+        let ptr_path = Self::pointer_file_path();
+        match &self.storage_location {
+            StorageLocation::CustomFolder(custom) if !custom.trim().is_empty() => {
+                if let Some(parent) = ptr_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let ptr = StoragePointer {
+                    custom_dir: custom.clone(),
+                };
+                if let Ok(pjson) = serde_json::to_string_pretty(&ptr) {
+                    let _ = fs::write(&ptr_path, pjson);
+                }
+            }
+            _ => {
+                let _ = fs::remove_file(&ptr_path);
             }
         }
+
         Ok(())
+    }
+
+    /// Safely migrates config.json, backups/, and projects/ to a new storage location (works across drives, never touches unrelated user files)
+    pub fn migrate_storage(
+        &mut self,
+        new_location: StorageLocation,
+        active_project_root: &Path,
+    ) -> Result<String, String> {
+        let old_dir = self.data_dir();
+        let new_dir = Self::dir_for_location(&new_location);
+
+        let old_key = normalize_project_key(&old_dir);
+        let new_key = normalize_project_key(&new_dir);
+        if old_key == new_key {
+            self.storage_location = new_location;
+            self.save_for_project(active_project_root)?;
+            return Ok("Already using this storage location.".into());
+        }
+
+        let old_prefix = format!("{old_key}/");
+        let new_prefix = format!("{new_key}/");
+        if new_key.starts_with(&old_prefix) || old_key.starts_with(&new_prefix) {
+            return Err(
+                "Cannot move storage folder into a subfolder or parent of the current storage folder."
+                    .into(),
+            );
+        }
+
+        // Verify write permission on the destination before touching existing data
+        fs::create_dir_all(&new_dir)
+            .map_err(|e| format!("Cannot create destination folder '{}': {e}", new_dir.display()))?;
+        let probe = new_dir.join(".aipatch_write_probe");
+        fs::write(&probe, b"ok").map_err(|e| {
+            format!(
+                "Destination '{}' is not writable (check permissions): {e}",
+                new_dir.display()
+            )
+        })?;
+        let _ = fs::remove_file(&probe);
+
+        // Phase 1: Copy ONLY AiPatch-owned items (config.json, backups/, projects/)
+        let mut moved_items = 0usize;
+        let old_backups = old_dir.join("backups");
+        if old_backups.is_dir() {
+            copy_dir_all(&old_backups, &new_dir.join("backups"))
+                .map_err(|e| format!("Failed copying backups to new location: {e}"))?;
+            moved_items += 1;
+        }
+        let old_projects = old_dir.join("projects");
+        if old_projects.is_dir() {
+            copy_dir_all(&old_projects, &new_dir.join("projects"))
+                .map_err(|e| format!("Failed copying project profiles to new location: {e}"))?;
+            moved_items += 1;
+        }
+        let old_cfg = old_dir.join("config.json");
+        if old_cfg.is_file() {
+            moved_items += 1;
+        }
+
+        // Phase 2: Switch location and persist fresh config & pointer in the new location
+        let prev_location = self.storage_location.clone();
+        self.storage_location = new_location;
+        if let Err(e) = self.save_for_project(active_project_root) {
+            self.storage_location = prev_location;
+            return Err(format!("Failed saving config in new location: {e}"));
+        }
+
+        // Phase 3: Remove ONLY AiPatch-owned items from the old location (unrelated user files are never touched)
+        remove_owned_storage_items(&old_dir);
+
+        Ok(format!(
+            "Migrated storage ({moved_items} item group(s)) to '{}'.",
+            new_dir.display()
+        ))
+    }
+
+    /// Resets all AiPatch config, per-project profiles, and backup snapshots safely (never deletes unrelated files)
+    pub fn reset_all_storage(&mut self, keep_custom_prompt: bool) -> Result<(), String> {
+        let saved_prompt = if keep_custom_prompt {
+            self.custom_prompt.clone()
+        } else {
+            None
+        };
+
+        let cur_dir = self.data_dir();
+        remove_owned_storage_items(&cur_dir);
+
+        // Also clean up any leftover pointer or stale portable config
+        let _ = fs::remove_file(Self::pointer_file_path());
+        remove_owned_storage_items(&Self::exe_dir().join(".aipatch"));
+
+        *self = Self::default();
+        self.custom_prompt = saved_prompt;
+        self.save()
     }
 
     pub fn is_internal_data_path(&self, path: &Path) -> bool {
@@ -412,4 +556,88 @@ pub fn normalize_project_key(path: &Path) -> String {
         s.pop();
     }
     s.to_lowercase()
+}
+
+fn remove_owned_storage_items(dir: &Path) {
+    let _ = fs::remove_file(dir.join("config.json"));
+    let backups = dir.join("backups");
+    if backups.is_dir() {
+        let _ = fs::remove_dir_all(backups);
+    }
+    let projects = dir.join("projects");
+    if projects.is_dir() {
+        let _ = fs::remove_dir_all(projects);
+    }
+    // Only removes `dir` itself if completely empty (protects unrelated user files!)
+    let _ = fs::remove_dir(dir);
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dst_path = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_all(&entry.path(), &dst_path)?;
+        } else {
+            fs::copy(entry.path(), dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrate_storage_moves_owned_data_and_preserves_unrelated_files() {
+        let base = std::env::temp_dir().join(format!("aipatch_mig_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let dir_a = base.join("store_a");
+        let dir_b = base.join("store_b");
+        let proj = base.join("proj");
+        fs::create_dir_all(dir_a.join("backups/snap1")).unwrap();
+        fs::create_dir_all(dir_a.join("projects")).unwrap();
+        fs::create_dir_all(&proj).unwrap();
+
+        fs::write(dir_a.join("backups/snap1/manifest.json"), "{}").unwrap();
+        fs::write(dir_a.join("projects/p1.json"), "{}").unwrap();
+        // Unrelated user file inside dir_a MUST survive migration untouched!
+        fs::write(dir_a.join("my_personal_notes.txt"), "keep me!").unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.storage_location = StorageLocation::CustomFolder(dir_a.to_string_lossy().to_string());
+        cfg.save().unwrap();
+
+        // Moving into a subfolder of itself must be rejected
+        let nested = dir_a.join("nested");
+        assert!(cfg
+            .migrate_storage(
+                StorageLocation::CustomFolder(nested.to_string_lossy().to_string()),
+                &proj
+            )
+            .is_err());
+
+        // Valid migration to dir_b
+        cfg.migrate_storage(
+            StorageLocation::CustomFolder(dir_b.to_string_lossy().to_string()),
+            &proj,
+        )
+        .unwrap();
+
+        assert!(dir_b.join("config.json").is_file());
+        assert!(dir_b.join("backups/snap1/manifest.json").is_file());
+        assert!(dir_b.join("projects/p1.json").is_file());
+        assert!(!dir_a.join("config.json").exists());
+        assert!(!dir_a.join("backups").exists());
+        assert_eq!(
+            fs::read_to_string(dir_a.join("my_personal_notes.txt")).unwrap(),
+            "keep me!"
+        );
+
+        let _ = fs::remove_file(AppConfig::pointer_file_path());
+        let _ = fs::remove_dir_all(&base);
+    }
 }

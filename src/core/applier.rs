@@ -1142,6 +1142,139 @@ fn parse_from_range(input: &str) -> Result<(usize, usize), String> {
     }
 }
 
+/// Extracts the 0-based failing block index from an error string like "Block #6 ('...'): ..."
+pub fn extract_failing_block_idx(err_msg: &str) -> Option<usize> {
+    let pos = err_msg.find("Block #")?;
+    let digits: String = err_msg[pos + 7..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let one_based: usize = digits.parse().ok()?;
+    one_based.checked_sub(1)
+}
+
+fn op_primary_path(op: &PatchOp) -> String {
+    match op {
+        PatchOp::NewFile { path, .. }
+        | PatchOp::EditFile { path, .. }
+        | PatchOp::Delete { path } => path.replace('\\', "/").to_lowercase(),
+        PatchOp::Move { to, .. } | PatchOp::Copy { to, .. } => to.replace('\\', "/").to_lowercase(),
+    }
+}
+
+/// Surgically merges an incoming AI fix for a single failed operation/block into an existing PatchDocument
+/// without wiping out other valid files or valid blocks inside the same file.
+pub fn merge_fix_into_document(
+    base: &PatchDocument,
+    op_idx: usize,
+    failing_block_idx: Option<usize>,
+    fix_doc: &PatchDocument,
+) -> Result<(PatchDocument, String), String> {
+    let base_op = base
+        .operations
+        .get(op_idx)
+        .ok_or_else(|| "Target operation index is out of range.".to_string())?;
+    let target_key = op_primary_path(base_op);
+
+    let match_pos = fix_doc
+        .operations
+        .iter()
+        .position(|op| op_primary_path(op) == target_key)
+        .ok_or_else(|| "Incoming patch does not target the active failing file.".to_string())?;
+
+    let mut merged = base.clone();
+    let incoming_op = fix_doc.operations[match_pos].clone();
+
+    let summary = match (&mut merged.operations[op_idx], incoming_op) {
+        (
+            PatchOp::EditFile {
+                path,
+                blocks: old_blocks,
+            },
+            PatchOp::EditFile {
+                blocks: new_blocks, ..
+            },
+        ) => {
+            if old_blocks.len() > 1
+                && new_blocks.len() == 1
+                && failing_block_idx.is_some_and(|bi| bi < old_blocks.len())
+            {
+                let bi = failing_block_idx.unwrap();
+                old_blocks[bi] = new_blocks.into_iter().next().unwrap();
+                format!("Merged fix for Block #{} in '{path}' (other blocks & files preserved).", bi + 1)
+            } else {
+                *old_blocks = new_blocks;
+                format!("Replaced edit blocks for '{path}' in-place (other files preserved).")
+            }
+        }
+        (slot, replacement_op) => {
+            let lbl = op_primary_path(&replacement_op);
+            *slot = replacement_op;
+            format!("Replaced operation for '{lbl}' in-place (other files preserved).")
+        }
+    };
+
+    // If the AI also returned companion operations for other files, append them cleanly
+    let mut extras = 0usize;
+    for (idx, op) in fix_doc.operations.iter().enumerate() {
+        if idx != match_pos {
+            merged.operations.push(op.clone());
+            extras += 1;
+        }
+    }
+
+    let final_msg = if extras > 0 {
+        format!("{summary} (+{extras} companion op(s) added)")
+    } else {
+        summary
+    };
+
+    Ok((merged, final_msg))
+}
+
+/// Builds a compact, Fix-Mode-aware error context instructing AI to return ONLY the failing block/file
+pub fn build_smart_error_context_for_fix(
+    project_root: &Path,
+    rel_path: &str,
+    err_msg: &str,
+    total_blocks_in_op: usize,
+    other_valid_ops: usize,
+) -> String {
+    let mut base = build_smart_error_context(project_root, rel_path, err_msg);
+    let failing_b = extract_failing_block_idx(err_msg);
+
+    let scope_note = if total_blocks_in_op > 1 {
+        if let Some(bi) = failing_b {
+            format!(
+                "\n[AiPatch Fix Mode]: Only Block #{} failed ({} other block(s) in `{}` and {} other file(s) are already valid). Reply with ONLY a single-block @@EDIT {} fixing Block #{} — do NOT repeat other blocks or files.\n",
+                bi + 1,
+                total_blocks_in_op - 1,
+                rel_path,
+                other_valid_ops,
+                rel_path,
+                bi + 1
+            )
+        } else {
+            format!(
+                "\n[AiPatch Fix Mode]: Reply with ONLY the corrected @@EDIT {} ({} other file(s) are already valid — do NOT repeat them).\n",
+                rel_path, other_valid_ops
+            )
+        }
+    } else if other_valid_ops > 0 {
+        format!(
+            "\n[AiPatch Fix Mode]: Reply with ONLY the corrected @@EDIT {} ({} other file(s) are already valid — do NOT repeat them).\n",
+            rel_path, other_valid_ops
+        )
+    } else {
+        String::new()
+    };
+
+    if !scope_note.is_empty() {
+        base.push_str(&scope_note);
+    }
+    base
+}
+
 /// Builds a token-efficient error context for AI (sends only ±25 lines around the conflict instead of whole huge files)
 pub fn build_smart_error_context(project_root: &Path, rel_path: &str, err_msg: &str) -> String {
     let abs = project_root.join(rel_path);
@@ -1288,30 +1421,33 @@ fn apply_blocks_in_memory(
     let mut content = original.to_string();
     let mut strategies = Vec::new();
 
-    // Separate @@LINE edits so they can be applied bottom-to-top without shifting line numbers
-    let mut line_blocks: Vec<(usize, usize, &str)> = Vec::new();
-    let mut text_blocks: Vec<(&EditTarget, &str)> = Vec::new();
+    // Separate @@LINE edits while preserving exact original 0-based indices for surgical Fix Mode merging
+    let mut line_blocks: Vec<(usize, usize, usize, &str)> = Vec::new();
+    let mut text_blocks: Vec<(usize, &EditTarget, &str)> = Vec::new();
 
-    for b in blocks {
+    for (orig_idx, b) in blocks.iter().enumerate() {
         match &b.target {
             EditTarget::LineRange { start, end } => {
-                line_blocks.push((*start, *end, b.replacement.as_str()));
+                line_blocks.push((orig_idx, *start, *end, b.replacement.as_str()));
             }
             other => {
-                text_blocks.push((other, b.replacement.as_str()));
+                text_blocks.push((orig_idx, other, b.replacement.as_str()));
             }
         }
     }
 
     // 1. Apply @@LINE edits in descending order (bottom to top)
     if !line_blocks.is_empty() {
-        line_blocks.sort_by(|a, b| b.0.cmp(&a.0));
-        // Reject overlapping line ranges
+        line_blocks.sort_by(|a, b| b.1.cmp(&a.1));
         for w in line_blocks.windows(2) {
-            if w[1].1 >= w[0].0 {
+            if w[1].2 >= w[0].1 {
                 return Err(format!(
-                    "Overlapping @@LINE ranges: {}-{} and {}-{}",
-                    w[1].0, w[1].1, w[0].0, w[0].1
+                    "Block #{} ('@@LINE {}-{}'): Overlapping @@LINE ranges with {}-{}.",
+                    w[0].0 + 1,
+                    w[0].1,
+                    w[0].2,
+                    w[1].1,
+                    w[1].2
                 ));
             }
         }
@@ -1324,10 +1460,11 @@ fn apply_blocks_in_memory(
             trimmed.split('\n').map(String::from).collect()
         };
 
-        for (start, end, replacement) in line_blocks {
+        for (orig_idx, start, end, replacement) in line_blocks {
             if end > lines.len() {
                 return Err(format!(
-                    "@@LINE {start}-{end} is out of bounds (file has {} lines).",
+                    "Block #{} ('@@LINE {start}-{end}'): @@LINE {start}-{end} is out of bounds (file has {} lines).",
+                    orig_idx + 1,
                     lines.len()
                 ));
             }
@@ -1346,9 +1483,9 @@ fn apply_blocks_in_memory(
         }
     }
 
-    // 2. Apply @@FIND, @@AFTER, and @@BEFORE edits sequentially
-    for (idx, (target, replacement)) in text_blocks.into_iter().enumerate() {
-        let block_no = idx + 1;
+    // 2. Apply @@FIND, @@AFTER, @@BEFORE, and @@SUB edits sequentially with exact original block numbers
+    for (orig_idx, target, replacement) in text_blocks {
+        let block_no = orig_idx + 1;
         let preview_hint = match target {
             EditTarget::Find(FindPattern::Exact(s))
             | EditTarget::InsertAfter(s)
@@ -2258,5 +2395,54 @@ brand new
         assert_eq!(win.matches("new_v").count(), 3);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_fix_replaces_only_failing_block_and_preserves_other_files() {
+        let base_patch = [
+            "@@EDIT a.rs",
+            "@@SUB 1 @@> 2",
+            "@@END",
+            "@@EDIT b.rs",
+            "@@SUB good_old @@> good_new",
+            "@@SUB bad_typo @@> fixed",
+            "@@END",
+        ]
+        .join("\n");
+
+        let fix_patch = [
+            "@@EDIT b.rs",
+            "@@SUB real_old @@> fixed",
+            "@@END",
+        ]
+        .join("\n");
+
+        let base_doc = parser::parse_patch(&base_patch, true).unwrap();
+        let fix_doc = parser::parse_patch(&fix_patch, true).unwrap();
+
+        let (merged, msg) = merge_fix_into_document(&base_doc, 1, Some(1), &fix_doc).unwrap();
+        assert!(msg.contains("Block #2"));
+        assert_eq!(merged.operations.len(), 2);
+
+        match &merged.operations[1] {
+            PatchOp::EditFile { blocks, .. } => {
+                assert_eq!(blocks.len(), 2);
+                assert_eq!(
+                    blocks[0].target,
+                    EditTarget::Sub {
+                        old: "good_old".into(),
+                        replace_all: false
+                    }
+                );
+                assert_eq!(
+                    blocks[1].target,
+                    EditTarget::Sub {
+                        old: "real_old".into(),
+                        replace_all: false
+                    }
+                );
+            }
+            _ => panic!("Expected EditFile"),
+        }
     }
 }

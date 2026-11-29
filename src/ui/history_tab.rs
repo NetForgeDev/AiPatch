@@ -963,6 +963,7 @@ impl AiPatchApp {
             ConfirmAction::RestoreSelectedSnapshots(_) => "Confirm Batch Restore",
             ConfirmAction::ReapplySingleSnapshot(_) => "Confirm Re-apply",
             ConfirmAction::ReapplySelectedSnapshots(_) => "Confirm Batch Re-apply",
+            ConfirmAction::ResetConfigAndBackups => "Confirm Reset Config & Backups",
             _ => "Confirm Deletion",
         };
         let border_col = if is_positive { p.accent } else { p.danger };
@@ -1018,9 +1019,24 @@ impl AiPatchApp {
                             )
                         }
                     }
+                    ConfirmAction::ResetConfigAndBackups => format!(
+                        "Are you sure you want to reset AiPatch completely?\n\nThis will permanently remove config.json, all per-project profiles, and all Undo backup snapshots inside '{}'. Unrelated files are never touched.",
+                        self.config.data_dir().display()
+                    ),
                 };
 
                 ui.label(RichText::new(msg).color(p.text_primary).size(13.5));
+                if matches!(action, ConfirmAction::ResetConfigAndBackups)
+                    && self.config.custom_prompt.is_some()
+                {
+                    ui.add_space(10.0);
+                    theme::fluent_checkbox(
+                        ui,
+                        &mut self.reset_keep_prompt,
+                        "Keep my Custom Magic Prompt",
+                        p,
+                    );
+                }
                 ui.add_space(16.0);
                 ui.separator();
                 ui.add_space(10.0);
@@ -1036,6 +1052,14 @@ impl AiPatchApp {
                             | ConfirmAction::ReapplySelectedSnapshots(_) => {
                                 theme::primary_button("Confirm Re-apply", p)
                             }
+                            ConfirmAction::ResetConfigAndBackups => egui::Button::new(
+                                RichText::new("Confirm Full Reset")
+                                    .color(Color32::WHITE)
+                                    .strong(),
+                            )
+                            .fill(Color32::from_rgb(200, 45, 45))
+                            .stroke(Stroke::NONE)
+                            .corner_radius(CornerRadius::same(6)),
                             _ => egui::Button::new(
                                 RichText::new("Confirm Delete")
                                     .color(Color32::WHITE)
@@ -1215,6 +1239,23 @@ impl AiPatchApp {
                             self.notify(msg, false);
                         }
                         Err(e) => self.notify(e, true),
+                    }
+                }
+                ConfirmAction::ResetConfigAndBackups => {
+                    match self.config.reset_all_storage(self.reset_keep_prompt) {
+                        Ok(()) => {
+                            self.config.record_recent_project(&self.project_root);
+                            let _ = self.config.save();
+                            self.sync_ignore_texts();
+                            self.file_filter.clear();
+                            self.history_records.clear();
+                            self.selected_history_ids.clear();
+                            self.expanded_snapshot_id = None;
+                            self.last_backup = None;
+                            self.files_loaded = false;
+                            self.notify("All config, profiles, and backups have been reset.", false);
+                        }
+                        Err(e) => self.notify(format!("Reset failed: {e}"), true),
                     }
                 }
             }

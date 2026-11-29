@@ -1,7 +1,7 @@
 use crate::config::{AccentPreset, AppConfig, StorageLocation};
 use crate::ui::app::AiPatchApp;
 use crate::ui::theme::{self, FluentPalette};
-use eframe::egui::{self, Margin, RichText};
+use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 
 impl AiPatchApp {
     pub(super) fn render_settings_tab(&mut self, ui: &mut egui::Ui, p: &FluentPalette) {
@@ -24,6 +24,7 @@ impl AiPatchApp {
         ui.add_space(8.0);
 
         let mut changed = false;
+        let mut pending_migration: Option<StorageLocation> = None;
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Frame::new()
@@ -286,33 +287,70 @@ impl AiPatchApp {
                         );
                         ui.separator();
                         ui.label(
-                            RichText::new("Config & Backup Storage Location:")
+                            RichText::new("Config & Backup Storage Location (migrates existing data automatically):")
                                 .strong()
                                 .size(13.0),
                         );
-                        ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        let is_portable =
+                            matches!(self.config.storage_location, StorageLocation::PortableNextToExe);
+                        let is_appdata =
+                            matches!(self.config.storage_location, StorageLocation::SystemAppData);
+                        let is_custom =
+                            matches!(self.config.storage_location, StorageLocation::CustomFolder(_));
+
+                        ui.horizontal_wrapped(|ui| {
                             if ui
-                                .radio_value(
-                                    &mut self.config.storage_location,
-                                    StorageLocation::PortableNextToExe,
-                                    "Portable (.aipatch next to EXE)",
-                                )
-                                .changed()
+                                .radio(is_portable, "Portable (.aipatch next to EXE)")
+                                .clicked()
+                                && !is_portable
                             {
-                                changed = true;
+                                pending_migration = Some(StorageLocation::PortableNextToExe);
                             }
                             if ui
-                                .radio_value(
-                                    &mut self.config.storage_location,
-                                    StorageLocation::SystemAppData,
-                                    "Clean Project Folder (System AppData)",
-                                )
-                                .changed()
+                                .radio(is_appdata, "Clean Project Folder (System AppData)")
+                                .clicked()
+                                && !is_appdata
                             {
-                                changed = true;
+                                pending_migration = Some(StorageLocation::SystemAppData);
+                            }
+                            if ui.radio(is_custom, "Custom Folder").clicked() && !is_custom {
+                                if let Some(dir) = rfd::FileDialog::new()
+                                    .set_directory(self.config.data_dir())
+                                    .pick_folder()
+                                {
+                                    pending_migration = Some(StorageLocation::CustomFolder(
+                                        dir.to_string_lossy().to_string(),
+                                    ));
+                                }
+                            }
+                            if ui
+                                .button("Choose Custom Folder...")
+                                .on_hover_text(
+                                    "Select any folder and safely migrate existing config, profiles, and backups there",
+                                )
+                                .clicked()
+                            {
+                                if let Some(dir) = rfd::FileDialog::new()
+                                    .set_directory(self.config.data_dir())
+                                    .pick_folder()
+                                {
+                                    pending_migration = Some(StorageLocation::CustomFolder(
+                                        dir.to_string_lossy().to_string(),
+                                    ));
+                                }
                             }
                         });
                         ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Active storage folder: {}",
+                                self.config.data_dir().display()
+                            ))
+                            .monospace()
+                            .size(11.0)
+                            .color(p.accent),
+                        );
                         ui.label(
                             RichText::new(format!(
                                 "Global config: {}",
@@ -333,6 +371,41 @@ impl AiPatchApp {
                                 .color(p.text_secondary),
                             );
                         }
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Reset Config & Backups")
+                                        .color(p.text_primary)
+                                        .strong()
+                                        .size(13.0),
+                                );
+                                ui.label(
+                                    RichText::new(
+                                        "Permanently wipes config.json, per-project profiles, and all Undo snapshots (unrelated files are never touched).",
+                                    )
+                                    .color(p.text_secondary)
+                                    .size(11.5),
+                                );
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let reset_btn = egui::Button::new(
+                                    RichText::new("Reset Config & Backups...")
+                                        .color(p.danger)
+                                        .strong(),
+                                )
+                                .fill(p.danger_bg)
+                                .stroke(Stroke::new(1.0_f32, p.danger))
+                                .corner_radius(CornerRadius::same(6));
+                                if ui.add(reset_btn).clicked() {
+                                    self.reset_keep_prompt = true;
+                                    self.confirm_action =
+                                        Some(super::app::ConfirmAction::ResetConfigAndBackups);
+                                }
+                            });
+                        });
                     });
 
                     ui.add_space(12.0);
@@ -397,7 +470,9 @@ impl AiPatchApp {
                 });
         });
 
-        if changed {
+        if let Some(new_loc) = pending_migration {
+            self.migrate_storage_location(new_loc);
+        } else if changed {
             self.save_config();
             self.refresh_preview();
         }

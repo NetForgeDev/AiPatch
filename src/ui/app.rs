@@ -1,6 +1,8 @@
-use crate::config::{AccentPreset, AppConfig};
+use crate::config::{AccentPreset, AppConfig, StorageLocation};
 use crate::core::applier::{self, OpStatus, PatchPlan};
 use crate::core::backup::{self, BackupRecord};
+use crate::core::git::{self, CloneRequest};
+use crate::core::model::{PatchDocument, PatchOp};
 use crate::core::packer::{self, ProjectFileItem};
 use crate::core::parser;
 use crate::prompt::MAGIC_PROMPT;
@@ -128,6 +130,13 @@ impl PackTreeNode {
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct FixTarget {
+    pub(super) op_idx: usize,
+    pub(super) path: String,
+    pub(super) failing_block_idx: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
 pub(super) enum ConfirmAction {
     DeleteSingleSnapshot(BackupRecord),
     DeleteSelectedSnapshots(Vec<BackupRecord>),
@@ -136,6 +145,7 @@ pub(super) enum ConfirmAction {
     ReapplySingleSnapshot(BackupRecord),
     ReapplySelectedSnapshots(Vec<BackupRecord>),
     ClearAllHistory,
+    ResetConfigAndBackups,
 }
 
 pub(super) enum BgEvent {
@@ -156,6 +166,8 @@ pub(super) enum BgEvent {
         generation: u64,
         files: Vec<ProjectFileItem>,
     },
+    GitChecked(bool),
+    RepoCloned(Result<PathBuf, String>),
 }
 
 pub(super) struct Toast {
@@ -185,6 +197,8 @@ pub struct AiPatchApp {
     pub(super) show_raw_editor: bool,
     pub(super) patch_filter: String,
     pub(super) excluded_patch_indices: HashSet<usize>,
+    pub(super) current_doc: Option<PatchDocument>,
+    pub(super) active_fix_target: Option<FixTarget>,
     pub(super) current_plan: Option<PatchPlan>,
     pub(super) parse_error: Option<String>,
     pub(super) last_backup: Option<BackupRecord>,
@@ -211,6 +225,7 @@ pub struct AiPatchApp {
     pub(super) history_filter: String,
     pub(super) selected_history_ids: HashSet<String>,
     pub(super) confirm_action: Option<ConfirmAction>,
+    pub(super) reset_keep_prompt: bool,
     pub(super) reapply_error_dialog: Option<(String, String)>,
     pub(super) expanded_snapshot_id: Option<String>,
     pub(super) history_detail_tab: HistoryDetailTab,
@@ -228,6 +243,18 @@ pub struct AiPatchApp {
     // Settings tab state
     pub(super) ignore_folders_text: String,
     pub(super) ignore_files_text: String,
+
+    // Clone Repository dialog state
+    show_clone_dialog: bool,
+    git_available: Option<bool>,
+    clone_url: String,
+    clone_parent_dir: PathBuf,
+    clone_folder_name: String,
+    clone_folder_edited: bool,
+    clone_branch: String,
+    clone_shallow: bool,
+    cloning_in_progress: bool,
+    clone_error: Option<String>,
 
     // Toast notifications and cached window/theme state
     pub(super) toast: Option<Toast>,
@@ -297,6 +324,11 @@ impl AiPatchApp {
         let theme_key = (config.dark_mode, config.accent_color);
         let check_on_start = config.check_updates_on_startup;
         let initial_scale = config.ui_scale;
+        let initial_clone_parent = project_root
+            .parent()
+            .filter(|p| p.is_dir())
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| project_root.clone());
 
         let (bg_tx, bg_rx) = mpsc::channel();
 
@@ -315,6 +347,8 @@ impl AiPatchApp {
             show_raw_editor: false,
             patch_filter: String::new(),
             excluded_patch_indices: HashSet::new(),
+            current_doc: None,
+            active_fix_target: None,
             current_plan: None,
             parse_error: None,
             last_backup: None,
@@ -333,6 +367,7 @@ impl AiPatchApp {
             history_filter: String::new(),
             selected_history_ids: HashSet::new(),
             confirm_action: None,
+            reset_keep_prompt: true,
             reapply_error_dialog: None,
             checking_app_update: false,
             installing_app_update: false,
@@ -343,6 +378,16 @@ impl AiPatchApp {
             scroll_to_updater_section: false,
             ignore_folders_text,
             ignore_files_text,
+            show_clone_dialog: false,
+            git_available: None,
+            clone_url: String::new(),
+            clone_parent_dir: initial_clone_parent,
+            clone_folder_name: String::new(),
+            clone_folder_edited: false,
+            clone_branch: String::new(),
+            clone_shallow: false,
+            cloning_in_progress: false,
+            clone_error: None,
             toast: None,
             theme_applied: Some(theme_key),
             applied_always_on_top: None,
@@ -501,6 +546,27 @@ impl AiPatchApp {
                         self.scanning_files = false;
                     }
                 }
+                BgEvent::GitChecked(available) => {
+                    self.git_available = Some(available);
+                }
+                BgEvent::RepoCloned(result) => {
+                    self.cloning_in_progress = false;
+                    match result {
+                        Ok(cloned_dir) => {
+                            self.show_clone_dialog = false;
+                            self.clone_url.clear();
+                            self.clone_folder_name.clear();
+                            self.clone_folder_edited = false;
+                            self.clone_branch.clear();
+                            self.clone_error = None;
+                            self.switch_project_root(cloned_dir, false);
+                            self.notify("Repository cloned and opened successfully!", false);
+                        }
+                        Err(e) => {
+                            self.clone_error = Some(e);
+                        }
+                    }
+                }
             }
         }
     }
@@ -532,6 +598,59 @@ impl AiPatchApp {
         self.ignore_files_text = self.config.pack_ignore_file_patterns.join(", ");
     }
 
+    pub(super) fn migrate_storage_location(&mut self, new_loc: StorageLocation) {
+        match self.config.migrate_storage(new_loc, &self.project_root) {
+            Ok(msg) => {
+                self.history_records = self.load_visible_history();
+                self.selected_history_ids.clear();
+                self.expanded_snapshot_id = None;
+                self.last_backup = None;
+                self.notify(msg, false);
+            }
+            Err(e) => self.notify(e, true),
+        }
+    }
+
+    fn open_clone_dialog(&mut self, ctx: egui::Context) {
+        self.show_recent_projects = false;
+        self.show_clone_dialog = true;
+        self.clone_error = None;
+        if !self.clone_parent_dir.is_dir() {
+            self.clone_parent_dir = self
+                .project_root
+                .parent()
+                .filter(|p| p.is_dir())
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| self.project_root.clone());
+        }
+        if self.git_available.is_none() {
+            self.spawn_check_git(ctx);
+        }
+    }
+
+    fn spawn_check_git(&mut self, ctx: egui::Context) {
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let ok = git::is_git_installed();
+            let _ = tx.send(BgEvent::GitChecked(ok));
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_clone_repo(&mut self, req: CloneRequest, ctx: egui::Context) {
+        if self.cloning_in_progress {
+            return;
+        }
+        self.cloning_in_progress = true;
+        self.clone_error = None;
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let res = git::clone_repository(&req);
+            let _ = tx.send(BgEvent::RepoCloned(res));
+            ctx.request_repaint();
+        });
+    }
+
     fn switch_project_root(&mut self, new_root: PathBuf, is_exe_dir: bool) {
         self.project_root = new_root;
         self.show_recent_projects = false;
@@ -546,6 +665,7 @@ impl AiPatchApp {
         let loaded_profile = self.config.load_project_profile(&self.project_root);
         self.file_filter = self.config.pack_last_filter.clone();
         self.sync_ignore_texts();
+        self.active_fix_target = None;
         self.collapsed_pack_folders.clear();
         self.selected_history_ids.clear();
         self.expanded_snapshot_id = None;
@@ -587,17 +707,122 @@ impl AiPatchApp {
         false
     }
 
-    pub(super) fn copy_error_context_for_ai(&mut self, rel_path: &str, err_msg: &str) {
-        let payload = applier::build_smart_error_context(&self.project_root, rel_path, err_msg);
+    pub(super) fn copy_error_context_for_ai(
+        &mut self,
+        op_idx: usize,
+        rel_path: &str,
+        err_msg: &str,
+    ) {
+        let total_blocks = self
+            .current_doc
+            .as_ref()
+            .and_then(|d| d.operations.get(op_idx))
+            .map(|op| match op {
+                PatchOp::EditFile { blocks, .. } => blocks.len(),
+                _ => 1,
+            })
+            .unwrap_or(1);
+
+        let other_valid_ops = self
+            .current_plan
+            .as_ref()
+            .map(|pl| {
+                pl.previews
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, item)| *i != op_idx && matches!(item.status, OpStatus::Ready { .. }))
+                    .count()
+            })
+            .unwrap_or(0);
+
+        let payload = applier::build_smart_error_context_for_fix(
+            &self.project_root,
+            rel_path,
+            err_msg,
+            total_blocks,
+            other_valid_ops,
+        );
         let est_tokens = payload.len() / 4;
-        if self.set_clipboard_text(&payload) {
-            self.notify(
-                format!(
-                    "Copied compact error context for '{rel_path}' (~{est_tokens} tokens)! Paste into AI chat."
-                ),
-                false,
-            );
+
+        let enable_fix_mode =
+            self.current_doc.is_some() && (other_valid_ops > 0 || total_blocks > 1);
+        if enable_fix_mode {
+            self.active_fix_target = Some(FixTarget {
+                op_idx,
+                path: rel_path.to_string(),
+                failing_block_idx: applier::extract_failing_block_idx(err_msg),
+            });
         }
+
+        if self.set_clipboard_text(&payload) {
+            if enable_fix_mode {
+                self.notify(
+                    format!(
+                        "Fix Mode ON for '{rel_path}' (~{est_tokens} tok copied)! Copy AI's reply to merge in-place."
+                    ),
+                    false,
+                );
+            } else {
+                self.notify(
+                    format!(
+                        "Copied compact error context for '{rel_path}' (~{est_tokens} tokens)! Paste into AI chat."
+                    ),
+                    false,
+                );
+            }
+        }
+    }
+
+    /// Loads an incoming patch normally, or merges it surgically in-place when Fix Mode matches the failing file
+    fn load_or_merge_incoming_patch(&mut self, txt: String) -> Result<String, String> {
+        let incoming_doc = parser::parse_patch(&txt, self.config.block_lazy_placeholders)
+            .map_err(|err| {
+                self.raw_input = txt.clone();
+                self.current_doc = None;
+                self.current_plan = None;
+                self.active_fix_target = None;
+                self.excluded_patch_indices.clear();
+                self.parse_error = Some(err.to_string());
+                "Invalid @@ patch syntax. See error details below.".to_string()
+            })?;
+
+        if incoming_doc.operations.is_empty() {
+            return Err("Clipboard does not contain any valid @@ patch commands.".into());
+        }
+
+        if let (Some(fix_target), Some(base_doc)) =
+            (self.active_fix_target.clone(), self.current_doc.as_ref())
+        {
+            if let Ok((merged_doc, summary)) = applier::merge_fix_into_document(
+                base_doc,
+                fix_target.op_idx,
+                fix_target.failing_block_idx,
+                &incoming_doc,
+            ) {
+                let serialized = parser::serialize_patch(&merged_doc);
+                let plan = applier::build_plan(&merged_doc, &self.project_root, &self.config);
+                self.raw_input = serialized;
+                self.parse_error = None;
+                self.excluded_patch_indices.remove(&fix_target.op_idx);
+                self.current_doc = Some(merged_doc);
+                self.current_plan = Some(plan);
+                self.active_fix_target = None;
+                return Ok(summary);
+            }
+            // Incoming patch targets unrelated files — exit Fix Mode and load as a fresh patch
+            self.active_fix_target = None;
+        }
+
+        self.raw_input = txt;
+        self.parse_error = None;
+        self.excluded_patch_indices.clear();
+        self.current_plan = Some(applier::build_plan(
+            &incoming_doc,
+            &self.project_root,
+            &self.config,
+        ));
+        self.current_doc = Some(incoming_doc);
+        Ok("AI Patch loaded! Review & Apply.".into())
     }
 
     pub(super) fn paste_patch_from_clipboard(&mut self) {
@@ -609,33 +834,17 @@ impl AiPatchApp {
             self.notify("Clipboard is empty.", true);
             return;
         }
-        match parser::parse_patch(&txt, self.config.block_lazy_placeholders) {
-            Ok(doc) if doc.operations.is_empty() => {
-                self.notify(
-                    "Clipboard does not contain any valid @@ patch commands.",
-                    true,
-                );
-            }
-            Ok(doc) => {
-                self.raw_input = txt;
-                self.parse_error = None;
-                self.excluded_patch_indices.clear();
-                self.current_plan =
-                    Some(applier::build_plan(&doc, &self.project_root, &self.config));
-            }
-            Err(err) => {
-                self.raw_input = txt;
-                self.current_plan = None;
-                self.excluded_patch_indices.clear();
-                self.parse_error = Some(err.to_string());
-                self.notify("Invalid @@ patch syntax. See error details below.", true);
-            }
+        match self.load_or_merge_incoming_patch(txt) {
+            Ok(msg) => self.notify(msg, false),
+            Err(err) => self.notify(err, true),
         }
     }
 
     pub(super) fn refresh_preview(&mut self) {
         self.excluded_patch_indices.clear();
+        self.active_fix_target = None;
         if self.raw_input.trim().is_empty() {
+            self.current_doc = None;
             self.current_plan = None;
             self.parse_error = None;
             return;
@@ -644,9 +853,11 @@ impl AiPatchApp {
             Ok(doc) => {
                 self.parse_error = None;
                 let plan = applier::build_plan(&doc, &self.project_root, &self.config);
+                self.current_doc = Some(doc);
                 self.current_plan = Some(plan);
             }
             Err(err) => {
+                self.current_doc = None;
                 self.current_plan = None;
                 self.parse_error = Some(err.to_string());
             }
@@ -700,6 +911,8 @@ impl AiPatchApp {
                     self.raw_input.clear();
                     self.excluded_patch_indices.clear();
                     self.patch_filter.clear();
+                    self.current_doc = None;
+                    self.active_fix_target = None;
                     self.current_plan = None;
                     self.files_loaded = false;
                 } else {
@@ -739,8 +952,10 @@ impl AiPatchApp {
         self.last_clipboard_seen = text.clone();
 
         if parser::is_likely_patch(&text) {
-            self.raw_input = text;
-            self.refresh_preview();
+            let status_msg = match self.load_or_merge_incoming_patch(text) {
+                Ok(msg) => msg,
+                Err(_) => "AI Patch detected from clipboard! Review & Apply.".into(),
+            };
             self.active_tab = ActiveTab::Patch;
 
             if self.config.focus_window_on_detect {
@@ -756,7 +971,7 @@ impl AiPatchApp {
                 }
             }
 
-            self.notify("AI Patch detected from clipboard! Review & Apply.", false);
+            self.notify(status_msg, false);
         }
     }
 
@@ -1088,6 +1303,7 @@ impl AiPatchApp {
         let mut remove_entry: Option<String> = None;
         let mut clear_others = false;
         let mut browse_new = false;
+        let mut open_clone = false;
 
         let area_resp = egui::Area::new(egui::Id::new("recent_projects_popover"))
             .order(egui::Order::Foreground)
@@ -1301,8 +1517,15 @@ impl AiPatchApp {
                         ui.separator();
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            if ui.add(theme::primary_button("+ Browse Folder...", p)).clicked() {
+                            if ui.add(theme::primary_button("+ Browse...", p)).clicked() {
                                 browse_new = true;
+                            }
+                            if ui
+                                .button("Clone Repo...")
+                                .on_hover_text("Clone any Git repo (GitHub, GitLab, Bitbucket, SSH/HTTPS)")
+                                .clicked()
+                            {
+                                open_clone = true;
                             }
                             if ui.button("EXE Folder").clicked() {
                                 switch_to = Some(AppConfig::exe_dir());
@@ -1326,6 +1549,10 @@ impl AiPatchApp {
             self.config.recent_projects.clear();
             self.config.record_recent_project(&self.project_root);
             let _ = self.config.save();
+            return;
+        }
+        if open_clone {
+            self.open_clone_dialog(ctx.clone());
             return;
         }
         if browse_new {
@@ -1352,6 +1579,226 @@ impl AiPatchApp {
         }
     }
 
+    fn render_clone_dialog(&mut self, ctx: &egui::Context, p: &FluentPalette) {
+        if !self.show_clone_dialog {
+            return;
+        }
+
+        let mut close_dialog = false;
+        let mut start_clone = false;
+
+        egui::Window::new("Clone Git Repository")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size([490.0, 315.0])
+            .frame(
+                egui::Frame::new()
+                    .fill(p.card_bg)
+                    .stroke(Stroke::new(1.5_f32, p.accent))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                if self.git_available == Some(false) {
+                    egui::Frame::new()
+                        .fill(p.warning_bg)
+                        .stroke(Stroke::new(1.0_f32, p.warning))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new("Git is not installed or not found in PATH.")
+                                    .color(p.warning)
+                                    .strong()
+                                    .size(12.5),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(theme::primary_button("Download Git (git-scm.com)", p))
+                                    .clicked()
+                                {
+                                    ctx.open_url(egui::OpenUrl::new_tab(
+                                        "https://git-scm.com/downloads",
+                                    ));
+                                }
+                                if ui.button("Re-check Git").clicked() {
+                                    self.git_available = None;
+                                    self.spawn_check_git(ctx.clone());
+                                }
+                            });
+                        });
+                    ui.add_space(10.0);
+                }
+
+                ui.label(
+                    RichText::new("Repository URL (GitHub, GitLab, Bitbucket, SSH/HTTPS, or owner/repo):")
+                        .strong()
+                        .size(12.5),
+                );
+                let url_resp = ui.add_enabled(
+                    !self.cloning_in_progress,
+                    egui::TextEdit::singleline(&mut self.clone_url)
+                        .hint_text("https://github.com/user/repo.git  or  git@gitlab.com:user/repo.git")
+                        .margin(Margin::symmetric(10, 6))
+                        .desired_width(f32::INFINITY),
+                );
+                if url_resp.changed() && !self.clone_folder_edited {
+                    self.clone_folder_name = git::suggest_folder_name(&self.clone_url);
+                }
+
+                ui.add_space(8.0);
+                ui.label(RichText::new("Destination Parent Folder:").strong().size(12.5));
+                ui.horizontal(|ui| {
+                    let parent_str = self.clone_parent_dir.to_string_lossy().to_string();
+                    let mut readonly_dir = parent_str;
+                    ui.add_enabled(
+                        false,
+                        egui::TextEdit::singleline(&mut readonly_dir)
+                            .margin(Margin::symmetric(8, 5))
+                            .desired_width((ui.available_width() - 95.0).max(160.0)),
+                    );
+                    if ui
+                        .add_enabled(!self.cloning_in_progress, egui::Button::new("Browse..."))
+                        .clicked()
+                    {
+                        if let Some(dir) = rfd::FileDialog::new()
+                            .set_directory(&self.clone_parent_dir)
+                            .pick_folder()
+                        {
+                            self.clone_parent_dir = dir;
+                        }
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Folder Name:").strong().size(12.0));
+                        let f_resp = ui.add_enabled(
+                            !self.cloning_in_progress,
+                            egui::TextEdit::singleline(&mut self.clone_folder_name)
+                                .hint_text("auto-detected")
+                                .margin(Margin::symmetric(8, 5))
+                                .desired_width(215.0),
+                        );
+                        if f_resp.changed() {
+                            self.clone_folder_edited = !self.clone_folder_name.trim().is_empty();
+                        }
+                    });
+                    ui.add_space(10.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("Branch (optional):")
+                                .strong()
+                                .size(12.0),
+                        );
+                        ui.add_enabled(
+                            !self.cloning_in_progress,
+                            egui::TextEdit::singleline(&mut self.clone_branch)
+                                .hint_text("default branch")
+                                .margin(Margin::symmetric(8, 5))
+                                .desired_width(215.0),
+                        );
+                    });
+                });
+
+                ui.add_space(6.0);
+                if !self.clone_folder_name.trim().is_empty() {
+                    let preview_path = self.clone_parent_dir.join(self.clone_folder_name.trim());
+                    ui.label(
+                        RichText::new(format!("Target: {}", preview_path.display()))
+                            .monospace()
+                            .size(11.0)
+                            .color(p.text_secondary),
+                    );
+                }
+
+                ui.add_space(6.0);
+                ui.add_enabled_ui(!self.cloning_in_progress, |ui| {
+                    theme::fluent_checkbox(
+                        ui,
+                        &mut self.clone_shallow,
+                        "Shallow clone (--depth 1, faster download)",
+                        p,
+                    );
+                });
+
+                if let Some(err) = &self.clone_error {
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(p.danger_bg)
+                        .stroke(Stroke::new(1.0_f32, p.danger))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::same(8))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("clone_err_scroll")
+                                .max_height(64.0)
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(err)
+                                            .monospace()
+                                            .size(11.5)
+                                            .color(p.danger),
+                                    );
+                                });
+                        });
+                }
+
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(8.0);
+
+                ui.horizontal(|ui| {
+                    if self.cloning_in_progress {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new("Cloning repository...")
+                                .color(p.accent)
+                                .strong()
+                                .size(12.5),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let can_clone = !self.cloning_in_progress
+                            && self.git_available != Some(false)
+                            && !self.clone_url.trim().is_empty()
+                            && !self.clone_folder_name.trim().is_empty();
+                        if ui
+                            .add_enabled(can_clone, theme::primary_button("Clone & Open", p))
+                            .clicked()
+                        {
+                            start_clone = true;
+                        }
+                        if ui
+                            .add_enabled(!self.cloning_in_progress, egui::Button::new("Cancel"))
+                            .clicked()
+                        {
+                            close_dialog = true;
+                        }
+                    });
+                });
+            });
+
+        if start_clone {
+            let req = CloneRequest {
+                url: self.clone_url.clone(),
+                parent_dir: self.clone_parent_dir.clone(),
+                folder_name: self.clone_folder_name.clone(),
+                branch: self.clone_branch.clone(),
+                shallow: self.clone_shallow,
+            };
+            self.spawn_clone_repo(req, ctx.clone());
+        }
+
+        if close_dialog
+            || (!self.cloning_in_progress && ctx.input(|i| i.key_pressed(egui::Key::Escape)))
+        {
+            self.show_clone_dialog = false;
+        }
+    }
 }
 
 /// Brings AiPatch to the foreground without simulating an Alt (VK_MENU) keypress,
@@ -1567,6 +2014,7 @@ impl eframe::App for AiPatchApp {
         self.render_sidebar(ctx, &p);
         self.render_top_bar(ctx, &p);
         self.render_recent_projects_popover(ctx, &p);
+        self.render_clone_dialog(ctx, &p);
         self.render_confirm_modal(ctx, &p);
 
         egui::CentralPanel::default()

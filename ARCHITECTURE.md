@@ -12,6 +12,7 @@ Portable Windows x64 Rust (`eframe` / `egui`) GUI utility implementing a token-m
 - `src/core/parser.rs` — Fault-tolerant parser (`@@NEW`, `@@EDIT`, `@@FIND`/`@@...`, `@@AFTER`, `@@BEFORE`, `@@SUB`/`@@SUB*` with `@@>`, `@@LINE`, `@@CPY`, `@@DEL`, `@@MOV`, `\@@` unescaping, Anti-Lazy AI guard).
 - `src/core/applier.rs` — Dry-run `build_plan` with `virtual_files` overlay (stacks multi-op edits on the same file), fuzzy fallback, `@@FROM` expansion, `reapply_snapshot`, and `build_smart_error_context`.
 - `src/core/backup.rs` — Project-scoped snapshot creation, restore, and manifest updates under `{data_dir}/backups/`.
+- `src/core/git.rs` — Universal Git repository cloning (GitHub/GitLab/Bitbucket/SSH/HTTPS, hidden console on Windows, Git presence check).
 - `src/core/packer.rs` — Background project scanner, tree builder (`build_project_tree`), advanced filter (`matches_pack_filter`), `Outline Only` signature extractor, and context exporter.
 - `src/ui/theme.rs` — Windows 11 Fluent Design 2 palette (Dark/Light + 7 accents), native fonts, custom checkboxes/toggles/sliders/icons.
 - `src/ui/app.rs` — Core `AiPatchApp` state, clipboard watcher, native Win32 foreground focus (no `Alt` key injection), background task loop, sidebar, top bar + Recent Projects popover, floating toast.
