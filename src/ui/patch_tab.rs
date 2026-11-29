@@ -6,24 +6,29 @@ use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 
 impl AiPatchApp {
     pub(super) fn render_patch_tab(&mut self, ui: &mut egui::Ui, p: &FluentPalette) {
-        let (total_ops, selected_ops, selected_has_errors) = self
+        let (total_ops, selected_ops, selected_has_errors, errored_ops) = self
             .current_plan
             .as_ref()
             .map(|pl| {
                 let total = pl.previews.len();
                 let mut sel = 0;
                 let mut err = false;
+                let mut err_cnt = 0;
                 for (idx, item) in pl.previews.iter().enumerate() {
+                    let is_err = matches!(item.status, OpStatus::Error(_));
+                    if is_err {
+                        err_cnt += 1;
+                    }
                     if !self.excluded_patch_indices.contains(&idx) {
                         sel += 1;
-                        if matches!(item.status, OpStatus::Error(_)) {
+                        if is_err {
                             err = true;
                         }
                     }
                 }
-                (total, sel, err)
+                (total, sel, err, err_cnt)
             })
-            .unwrap_or((0, 0, false));
+            .unwrap_or((0, 0, false, 0));
 
         let can_apply = selected_ops > 0 && !selected_has_errors;
         let apply_lbl = if total_ops > 0 && selected_ops != total_ops {
@@ -65,7 +70,7 @@ impl AiPatchApp {
                         self.excluded_patch_indices.clear();
                         self.patch_filter.clear();
                         self.current_doc = None;
-                        self.active_fix_target = None;
+                        self.active_fix_targets.clear();
                         self.current_plan = None;
                         self.parse_error = None;
                     }
@@ -82,7 +87,7 @@ impl AiPatchApp {
                     self.excluded_patch_indices.clear();
                     self.patch_filter.clear();
                     self.current_doc = None;
-                    self.active_fix_target = None;
+                    self.active_fix_targets.clear();
                     self.current_plan = None;
                     self.parse_error = None;
                 }
@@ -225,7 +230,8 @@ impl AiPatchApp {
             ui.add_space(8.0);
         }
 
-        if let Some(fix) = self.active_fix_target.clone() {
+        if !self.active_fix_targets.is_empty() {
+            let targets = self.active_fix_targets.clone();
             egui::Frame::new()
                 .fill(p.accent_soft)
                 .stroke(Stroke::new(1.0_f32, p.accent))
@@ -233,23 +239,80 @@ impl AiPatchApp {
                 .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        theme::badge(ui, "FIX MODE", p.accent_text, p.accent);
-                        let blk = fix
-                            .failing_block_idx
-                            .map(|i| format!(" (Block #{})", i + 1))
-                            .unwrap_or_default();
+                        let badge_lbl = if targets.len() == 1 {
+                            "FIX MODE".to_string()
+                        } else {
+                            format!("FIX MODE ({})", targets.len())
+                        };
+                        theme::badge(ui, &badge_lbl, p.accent_text, p.accent);
+                        let msg = if targets.len() == 1 {
+                            let fix = &targets[0];
+                            let blk = fix
+                                .failing_block_idx
+                                .map(|i| format!(" (Block #{})", i + 1))
+                                .unwrap_or_default();
+                            format!(
+                                "Waiting for fix on '{}'{blk} — copy AI's reply to merge in-place.",
+                                fix.path
+                            )
+                        } else {
+                            let names: Vec<String> = targets
+                                .iter()
+                                .take(3)
+                                .map(|t| format!("'{}'", t.path))
+                                .collect();
+                            let more = if targets.len() > 3 {
+                                format!(" (+{} more)", targets.len() - 3)
+                            } else {
+                                String::new()
+                            };
+                            format!(
+                                "Waiting for fixes on {}{more} — copy AI's reply to merge all in-place.",
+                                names.join(", ")
+                            )
+                        };
+                        ui.label(
+                            RichText::new(msg)
+                                .color(p.text_primary)
+                                .size(12.0)
+                                .strong(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Cancel Fix Mode").clicked() {
+                                self.active_fix_targets.clear();
+                            }
+                        });
+                    });
+                });
+            ui.add_space(8.0);
+        } else if errored_ops >= 2 {
+            egui::Frame::new()
+                .fill(p.danger_bg)
+                .stroke(Stroke::new(1.0_f32, p.danger))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        theme::badge(ui, &format!("{errored_ops} ERRORS"), p.danger, p.card_bg);
                         ui.label(
                             RichText::new(format!(
-                                "Waiting for AI fix on '{}'{blk} — copy AI's fix to merge in-place without losing other files.",
-                                fix.path
+                                "{errored_ops} operations failed — copy all compact error excerpts together and auto-merge AI's fix."
                             ))
                             .color(p.text_primary)
                             .size(12.0)
                             .strong(),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Cancel Fix Mode").clicked() {
-                                self.active_fix_target = None;
+                            let btn = egui::Button::new(
+                                RichText::new(format!("Copy All Errors for AI ({errored_ops})"))
+                                    .color(p.danger)
+                                    .strong(),
+                            )
+                            .fill(p.card_bg)
+                            .stroke(Stroke::new(1.0_f32, p.danger))
+                            .corner_radius(CornerRadius::same(6));
+                            if ui.add(btn).clicked() {
+                                self.copy_all_errors_for_ai();
                             }
                         });
                     });
@@ -458,18 +521,16 @@ impl AiPatchApp {
                                                     .strong()
                                                     .size(12.5),
                                             );
-                                            if item.badge == "EDIT" {
-                                                ui.add_space(4.0);
-                                                if ui
-                                                    .button("Copy File & Error for AI")
-                                                    .on_hover_text(
-                                                        "Copies the error and compact numbered excerpt so AI can fix it immediately.",
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    copy_error_ctx =
-                                                        Some((idx, item.title.clone(), err.clone()));
-                                                }
+                                            ui.add_space(4.0);
+                                            if ui
+                                                .button("Copy File & Error for AI")
+                                                .on_hover_text(
+                                                    "Copies the error and compact numbered excerpt so AI can return a fix to merge in-place.",
+                                                )
+                                                .clicked()
+                                            {
+                                                copy_error_ctx =
+                                                    Some((idx, item.title.clone(), err.clone()));
                                             }
                                         }
                                     }

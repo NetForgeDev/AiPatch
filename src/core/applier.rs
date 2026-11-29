@@ -1142,6 +1142,13 @@ fn parse_from_range(input: &str) -> Result<(usize, usize), String> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixTargetSpec {
+    pub op_idx: usize,
+    pub path: String,
+    pub failing_block_idx: Option<usize>,
+}
+
 /// Extracts the 0-based failing block index from an error string like "Block #6 ('...'): ..."
 pub fn extract_failing_block_idx(err_msg: &str) -> Option<usize> {
     let pos = err_msg.find("Block #")?;
@@ -1162,74 +1169,179 @@ fn op_primary_path(op: &PatchOp) -> String {
     }
 }
 
-/// Surgically merges an incoming AI fix for a single failed operation/block into an existing PatchDocument
-/// without wiping out other valid files or valid blocks inside the same file.
+/// Surgically merges AI fixes for one or more failed operations/blocks into an existing PatchDocument.
+/// Returns `(merged_doc, remaining_unmatched_targets, summary_message)`.
+/// Any companion operations for other/new files returned by AI are preserved cleanly.
+pub fn merge_fixes_into_document(
+    base: &PatchDocument,
+    targets: &[FixTargetSpec],
+    fix_doc: &PatchDocument,
+) -> Result<(PatchDocument, Vec<FixTargetSpec>, String), String> {
+    if targets.is_empty() {
+        return Err("No active fix targets.".into());
+    }
+
+    let mut merged = base.clone();
+    let mut used_fix_indices = std::collections::HashSet::new();
+    let mut remaining_targets = Vec::new();
+    let mut merged_notes = Vec::new();
+
+    for target in targets {
+        let Some(base_op) = merged.operations.get(target.op_idx) else {
+            continue;
+        };
+        let target_key = op_primary_path(base_op);
+
+        let match_pos = fix_doc
+            .operations
+            .iter()
+            .enumerate()
+            .find(|(idx, op)| !used_fix_indices.contains(idx) && op_primary_path(op) == target_key)
+            .map(|(idx, _)| idx);
+
+        let Some(pos) = match_pos else {
+            remaining_targets.push(target.clone());
+            continue;
+        };
+
+        used_fix_indices.insert(pos);
+        let incoming_op = fix_doc.operations[pos].clone();
+
+        let note = match (&mut merged.operations[target.op_idx], incoming_op) {
+            (
+                PatchOp::EditFile {
+                    path,
+                    blocks: old_blocks,
+                },
+                PatchOp::EditFile {
+                    blocks: new_blocks, ..
+                },
+            ) => {
+                if old_blocks.len() > 1
+                    && new_blocks.len() == 1
+                    && target.failing_block_idx.is_some_and(|bi| bi < old_blocks.len())
+                {
+                    let bi = target.failing_block_idx.unwrap();
+                    old_blocks[bi] = new_blocks.into_iter().next().unwrap();
+                    format!("Block #{} in '{path}'", bi + 1)
+                } else {
+                    *old_blocks = new_blocks;
+                    format!("'{path}'")
+                }
+            }
+            (slot, replacement_op) => {
+                let lbl = op_primary_path(&replacement_op);
+                *slot = replacement_op;
+                format!("'{lbl}'")
+            }
+        };
+        merged_notes.push(note);
+    }
+
+    if merged_notes.is_empty() {
+        return Err("Incoming patch does not target any of the active failing files.".into());
+    }
+
+    // Handle companion operations returned by AI (new files or related edits on other files)
+    let mut extras = 0usize;
+    for (idx, op) in fix_doc.operations.iter().enumerate() {
+        if used_fix_indices.contains(&idx) {
+            continue;
+        }
+        // If AI sent an updated @@NEW for an existing @@NEW on the same file, replace it in-place to avoid duplicate writes
+        if let PatchOp::NewFile { path, .. } = op {
+            let key = path.replace('\\', "/").to_lowercase();
+            if let Some(existing) = merged.operations.iter_mut().find(|m| {
+                matches!(m, PatchOp::NewFile { path: p, .. } if p.replace('\\', "/").to_lowercase() == key)
+            }) {
+                *existing = op.clone();
+                extras += 1;
+                continue;
+            }
+        }
+        merged.operations.push(op.clone());
+        extras += 1;
+    }
+
+    let mut summary = if merged_notes.len() == 1 {
+        format!(
+            "Merged fix for {} (other operations preserved).",
+            merged_notes[0]
+        )
+    } else {
+        format!(
+            "Merged fixes for {} file(s): {} (other operations preserved).",
+            merged_notes.len(),
+            merged_notes.join(", ")
+        )
+    };
+    if extras > 0 {
+        summary.push_str(&format!(" (+{extras} companion op(s) included)"));
+    }
+    if !remaining_targets.is_empty() {
+        summary.push_str(&format!(
+            " ({} failed target(s) still waiting for fix)",
+            remaining_targets.len()
+        ));
+    }
+
+    Ok((merged, remaining_targets, summary))
+}
+
+/// Convenience wrapper for single-target fix merges
+#[cfg(test)]
 pub fn merge_fix_into_document(
     base: &PatchDocument,
     op_idx: usize,
     failing_block_idx: Option<usize>,
     fix_doc: &PatchDocument,
 ) -> Result<(PatchDocument, String), String> {
-    let base_op = base
-        .operations
-        .get(op_idx)
-        .ok_or_else(|| "Target operation index is out of range.".to_string())?;
-    let target_key = op_primary_path(base_op);
+    let target = FixTargetSpec {
+        op_idx,
+        path: base
+            .operations
+            .get(op_idx)
+            .map(op_primary_path)
+            .unwrap_or_default(),
+        failing_block_idx,
+    };
+    let (doc, _, msg) = merge_fixes_into_document(base, &[target], fix_doc)?;
+    Ok((doc, msg))
+}
 
-    let match_pos = fix_doc
-        .operations
-        .iter()
-        .position(|op| op_primary_path(op) == target_key)
-        .ok_or_else(|| "Incoming patch does not target the active failing file.".to_string())?;
+/// Builds one compact combined error report for multiple failing operations in a patch
+pub fn build_multi_error_context_for_fix(
+    project_root: &Path,
+    failed_items: &[(String, String, usize)], // (rel_path, err_msg, total_blocks_in_op)
+    other_valid_ops: usize,
+) -> String {
+    let total_failed = failed_items.len();
+    let mut out = format!(
+        "{total_failed} operation(s) failed in the patch ({other_valid_ops} other operation(s) are already valid — do NOT repeat them):\n\n"
+    );
 
-    let mut merged = base.clone();
-    let incoming_op = fix_doc.operations[match_pos].clone();
-
-    let summary = match (&mut merged.operations[op_idx], incoming_op) {
-        (
-            PatchOp::EditFile {
-                path,
-                blocks: old_blocks,
-            },
-            PatchOp::EditFile {
-                blocks: new_blocks, ..
-            },
-        ) => {
-            if old_blocks.len() > 1
-                && new_blocks.len() == 1
-                && failing_block_idx.is_some_and(|bi| bi < old_blocks.len())
-            {
-                let bi = failing_block_idx.unwrap();
-                old_blocks[bi] = new_blocks.into_iter().next().unwrap();
-                format!("Merged fix for Block #{} in '{path}' (other blocks & files preserved).", bi + 1)
-            } else {
-                *old_blocks = new_blocks;
-                format!("Replaced edit blocks for '{path}' in-place (other files preserved).")
+    for (idx, (rel_path, err_msg, total_blocks)) in failed_items.iter().enumerate() {
+        out.push_str(&format!(
+            "--- ERROR {}/{total_failed}: `{rel_path}` ---\n",
+            idx + 1
+        ));
+        out.push_str(&build_smart_error_context(project_root, rel_path, err_msg));
+        if *total_blocks > 1 {
+            if let Some(bi) = extract_failing_block_idx(err_msg) {
+                out.push_str(&format!(
+                    "(Only Block #{} of {total_blocks} failed in `{rel_path}` — you may output ONLY a single-block @@EDIT for Block #{}.)\n",
+                    bi + 1,
+                    bi + 1
+                ));
             }
         }
-        (slot, replacement_op) => {
-            let lbl = op_primary_path(&replacement_op);
-            *slot = replacement_op;
-            format!("Replaced operation for '{lbl}' in-place (other files preserved).")
-        }
-    };
-
-    // If the AI also returned companion operations for other files, append them cleanly
-    let mut extras = 0usize;
-    for (idx, op) in fix_doc.operations.iter().enumerate() {
-        if idx != match_pos {
-            merged.operations.push(op.clone());
-            extras += 1;
-        }
+        out.push('\n');
     }
 
-    let final_msg = if extras > 0 {
-        format!("{summary} (+{extras} companion op(s) added)")
-    } else {
-        summary
-    };
-
-    Ok((merged, final_msg))
+    out.push_str(&format!(
+        "[AiPatch Multi-Fix Mode]: Reply with ONE patch block containing ONLY fixes for the {total_failed} failed file(s) above (you may also include an extra/new file ONLY if directly required by the fix). AiPatch will merge everything in-place automatically.\n"
+    ));
+    out
 }
 
 /// Builds a compact, Fix-Mode-aware error context instructing AI to return ONLY the failing block/file
@@ -2438,6 +2550,87 @@ brand new
                     blocks[1].target,
                     EditTarget::Sub {
                         old: "real_old".into(),
+                        replace_all: false
+                    }
+                );
+            }
+            _ => panic!("Expected EditFile"),
+        }
+    }
+
+    #[test]
+    fn merge_multi_fixes_and_companion_file_preserves_valid_ops() {
+        let base_patch = [
+            "@@EDIT valid.rs",
+            "@@SUB ok1 @@> ok2",
+            "@@END",
+            "@@EDIT fail_a.rs",
+            "@@SUB wrong_a @@> fixed_a",
+            "@@END",
+            "@@EDIT fail_b.rs",
+            "@@SUB keep_b @@> kept_b",
+            "@@SUB wrong_b @@> fixed_b",
+            "@@END",
+        ]
+        .join("\n");
+
+        let fix_patch = [
+            "@@EDIT fail_a.rs",
+            "@@SUB real_a @@> fixed_a",
+            "@@END",
+            "@@EDIT fail_b.rs",
+            "@@SUB real_b @@> fixed_b",
+            "@@END",
+            "@@NEW helper.rs",
+            "pub fn extra() {}",
+            "@@END",
+            "@@EDIT valid.rs",
+            "@@AFTER",
+            "ok2",
+            "@@WITH",
+            "use crate::helper;",
+            "@@END",
+        ]
+        .join("\n");
+
+        let base_doc = parser::parse_patch(&base_patch, true).unwrap();
+        let fix_doc = parser::parse_patch(&fix_patch, true).unwrap();
+
+        let targets = vec![
+            FixTargetSpec {
+                op_idx: 1,
+                path: "fail_a.rs".into(),
+                failing_block_idx: Some(0),
+            },
+            FixTargetSpec {
+                op_idx: 2,
+                path: "fail_b.rs".into(),
+                failing_block_idx: Some(1),
+            },
+        ];
+
+        let (merged, remaining, msg) =
+            merge_fixes_into_document(&base_doc, &targets, &fix_doc).unwrap();
+        assert!(remaining.is_empty());
+        assert!(msg.contains("2 file(s)"));
+        assert!(msg.contains("+2 companion"));
+        assert_eq!(merged.operations.len(), 5);
+
+        // fail_b.rs kept its first valid block and replaced only block #2
+        match &merged.operations[2] {
+            PatchOp::EditFile { blocks, .. } => {
+                assert_eq!(blocks.len(), 2);
+                assert_eq!(
+                    blocks[0].target,
+                    EditTarget::Sub {
+                        old: "keep_b".into(),
+                        replace_all: false
+                    }
+                );
+                assert_eq!(
+                    blocks[1].target,
+                    EditTarget::Sub {
+                        old: "real_b".into(),
                         replace_all: false
                     }
                 );

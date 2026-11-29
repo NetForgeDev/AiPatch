@@ -1,5 +1,5 @@
 use crate::config::{AccentPreset, AppConfig, StorageLocation};
-use crate::core::applier::{self, OpStatus, PatchPlan};
+use crate::core::applier::{self, FixTargetSpec, OpStatus, PatchPlan};
 use crate::core::backup::{self, BackupRecord};
 use crate::core::git::{self, CloneRequest};
 use crate::core::model::{PatchDocument, PatchOp};
@@ -130,13 +130,6 @@ impl PackTreeNode {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct FixTarget {
-    pub(super) op_idx: usize,
-    pub(super) path: String,
-    pub(super) failing_block_idx: Option<usize>,
-}
-
-#[derive(Debug, Clone)]
 pub(super) enum ConfirmAction {
     DeleteSingleSnapshot(BackupRecord),
     DeleteSelectedSnapshots(Vec<BackupRecord>),
@@ -198,7 +191,7 @@ pub struct AiPatchApp {
     pub(super) patch_filter: String,
     pub(super) excluded_patch_indices: HashSet<usize>,
     pub(super) current_doc: Option<PatchDocument>,
-    pub(super) active_fix_target: Option<FixTarget>,
+    pub(super) active_fix_targets: Vec<FixTargetSpec>,
     pub(super) current_plan: Option<PatchPlan>,
     pub(super) parse_error: Option<String>,
     pub(super) last_backup: Option<BackupRecord>,
@@ -348,7 +341,7 @@ impl AiPatchApp {
             patch_filter: String::new(),
             excluded_patch_indices: HashSet::new(),
             current_doc: None,
-            active_fix_target: None,
+            active_fix_targets: Vec::new(),
             current_plan: None,
             parse_error: None,
             last_backup: None,
@@ -665,7 +658,7 @@ impl AiPatchApp {
         let loaded_profile = self.config.load_project_profile(&self.project_root);
         self.file_filter = self.config.pack_last_filter.clone();
         self.sync_ignore_texts();
-        self.active_fix_target = None;
+        self.active_fix_targets.clear();
         self.collapsed_pack_folders.clear();
         self.selected_history_ids.clear();
         self.expanded_snapshot_id = None;
@@ -747,11 +740,11 @@ impl AiPatchApp {
         let enable_fix_mode =
             self.current_doc.is_some() && (other_valid_ops > 0 || total_blocks > 1);
         if enable_fix_mode {
-            self.active_fix_target = Some(FixTarget {
+            self.active_fix_targets = vec![FixTargetSpec {
                 op_idx,
                 path: rel_path.to_string(),
                 failing_block_idx: applier::extract_failing_block_idx(err_msg),
-            });
+            }];
         }
 
         if self.set_clipboard_text(&payload) {
@@ -773,14 +766,82 @@ impl AiPatchApp {
         }
     }
 
-    /// Loads an incoming patch normally, or merges it surgically in-place when Fix Mode matches the failing file
+    /// Copies compact error excerpts for ALL failing operations at once and enables Multi-Fix Mode
+    pub(super) fn copy_all_errors_for_ai(&mut self) {
+        let Some(plan) = &self.current_plan else {
+            return;
+        };
+
+        let mut targets = Vec::new();
+        let mut failed_items = Vec::new();
+        let mut valid_count = 0usize;
+
+        for (idx, item) in plan.previews.iter().enumerate() {
+            match &item.status {
+                OpStatus::Error(err) => {
+                    let target_path = self
+                        .current_doc
+                        .as_ref()
+                        .and_then(|d| d.operations.get(idx))
+                        .map(|op| match op {
+                            PatchOp::NewFile { path, .. }
+                            | PatchOp::EditFile { path, .. }
+                            | PatchOp::Delete { path } => path.clone(),
+                            PatchOp::Move { to, .. } | PatchOp::Copy { to, .. } => to.clone(),
+                        })
+                        .unwrap_or_else(|| item.title.clone());
+                    let total_blocks = self
+                        .current_doc
+                        .as_ref()
+                        .and_then(|d| d.operations.get(idx))
+                        .map(|op| match op {
+                            PatchOp::EditFile { blocks, .. } => blocks.len(),
+                            _ => 1,
+                        })
+                        .unwrap_or(1);
+
+                    targets.push(FixTargetSpec {
+                        op_idx: idx,
+                        path: target_path.clone(),
+                        failing_block_idx: applier::extract_failing_block_idx(err),
+                    });
+                    failed_items.push((target_path, err.clone(), total_blocks));
+                }
+                OpStatus::Ready { .. } => {
+                    valid_count += 1;
+                }
+            }
+        }
+
+        if targets.is_empty() {
+            self.notify("No failing operations to copy.", true);
+            return;
+        }
+
+        let payload =
+            applier::build_multi_error_context_for_fix(&self.project_root, &failed_items, valid_count);
+        let est_tokens = payload.len() / 4;
+        let count = targets.len();
+        self.active_fix_targets = targets;
+
+        if self.set_clipboard_text(&payload) {
+            self.notify(
+                format!(
+                    "Multi-Fix Mode ON for {count} file(s) (~{est_tokens} tok copied)! Copy AI's reply to merge all in-place."
+                ),
+                false,
+            );
+        }
+    }
+
+    /// Loads an incoming patch normally, or merges it surgically in-place when Fix Mode matches failing target(s)
     fn load_or_merge_incoming_patch(&mut self, txt: String) -> Result<String, String> {
         let incoming_doc = parser::parse_patch(&txt, self.config.block_lazy_placeholders)
             .map_err(|err| {
                 self.raw_input = txt.clone();
                 self.current_doc = None;
                 self.current_plan = None;
-                self.active_fix_target = None;
+                self.active_fix_targets.clear();
                 self.excluded_patch_indices.clear();
                 self.parse_error = Some(err.to_string());
                 "Invalid @@ patch syntax. See error details below.".to_string()
@@ -790,27 +851,30 @@ impl AiPatchApp {
             return Err("Clipboard does not contain any valid @@ patch commands.".into());
         }
 
-        if let (Some(fix_target), Some(base_doc)) =
-            (self.active_fix_target.clone(), self.current_doc.as_ref())
-        {
-            if let Ok((merged_doc, summary)) = applier::merge_fix_into_document(
-                base_doc,
-                fix_target.op_idx,
-                fix_target.failing_block_idx,
-                &incoming_doc,
-            ) {
-                let serialized = parser::serialize_patch(&merged_doc);
-                let plan = applier::build_plan(&merged_doc, &self.project_root, &self.config);
-                self.raw_input = serialized;
-                self.parse_error = None;
-                self.excluded_patch_indices.remove(&fix_target.op_idx);
-                self.current_doc = Some(merged_doc);
-                self.current_plan = Some(plan);
-                self.active_fix_target = None;
-                return Ok(summary);
+        if !self.active_fix_targets.is_empty() {
+            if let Some(base_doc) = self.current_doc.as_ref() {
+                if let Ok((merged_doc, remaining, summary)) = applier::merge_fixes_into_document(
+                    base_doc,
+                    &self.active_fix_targets,
+                    &incoming_doc,
+                ) {
+                    let serialized = parser::serialize_patch(&merged_doc);
+                    let plan = applier::build_plan(&merged_doc, &self.project_root, &self.config);
+                    for t in &self.active_fix_targets {
+                        if !remaining.iter().any(|r| r.op_idx == t.op_idx) {
+                            self.excluded_patch_indices.remove(&t.op_idx);
+                        }
+                    }
+                    self.raw_input = serialized;
+                    self.parse_error = None;
+                    self.current_doc = Some(merged_doc);
+                    self.current_plan = Some(plan);
+                    self.active_fix_targets = remaining;
+                    return Ok(summary);
+                }
             }
             // Incoming patch targets unrelated files — exit Fix Mode and load as a fresh patch
-            self.active_fix_target = None;
+            self.active_fix_targets.clear();
         }
 
         self.raw_input = txt;
@@ -842,7 +906,7 @@ impl AiPatchApp {
 
     pub(super) fn refresh_preview(&mut self) {
         self.excluded_patch_indices.clear();
-        self.active_fix_target = None;
+        self.active_fix_targets.clear();
         if self.raw_input.trim().is_empty() {
             self.current_doc = None;
             self.current_plan = None;
@@ -912,7 +976,7 @@ impl AiPatchApp {
                     self.excluded_patch_indices.clear();
                     self.patch_filter.clear();
                     self.current_doc = None;
-                    self.active_fix_target = None;
+                    self.active_fix_targets.clear();
                     self.current_plan = None;
                     self.files_loaded = false;
                 } else {
