@@ -161,6 +161,11 @@ pub(super) enum BgEvent {
     },
     GitChecked(bool),
     RepoCloned(Result<PathBuf, String>),
+    PatchApplied {
+        result: Result<applier::ApplyReport, String>,
+        history: Vec<BackupRecord>,
+        silent_auto_apply: bool,
+    },
 }
 
 pub(super) struct Toast {
@@ -194,6 +199,7 @@ pub struct AiPatchApp {
     pub(super) active_fix_targets: Vec<FixTargetSpec>,
     pub(super) current_plan: Option<PatchPlan>,
     pub(super) parse_error: Option<String>,
+    pub(super) applying_patch: bool,
     pub(super) last_backup: Option<BackupRecord>,
 
     // Context Pack tab state
@@ -344,6 +350,7 @@ impl AiPatchApp {
             active_fix_targets: Vec::new(),
             current_plan: None,
             parse_error: None,
+            applying_patch: false,
             last_backup: None,
             project_files: Vec::new(),
             file_filter: initial_filter,
@@ -560,6 +567,59 @@ impl AiPatchApp {
                         }
                     }
                 }
+                BgEvent::PatchApplied {
+                    result,
+                    history,
+                    silent_auto_apply,
+                } => {
+                    self.applying_patch = false;
+                    self.history_records = history;
+                    match result {
+                        Ok(report) => {
+                            if let Some(snap) = report.backup {
+                                self.last_backup = Some(snap);
+                            }
+                            if self.config.clear_clipboard_after_apply {
+                                let _ = self.set_clipboard_text("");
+                            }
+                            if report.errors.is_empty() {
+                                self.notify(
+                                    format!(
+                                        "Applied {} operation(s) successfully!",
+                                        report.applied_count
+                                    ),
+                                    false,
+                                );
+                                self.raw_input.clear();
+                                self.excluded_patch_indices.clear();
+                                self.patch_filter.clear();
+                                self.current_doc = None;
+                                self.active_fix_targets.clear();
+                                self.current_plan = None;
+                                self.files_loaded = false;
+                            } else {
+                                if silent_auto_apply || self.config.focus_window_on_detect {
+                                    focus_app_window(ctx, self.config.always_on_top);
+                                }
+                                self.notify(
+                                    format!(
+                                        "Applied {} ops with {} error(s): {}",
+                                        report.applied_count,
+                                        report.errors.len(),
+                                        report.errors.join("; ")
+                                    ),
+                                    true,
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            if silent_auto_apply || self.config.focus_window_on_detect {
+                                focus_app_window(ctx, self.config.always_on_top);
+                            }
+                            self.notify(e, true);
+                        }
+                    }
+                }
             }
         }
     }
@@ -645,6 +705,10 @@ impl AiPatchApp {
     }
 
     fn switch_project_root(&mut self, new_root: PathBuf, is_exe_dir: bool) {
+        if self.applying_patch {
+            self.notify("Please wait for the current patch to finish applying.", true);
+            return;
+        }
         self.project_root = new_root;
         self.show_recent_projects = false;
         self.config.last_project_dir = if is_exe_dir {
@@ -928,7 +992,11 @@ impl AiPatchApp {
         }
     }
 
-    pub(super) fn execute_current_plan(&mut self) {
+    /// Runs patch application strictly sequentially on a dedicated background thread (prevents UI freeze while guaranteeing exact operation order)
+    pub(super) fn execute_current_plan(&mut self, ctx: egui::Context, silent_auto_apply: bool) {
+        if self.applying_patch {
+            return;
+        }
         let Some(plan) = self.current_plan.clone() else {
             return;
         };
@@ -953,46 +1021,31 @@ impl AiPatchApp {
             warnings: plan.warnings,
         };
 
-        match applier::apply_plan(
-            &filtered_plan,
-            &self.raw_input,
-            &self.project_root,
-            &self.config,
-        ) {
-            Ok(report) => {
-                if let Some(snap) = report.backup {
-                    self.last_backup = Some(snap);
-                    self.history_records = self.load_visible_history();
-                }
-                if self.config.clear_clipboard_after_apply {
-                    let _ = self.set_clipboard_text("");
-                }
-                if report.errors.is_empty() {
-                    self.notify(
-                        format!("Applied {} operation(s) successfully!", report.applied_count),
-                        false,
-                    );
-                    self.raw_input.clear();
-                    self.excluded_patch_indices.clear();
-                    self.patch_filter.clear();
-                    self.current_doc = None;
-                    self.active_fix_targets.clear();
-                    self.current_plan = None;
-                    self.files_loaded = false;
-                } else {
-                    self.notify(
-                        format!(
-                            "Applied {} ops with {} error(s): {}",
-                            report.applied_count,
-                            report.errors.len(),
-                            report.errors.join("; ")
-                        ),
-                        true,
-                    );
-                }
-            }
-            Err(e) => self.notify(e, true),
+        if filtered_plan.has_errors {
+            self.notify("Cannot apply patch: one or more selected operations have errors.", true);
+            return;
         }
+
+        self.applying_patch = true;
+        let raw_patch = self.raw_input.clone();
+        let root = self.project_root.clone();
+        let cfg = self.config.clone();
+        let tx = self.bg_tx.clone();
+
+        std::thread::spawn(move || {
+            let result = applier::apply_plan(&filtered_plan, &raw_patch, &root, &cfg);
+            let history = backup::list_snapshots_for_project(
+                &cfg,
+                &root,
+                !cfg.history_current_project_only,
+            );
+            let _ = tx.send(BgEvent::PatchApplied {
+                result,
+                history,
+                silent_auto_apply,
+            });
+            ctx.request_repaint();
+        });
     }
 
     fn poll_clipboard_if_enabled(&mut self, ctx: &egui::Context) {
@@ -1002,7 +1055,8 @@ impl AiPatchApp {
         let interval = Duration::from_millis(self.config.clipboard_poll_ms.max(150));
         ctx.request_repaint_after(interval);
 
-        if self.last_poll_time.elapsed() < interval {
+        // Pause clipboard ingestion while a patch is actively applying on the background worker
+        if self.applying_patch || self.last_poll_time.elapsed() < interval {
             return;
         }
         self.last_poll_time = Instant::now();
@@ -1016,26 +1070,42 @@ impl AiPatchApp {
         self.last_clipboard_seen = text.clone();
 
         if parser::is_likely_patch(&text) {
-            let status_msg = match self.load_or_merge_incoming_patch(text) {
-                Ok(msg) => msg,
-                Err(_) => "AI Patch detected from clipboard! Review & Apply.".into(),
-            };
+            let load_res = self.load_or_merge_incoming_patch(text);
             self.active_tab = ActiveTab::Patch;
 
-            if self.config.focus_window_on_detect {
+            let can_auto_apply = self.config.auto_apply_on_detect
+                && load_res.is_ok()
+                && self
+                    .current_plan
+                    .as_ref()
+                    .is_some_and(|p| !p.has_errors && !p.previews.is_empty());
+
+            if can_auto_apply {
+                let silent = self.config.focus_only_on_error_when_auto_apply;
+                if !silent && self.config.focus_window_on_detect {
+                    focus_app_window(ctx, self.config.always_on_top);
+                }
+                self.execute_current_plan(ctx.clone(), silent);
+                return;
+            }
+
+            // Patch has errors or requires manual review
+            let has_error = load_res.is_err()
+                || self.parse_error.is_some()
+                || self.current_plan.as_ref().is_some_and(|p| p.has_errors);
+
+            if self.config.focus_window_on_detect
+                || (self.config.auto_apply_on_detect
+                    && self.config.focus_only_on_error_when_auto_apply
+                    && has_error)
+            {
                 focus_app_window(ctx, self.config.always_on_top);
             }
 
-            if self.config.auto_apply_on_detect {
-                if let Some(plan) = &self.current_plan {
-                    if !plan.has_errors && !plan.previews.is_empty() {
-                        self.execute_current_plan();
-                        return;
-                    }
-                }
+            match load_res {
+                Ok(msg) => self.notify(msg, has_error),
+                Err(err) => self.notify(err, true),
             }
-
-            self.notify(status_msg, false);
         }
     }
 
@@ -1708,7 +1778,12 @@ impl AiPatchApp {
                         .margin(Margin::symmetric(10, 6))
                         .desired_width(f32::INFINITY),
                 );
-                if url_resp.changed() && !self.clone_folder_edited {
+                let url_ctx = theme::attach_text_context_menu(
+                    &url_resp,
+                    &mut self.clone_url,
+                    !self.cloning_in_progress,
+                );
+                if (url_resp.changed() || url_ctx) && !self.clone_folder_edited {
                     self.clone_folder_name = git::suggest_folder_name(&self.clone_url);
                 }
 
@@ -1747,7 +1822,12 @@ impl AiPatchApp {
                                 .margin(Margin::symmetric(8, 5))
                                 .desired_width(215.0),
                         );
-                        if f_resp.changed() {
+                        let f_ctx = theme::attach_text_context_menu(
+                            &f_resp,
+                            &mut self.clone_folder_name,
+                            !self.cloning_in_progress,
+                        );
+                        if f_resp.changed() || f_ctx {
                             self.clone_folder_edited = !self.clone_folder_name.trim().is_empty();
                         }
                     });
@@ -1758,12 +1838,17 @@ impl AiPatchApp {
                                 .strong()
                                 .size(12.0),
                         );
-                        ui.add_enabled(
+                        let br_resp = ui.add_enabled(
                             !self.cloning_in_progress,
                             egui::TextEdit::singleline(&mut self.clone_branch)
                                 .hint_text("default branch")
                                 .margin(Margin::symmetric(8, 5))
                                 .desired_width(215.0),
+                        );
+                        theme::attach_text_context_menu(
+                            &br_resp,
+                            &mut self.clone_branch,
+                            !self.cloning_in_progress,
                         );
                     });
                 });
@@ -2084,7 +2169,7 @@ impl eframe::App for AiPatchApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.canvas_bg).inner_margin(Margin::same(18)))
             .show(ctx, |ui| match self.active_tab {
-                ActiveTab::Patch => self.render_patch_tab(ui, &p),
+                ActiveTab::Patch => self.render_patch_tab(ui, ctx, &p),
                 ActiveTab::ContextPack => self.render_pack_tab(ui, ctx, &p),
                 ActiveTab::Prompt => self.render_prompt_tab(ui, ctx, &p),
                 ActiveTab::History => self.render_history_tab(ui, &p),

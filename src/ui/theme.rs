@@ -360,10 +360,11 @@ pub fn setting_u64_slider_row(
                     .desired_width(58.0),
             );
 
+            let ctx_changed = attach_text_context_menu(&resp, &mut buf, true);
             let enter_pressed =
                 resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
 
-            if resp.lost_focus() || enter_pressed {
+            if resp.lost_focus() || enter_pressed || ctx_changed {
                 if let Ok(parsed) = buf.trim().parse::<u64>() {
                     let clamped = parsed.clamp(min_v, max_v);
                     if clamped != *value {
@@ -701,4 +702,129 @@ pub fn icon_ignore_button(ui: &mut egui::Ui, tooltip: &str, p: &FluentPalette) -
         );
     }
     resp.on_hover_text(tooltip).clicked()
+}
+
+fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(b, _)| b)
+        .unwrap_or(s.len())
+}
+
+/// Attaches a standard Windows-style right-click menu (Cut, Copy, Paste, Select All, Clear) to any TextEdit.
+/// Returns `true` if `text` was modified by Cut, Paste, or Clear.
+pub fn attach_text_context_menu(
+    resp: &egui::Response,
+    text: &mut String,
+    editable: bool,
+) -> bool {
+    let mut modified = false;
+
+    resp.context_menu(|ui| {
+        ui.set_min_width(135.0);
+
+        let sel_range = egui::text_edit::TextEditState::load(ui.ctx(), resp.id)
+            .and_then(|s| s.cursor.char_range());
+        let (sel_start_c, sel_end_c) = sel_range
+            .map(|r| {
+                let [a, b] = r.sorted_cursors();
+                (a.index, b.index)
+            })
+            .unwrap_or((0, 0));
+        let has_selection = sel_end_c > sel_start_c;
+
+        if ui
+            .add_enabled(editable && !text.is_empty(), egui::Button::new("Cut"))
+            .clicked()
+        {
+            if has_selection {
+                let b0 = char_to_byte_idx(text, sel_start_c);
+                let b1 = char_to_byte_idx(text, sel_end_c);
+                ui.ctx().copy_text(text[b0..b1].to_string());
+                text.replace_range(b0..b1, "");
+                if let Some(mut st) = egui::text_edit::TextEditState::load(ui.ctx(), resp.id) {
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                        egui::text::CCursor::new(sel_start_c),
+                    )));
+                    st.store(ui.ctx(), resp.id);
+                }
+            } else {
+                ui.ctx().copy_text(text.clone());
+                text.clear();
+            }
+            modified = true;
+        }
+
+        if ui
+            .add_enabled(!text.is_empty(), egui::Button::new("Copy"))
+            .clicked()
+        {
+            if has_selection {
+                let b0 = char_to_byte_idx(text, sel_start_c);
+                let b1 = char_to_byte_idx(text, sel_end_c);
+                ui.ctx().copy_text(text[b0..b1].to_string());
+            } else {
+                ui.ctx().copy_text(text.clone());
+            }
+        }
+
+        if ui
+            .add_enabled(editable, egui::Button::new("Paste"))
+            .clicked()
+        {
+            if let Ok(mut cb) = arboard::Clipboard::new() {
+                if let Ok(clip) = cb.get_text() {
+                    if !clip.is_empty() {
+                        let insert_chars = clip.chars().count();
+                        let new_cursor_c = if let Some(r) = sel_range {
+                            let [a, b] = r.sorted_cursors();
+                            let b0 = char_to_byte_idx(text, a.index);
+                            let b1 = char_to_byte_idx(text, b.index);
+                            text.replace_range(b0..b1, &clip);
+                            a.index + insert_chars
+                        } else {
+                            let base_c = text.chars().count();
+                            text.push_str(&clip);
+                            base_c + insert_chars
+                        };
+                        if let Some(mut st) =
+                            egui::text_edit::TextEditState::load(ui.ctx(), resp.id)
+                        {
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                                egui::text::CCursor::new(new_cursor_c),
+                            )));
+                            st.store(ui.ctx(), resp.id);
+                        }
+                        modified = true;
+                    }
+                }
+            }
+        }
+
+        ui.separator();
+
+        if ui
+            .add_enabled(!text.is_empty(), egui::Button::new("Select All"))
+            .clicked()
+        {
+            let total_chars = text.chars().count();
+            let mut st = egui::text_edit::TextEditState::load(ui.ctx(), resp.id).unwrap_or_default();
+            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(total_chars),
+            )));
+            st.store(ui.ctx(), resp.id);
+            ui.memory_mut(|m| m.request_focus(resp.id));
+        }
+
+        if ui
+            .add_enabled(editable && !text.is_empty(), egui::Button::new("Clear"))
+            .clicked()
+        {
+            text.clear();
+            modified = true;
+        }
+    });
+
+    modified
 }

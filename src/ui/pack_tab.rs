@@ -117,7 +117,9 @@ impl AiPatchApp {
                         .on_hover_text(
                             "Advanced Filter Syntax:\n• *.ts  — exact extension (excludes .d.ts / .test.ts)\n• .rs$ / ^src/  — ends with / starts with\n• *.ts, *.json  — match either (OR)\n• !test  — exclude matching files\n• src/ *.rs  — match both (AND)",
                         );
-                    if resp.changed() {
+                    let ctx_changed =
+                        theme::attach_text_context_menu(&resp, &mut self.file_filter, true);
+                    if resp.changed() || ctx_changed {
                         self.config.pack_last_filter = self.file_filter.clone();
                         self.save_config();
                     }
@@ -178,7 +180,9 @@ impl AiPatchApp {
                         .on_hover_text(
                             "Advanced Filter Syntax:\n• *.ts  — exact extension (excludes .d.ts / .test.ts)\n• .rs$ / ^src/  — ends with / starts with\n• *.ts, *.json  — match either (OR)\n• !test  — exclude matching files\n• src/ *.rs  — match both (AND)",
                         );
-                    if resp.changed() {
+                    let ctx_changed =
+                        theme::attach_text_context_menu(&resp, &mut self.file_filter, true);
+                    if resp.changed() || ctx_changed {
                         self.config.pack_last_filter = self.file_filter.clone();
                         self.save_config();
                     }
@@ -258,6 +262,7 @@ impl AiPatchApp {
                                     .margin(Margin::symmetric(6, 3))
                                     .desired_width(160.0),
                             );
+                            theme::attach_text_context_menu(&resp, &mut self.new_ignore_folder, true);
                             let enter =
                                 resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             if (add_clicked || enter) && !self.new_ignore_folder.trim().is_empty() {
@@ -314,6 +319,11 @@ impl AiPatchApp {
                                     .hint_text("*.ext or *name*...")
                                     .margin(Margin::symmetric(6, 3))
                                     .desired_width(160.0),
+                            );
+                            theme::attach_text_context_menu(
+                                &resp,
+                                &mut self.new_ignore_file_pattern,
+                                true,
                             );
                             let enter =
                                 resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));

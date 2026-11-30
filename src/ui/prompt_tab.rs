@@ -153,7 +153,9 @@ impl AiPatchApp {
                             .desired_rows(22)
                             .desired_width(f32::INFINITY),
                     );
-                    if resp.changed() {
+                    let ctx_changed =
+                        theme::attach_text_context_menu(&resp, &mut self.prompt_draft, true);
+                    if resp.changed() || ctx_changed {
                         if self.prompt_draft.trim() == MAGIC_PROMPT.trim() {
                             self.config.custom_prompt = None;
                         } else {

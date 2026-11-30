@@ -111,12 +111,13 @@ impl AiPatchApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Search:").color(p.text_secondary).size(13.0));
                     let input_w = (avail_w - needed_btn_w - 75.0).clamp(150.0, 290.0);
-                    ui.add(
+                    let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.history_filter)
                             .hint_text("Filter by file, status, time, or path...")
                             .margin(Margin::symmetric(10, 6))
                             .desired_width(input_w),
                     );
+                    theme::attach_text_context_menu(&resp, &mut self.history_filter, true);
                     if !self.history_filter.is_empty() && theme::icon_clear_button(ui, p) {
                         self.history_filter.clear();
                     }
@@ -185,12 +186,13 @@ impl AiPatchApp {
                         32.0
                     };
                     let input_w = (ui.available_width() - clear_reserve - 6.0).max(120.0);
-                    ui.add(
+                    let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.history_filter)
                             .hint_text("Filter by file, status, time, or path...")
                             .margin(Margin::symmetric(10, 6))
                             .desired_width(input_w),
                     );
+                    theme::attach_text_context_menu(&resp, &mut self.history_filter, true);
                     if !self.history_filter.is_empty() && theme::icon_clear_button(ui, p) {
                         self.history_filter.clear();
                     }

@@ -146,6 +146,14 @@ impl AiPatchApp {
                         ui.separator();
                         changed |= theme::setting_toggle_row(
                             ui,
+                            "Silent Zero-Click (Focus Only on Error)",
+                            "When Zero-Click Mode applies cleanly, keep AiPatch in the background; bring it to front only if an error occurs.",
+                            &mut self.config.focus_only_on_error_when_auto_apply,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
                             "Bring Window to Front on Detect",
                             "Focus AiPatch window automatically when a patch is copied.",
                             &mut self.config.focus_window_on_detect,
@@ -432,13 +440,16 @@ impl AiPatchApp {
                         }
                         ui.separator();
                         ui.label("Ignored Folders (comma-separated):");
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.ignore_folders_text)
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .changed()
-                        {
+                        let fld_resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.ignore_folders_text)
+                                .desired_width(f32::INFINITY),
+                        );
+                        let fld_ctx = theme::attach_text_context_menu(
+                            &fld_resp,
+                            &mut self.ignore_folders_text,
+                            true,
+                        );
+                        if fld_resp.changed() || fld_ctx {
                             self.config.pack_ignore_folders = self
                                 .ignore_folders_text
                                 .split(',')
@@ -450,13 +461,16 @@ impl AiPatchApp {
                         }
                         ui.add_space(6.0);
                         ui.label("Ignored File Patterns (comma-separated, supports * wildcards):");
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.ignore_files_text)
-                                    .desired_width(f32::INFINITY),
-                            )
-                            .changed()
-                        {
+                        let fil_resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.ignore_files_text)
+                                .desired_width(f32::INFINITY),
+                        );
+                        let fil_ctx = theme::attach_text_context_menu(
+                            &fil_resp,
+                            &mut self.ignore_files_text,
+                            true,
+                        );
+                        if fil_resp.changed() || fil_ctx {
                             self.config.pack_ignore_file_patterns = self
                                 .ignore_files_text
                                 .split(',')

@@ -60,6 +60,7 @@ pub struct AppConfig {
     pub auto_watch_clipboard: bool,
     pub clipboard_poll_ms: u64,
     pub auto_apply_on_detect: bool,
+    pub focus_only_on_error_when_auto_apply: bool,
     pub clear_clipboard_after_apply: bool,
     pub focus_window_on_detect: bool,
 
@@ -112,6 +113,7 @@ pub struct ProjectProfile {
     pub auto_watch_clipboard: bool,
     pub clipboard_poll_ms: u64,
     pub auto_apply_on_detect: bool,
+    pub focus_only_on_error_when_auto_apply: bool,
     pub clear_clipboard_after_apply: bool,
     pub focus_window_on_detect: bool,
 
@@ -151,6 +153,7 @@ impl ProjectProfile {
             auto_watch_clipboard: cfg.auto_watch_clipboard,
             clipboard_poll_ms: cfg.clipboard_poll_ms,
             auto_apply_on_detect: cfg.auto_apply_on_detect,
+            focus_only_on_error_when_auto_apply: cfg.focus_only_on_error_when_auto_apply,
             clear_clipboard_after_apply: cfg.clear_clipboard_after_apply,
             focus_window_on_detect: cfg.focus_window_on_detect,
             enable_backup_undo: cfg.enable_backup_undo,
@@ -180,6 +183,7 @@ impl ProjectProfile {
         cfg.auto_watch_clipboard = self.auto_watch_clipboard;
         cfg.clipboard_poll_ms = self.clipboard_poll_ms;
         cfg.auto_apply_on_detect = self.auto_apply_on_detect;
+        cfg.focus_only_on_error_when_auto_apply = self.focus_only_on_error_when_auto_apply;
         cfg.clear_clipboard_after_apply = self.clear_clipboard_after_apply;
         cfg.focus_window_on_detect = self.focus_window_on_detect;
         cfg.enable_backup_undo = self.enable_backup_undo;
@@ -211,6 +215,7 @@ impl Default for AppConfig {
             auto_watch_clipboard: true,
             clipboard_poll_ms: 400,
             auto_apply_on_detect: false,
+            focus_only_on_error_when_auto_apply: true,
             clear_clipboard_after_apply: false,
             focus_window_on_detect: true,
 

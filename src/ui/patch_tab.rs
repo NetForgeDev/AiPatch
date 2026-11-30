@@ -5,7 +5,12 @@ use crate::ui::theme::{self, FluentPalette};
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 
 impl AiPatchApp {
-    pub(super) fn render_patch_tab(&mut self, ui: &mut egui::Ui, p: &FluentPalette) {
+    pub(super) fn render_patch_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &FluentPalette,
+    ) {
         let (total_ops, selected_ops, selected_has_errors, errored_ops) = self
             .current_plan
             .as_ref()
@@ -30,8 +35,10 @@ impl AiPatchApp {
             })
             .unwrap_or((0, 0, false, 0));
 
-        let can_apply = selected_ops > 0 && !selected_has_errors;
-        let apply_lbl = if total_ops > 0 && selected_ops != total_ops {
+        let can_apply = selected_ops > 0 && !selected_has_errors && !self.applying_patch;
+        let apply_lbl = if self.applying_patch {
+            "Applying...".into()
+        } else if total_ops > 0 && selected_ops != total_ops {
             format!("Apply Selected ({selected_ops}/{total_ops})")
         } else {
             "Apply Changes".into()
@@ -43,15 +50,22 @@ impl AiPatchApp {
         if ui.available_width() >= needed_w {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Patch Applier").size(20.0).strong());
+                if self.applying_patch {
+                    ui.spinner();
+                    ui.label(RichText::new("Applying changes...").color(p.accent).size(12.0));
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add_enabled(can_apply, theme::primary_button(&apply_lbl, p))
                         .clicked()
                     {
-                        self.execute_current_plan();
+                        self.execute_current_plan(ctx.clone(), false);
                     }
                     if let Some(last) = self.last_backup.clone() {
-                        if ui.button("Undo Last").clicked() {
+                        if ui
+                            .add_enabled(!self.applying_patch, egui::Button::new("Undo Last"))
+                            .clicked()
+                        {
                             match backup::restore_snapshot(&last) {
                                 Ok(n) => {
                                     self.notify(format!("Restored {n} item(s) from backup!"), false);
@@ -62,10 +76,17 @@ impl AiPatchApp {
                             }
                         }
                     }
-                    if ui.button("Paste Clipboard").clicked() {
+                    if ui
+                        .add_enabled(!self.applying_patch, egui::Button::new("Paste Clipboard"))
+                        .clicked()
+                    {
                         self.paste_patch_from_clipboard();
                     }
-                    if has_visible_content && ui.button("Clear").clicked() {
+                    if has_visible_content
+                        && ui
+                            .add_enabled(!self.applying_patch, egui::Button::new("Clear"))
+                            .clicked()
+                    {
                         self.raw_input.clear();
                         self.excluded_patch_indices.clear();
                         self.patch_filter.clear();
@@ -78,11 +99,21 @@ impl AiPatchApp {
                 });
             });
         } else {
-            ui.label(RichText::new("Patch Applier").size(20.0).strong());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Patch Applier").size(20.0).strong());
+                if self.applying_patch {
+                    ui.spinner();
+                    ui.label(RichText::new("Applying changes...").color(p.accent).size(12.0));
+                }
+            });
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 theme::fluent_checkbox(ui, &mut self.show_raw_editor, "Raw Editor", p);
-                if has_visible_content && ui.button("Clear").clicked() {
+                if has_visible_content
+                    && ui
+                        .add_enabled(!self.applying_patch, egui::Button::new("Clear"))
+                        .clicked()
+                {
                     self.raw_input.clear();
                     self.excluded_patch_indices.clear();
                     self.patch_filter.clear();
@@ -91,11 +122,17 @@ impl AiPatchApp {
                     self.current_plan = None;
                     self.parse_error = None;
                 }
-                if ui.button("Paste Clipboard").clicked() {
+                if ui
+                    .add_enabled(!self.applying_patch, egui::Button::new("Paste Clipboard"))
+                    .clicked()
+                {
                     self.paste_patch_from_clipboard();
                 }
                 if let Some(last) = self.last_backup.clone() {
-                    if ui.button("Undo Last").clicked() {
+                    if ui
+                        .add_enabled(!self.applying_patch, egui::Button::new("Undo Last"))
+                        .clicked()
+                    {
                         match backup::restore_snapshot(&last) {
                             Ok(n) => {
                                 self.notify(format!("Restored {n} item(s) from backup!"), false);
@@ -110,7 +147,7 @@ impl AiPatchApp {
                     .add_enabled(can_apply, theme::primary_button(&apply_lbl, p))
                     .clicked()
                 {
-                    self.execute_current_plan();
+                    self.execute_current_plan(ctx.clone(), false);
                 }
             });
         }
@@ -200,13 +237,19 @@ impl AiPatchApp {
                     .max_height(220.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let resp = ui.add(
+                        let resp = ui.add_enabled(
+                            !self.applying_patch,
                             egui::TextEdit::multiline(&mut self.raw_input)
                                 .desired_rows(10)
                                 .desired_width(f32::INFINITY)
                                 .layouter(&mut layouter),
                         );
-                        if resp.changed() {
+                        let ctx_changed = theme::attach_text_context_menu(
+                            &resp,
+                            &mut self.raw_input,
+                            !self.applying_patch,
+                        );
+                        if resp.changed() || ctx_changed {
                             self.refresh_preview();
                         }
                     });
@@ -348,12 +391,13 @@ impl AiPatchApp {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Search:").color(p.text_secondary).size(13.0));
                         let input_w = (avail_w - 375.0).clamp(150.0, 320.0);
-                        ui.add(
+                        let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.patch_filter)
                                 .hint_text("Filter by file or NEW / EDIT / DEL / MOV...")
                                 .margin(Margin::symmetric(10, 6))
                                 .desired_width(input_w),
                         );
+                        theme::attach_text_context_menu(&resp, &mut self.patch_filter, true);
                         if !self.patch_filter.is_empty() && theme::icon_clear_button(ui, p) {
                             self.patch_filter.clear();
                         }
@@ -379,12 +423,13 @@ impl AiPatchApp {
                         ui.label(RichText::new("Search:").color(p.text_secondary).size(13.0));
                         let clear_reserve = if self.patch_filter.is_empty() { 0.0 } else { 32.0 };
                         let input_w = (ui.available_width() - clear_reserve - 6.0).max(120.0);
-                        ui.add(
+                        let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.patch_filter)
                                 .hint_text("Filter by file or NEW / EDIT / DEL / MOV...")
                                 .margin(Margin::symmetric(10, 6))
                                 .desired_width(input_w),
                         );
+                        theme::attach_text_context_menu(&resp, &mut self.patch_filter, true);
                         if !self.patch_filter.is_empty() && theme::icon_clear_button(ui, p) {
                             self.patch_filter.clear();
                         }
