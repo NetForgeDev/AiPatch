@@ -181,6 +181,7 @@ pub struct AiPatchApp {
     pub(super) project_root: PathBuf,
     pub(super) active_tab: ActiveTab,
     show_recent_projects: bool,
+    recent_projects_filter: String,
     projects_btn_rect: egui::Rect,
 
     // Background worker channel (updates, prompt checks, and file scanning)
@@ -338,6 +339,7 @@ impl AiPatchApp {
             project_root,
             active_tab: ActiveTab::Patch,
             show_recent_projects: false,
+            recent_projects_filter: String::new(),
             projects_btn_rect: egui::Rect::NOTHING,
             bg_tx,
             bg_rx,
@@ -737,6 +739,7 @@ impl AiPatchApp {
         }
         self.project_root = new_root;
         self.show_recent_projects = false;
+        self.recent_projects_filter.clear();
         self.config.last_project_dir = if is_exe_dir {
             None
         } else {
@@ -1513,7 +1516,7 @@ impl AiPatchApp {
                         color: Color32::from_black_alpha(if self.config.dark_mode { 130 } else { 42 }),
                     })
                     .show(ui, |ui| {
-                        ui.set_width(330.0);
+                        ui.set_width(430.0);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Recent Projects").strong().size(13.5));
                             theme::badge(
@@ -1529,15 +1532,50 @@ impl AiPatchApp {
                             });
                         });
                         ui.add_space(6.0);
+
+                        // Search bar for filtering recent projects by folder name or full path
+                        ui.horizontal(|ui| {
+                            let clear_w = if self.recent_projects_filter.is_empty() {
+                                0.0
+                            } else {
+                                30.0
+                            };
+                            let search_w = (ui.available_width() - clear_w - 4.0).max(160.0);
+                            let s_resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.recent_projects_filter)
+                                    .hint_text("Search projects by name or path...")
+                                    .margin(Margin::symmetric(8, 5))
+                                    .desired_width(search_w),
+                            );
+                            theme::attach_text_context_menu(
+                                &s_resp,
+                                &mut self.recent_projects_filter,
+                                true,
+                            );
+                            if !self.recent_projects_filter.is_empty()
+                                && theme::icon_clear_button(ui, p)
+                            {
+                                self.recent_projects_filter.clear();
+                            }
+                        });
+
+                        ui.add_space(6.0);
                         ui.separator();
                         ui.add_space(4.0);
 
+                        let q = self.recent_projects_filter.trim().to_lowercase();
+                        let mut shown_recent = 0usize;
+
                         egui::ScrollArea::vertical()
                             .id_salt("recent_projects_scroll")
-                            .max_height(240.0)
+                            .max_height(360.0)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 for (idx, path_str) in recents.iter().enumerate() {
+                                    if !q.is_empty() && !path_str.to_lowercase().contains(&q) {
+                                        continue;
+                                    }
+                                    shown_recent += 1;
                                     let pb = PathBuf::from(path_str);
                                     let is_active =
                                         crate::config::normalize_project_key(&pb) == active_key;
@@ -1703,6 +1741,15 @@ impl AiPatchApp {
                                         ui.add_space(3.0);
                                     });
                                 }
+                                if shown_recent == 0 {
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new("No recent projects match your search.")
+                                            .size(12.0)
+                                            .color(p.text_secondary),
+                                    );
+                                    ui.add_space(6.0);
+                                }
                             });
 
                         ui.add_space(6.0);
@@ -1768,6 +1815,7 @@ impl AiPatchApp {
                 });
         if esc || outside_click {
             self.show_recent_projects = false;
+            self.recent_projects_filter.clear();
         }
     }
 

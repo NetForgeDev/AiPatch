@@ -335,7 +335,7 @@ impl AppConfig {
         self.recent_projects
             .retain(|p| normalize_project_key(Path::new(p)) != key);
         self.recent_projects.insert(0, display);
-        self.recent_projects.truncate(12);
+        self.recent_projects.truncate(30);
     }
 
     pub fn remove_recent_project(&mut self, path: &str) {
