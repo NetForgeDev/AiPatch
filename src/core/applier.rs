@@ -1149,6 +1149,54 @@ pub struct FixTargetSpec {
     pub failing_block_idx: Option<usize>,
 }
 
+/// Splits a PatchDocument into `(applied_doc, remaining_skipped_doc, remapped_fix_targets)`
+/// based on excluded operation indices so partial applies keep skipped ops & Fix Mode intact.
+pub fn split_document_by_exclusions(
+    doc: &PatchDocument,
+    excluded: &std::collections::HashSet<usize>,
+    active_fix_targets: &[FixTargetSpec],
+) -> (PatchDocument, Option<PatchDocument>, Vec<FixTargetSpec>) {
+    let mut applied_ops = Vec::new();
+    let mut skipped_ops = Vec::new();
+    let mut old_to_new_skipped = HashMap::new();
+
+    for (idx, op) in doc.operations.iter().enumerate() {
+        if excluded.contains(&idx) {
+            let new_idx = skipped_ops.len();
+            old_to_new_skipped.insert(idx, new_idx);
+            skipped_ops.push(op.clone());
+        } else {
+            applied_ops.push(op.clone());
+        }
+    }
+
+    let remapped_targets: Vec<FixTargetSpec> = active_fix_targets
+        .iter()
+        .filter_map(|t| {
+            old_to_new_skipped.get(&t.op_idx).map(|&new_idx| FixTargetSpec {
+                op_idx: new_idx,
+                path: t.path.clone(),
+                failing_block_idx: t.failing_block_idx,
+            })
+        })
+        .collect();
+
+    let applied_doc = PatchDocument {
+        operations: applied_ops,
+        warnings: doc.warnings.clone(),
+    };
+    let remaining_doc = if skipped_ops.is_empty() {
+        None
+    } else {
+        Some(PatchDocument {
+            operations: skipped_ops,
+            warnings: Vec::new(),
+        })
+    };
+
+    (applied_doc, remaining_doc, remapped_targets)
+}
+
 /// Extracts the 0-based failing block index from an error string like "Block #6 ('...'): ..."
 pub fn extract_failing_block_idx(err_msg: &str) -> Option<usize> {
     let pos = err_msg.find("Block #")?;
@@ -2637,5 +2685,41 @@ brand new
             }
             _ => panic!("Expected EditFile"),
         }
+    }
+
+    #[test]
+    fn split_document_preserves_skipped_ops_and_remaps_fix_targets() {
+        let patch = [
+            "@@EDIT a.rs",
+            "@@SUB 1 @@> 2",
+            "@@END",
+            "@@EDIT b.rs",
+            "@@SUB 3 @@> 4",
+            "@@END",
+            "@@EDIT c.rs",
+            "@@SUB bad @@> fixed",
+            "@@END",
+        ]
+        .join("\n");
+
+        let doc = parser::parse_patch(&patch, true).unwrap();
+        let mut excluded = std::collections::HashSet::new();
+        excluded.insert(2); // skip c.rs (index 2)
+
+        let targets = vec![FixTargetSpec {
+            op_idx: 2,
+            path: "c.rs".into(),
+            failing_block_idx: Some(0),
+        }];
+
+        let (applied, remaining, remapped) =
+            split_document_by_exclusions(&doc, &excluded, &targets);
+
+        assert_eq!(applied.operations.len(), 2);
+        let rem = remaining.expect("skipped op should be preserved");
+        assert_eq!(rem.operations.len(), 1);
+        assert_eq!(remapped.len(), 1);
+        assert_eq!(remapped[0].op_idx, 0);
+        assert_eq!(remapped[0].path, "c.rs");
     }
 }

@@ -165,6 +165,8 @@ pub(super) enum BgEvent {
         result: Result<applier::ApplyReport, String>,
         history: Vec<BackupRecord>,
         silent_auto_apply: bool,
+        remaining_doc: Option<PatchDocument>,
+        remapped_fix_targets: Vec<FixTargetSpec>,
     },
 }
 
@@ -571,6 +573,8 @@ impl AiPatchApp {
                     result,
                     history,
                     silent_auto_apply,
+                    remaining_doc,
+                    remapped_fix_targets,
                 } => {
                     self.applying_patch = false;
                     self.history_records = history;
@@ -579,24 +583,46 @@ impl AiPatchApp {
                             if let Some(snap) = report.backup {
                                 self.last_backup = Some(snap);
                             }
-                            if self.config.clear_clipboard_after_apply {
+                            if self.config.clear_clipboard_after_apply && remaining_doc.is_none() {
                                 let _ = self.set_clipboard_text("");
                             }
                             if report.errors.is_empty() {
-                                self.notify(
-                                    format!(
-                                        "Applied {} operation(s) successfully!",
-                                        report.applied_count
-                                    ),
-                                    false,
-                                );
-                                self.raw_input.clear();
                                 self.excluded_patch_indices.clear();
                                 self.patch_filter.clear();
-                                self.current_doc = None;
-                                self.active_fix_targets.clear();
-                                self.current_plan = None;
                                 self.files_loaded = false;
+
+                                if let Some(rem_doc) = remaining_doc.filter(|d| !d.operations.is_empty()) {
+                                    let rem_count = rem_doc.operations.len();
+                                    let rem_raw = parser::serialize_patch(&rem_doc);
+                                    let rem_plan = applier::build_plan(
+                                        &rem_doc,
+                                        &self.project_root,
+                                        &self.config,
+                                    );
+                                    self.raw_input = rem_raw;
+                                    self.current_doc = Some(rem_doc);
+                                    self.current_plan = Some(rem_plan);
+                                    self.active_fix_targets = remapped_fix_targets;
+                                    self.notify(
+                                        format!(
+                                            "Applied {} operation(s)! {rem_count} skipped operation(s) kept in queue.",
+                                            report.applied_count
+                                        ),
+                                        false,
+                                    );
+                                } else {
+                                    self.notify(
+                                        format!(
+                                            "Applied {} operation(s) successfully!",
+                                            report.applied_count
+                                        ),
+                                        false,
+                                    );
+                                    self.raw_input.clear();
+                                    self.current_doc = None;
+                                    self.active_fix_targets.clear();
+                                    self.current_plan = None;
+                                }
                             } else {
                                 if silent_auto_apply || self.config.focus_window_on_detect {
                                     focus_app_window(ctx, self.config.always_on_top);
@@ -1000,34 +1026,64 @@ impl AiPatchApp {
         let Some(plan) = self.current_plan.clone() else {
             return;
         };
-        let selected_previews: Vec<_> = plan
-            .previews
-            .into_iter()
-            .enumerate()
-            .filter(|(idx, _)| !self.excluded_patch_indices.contains(idx))
-            .map(|(_, item)| item)
-            .collect();
 
-        if selected_previews.is_empty() {
-            self.notify("No operations selected to apply.", true);
-            return;
-        }
-
-        let filtered_plan = PatchPlan {
-            has_errors: selected_previews
-                .iter()
-                .any(|item| matches!(item.status, OpStatus::Error(_))),
-            previews: selected_previews,
-            warnings: plan.warnings,
-        };
+        let has_exclusions = !self.excluded_patch_indices.is_empty();
+        let (filtered_plan, raw_patch, remaining_doc, remapped_fix_targets) =
+            if has_exclusions {
+                if let Some(doc) = &self.current_doc {
+                    let (applied_doc, rem_doc, remapped_targets) =
+                        applier::split_document_by_exclusions(
+                            doc,
+                            &self.excluded_patch_indices,
+                            &self.active_fix_targets,
+                        );
+                    if applied_doc.operations.is_empty() {
+                        self.notify("No operations selected to apply.", true);
+                        return;
+                    }
+                    // Rebuild plan strictly from selected ops so excluded ops never leak via virtual_files
+                    let rebuilt_plan =
+                        applier::build_plan(&applied_doc, &self.project_root, &self.config);
+                    let applied_raw = parser::serialize_patch(&applied_doc);
+                    (rebuilt_plan, applied_raw, rem_doc, remapped_targets)
+                } else {
+                    let selected_previews: Vec<_> = plan
+                        .previews
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(idx, _)| !self.excluded_patch_indices.contains(idx))
+                        .map(|(_, item)| item)
+                        .collect();
+                    if selected_previews.is_empty() {
+                        self.notify("No operations selected to apply.", true);
+                        return;
+                    }
+                    let fp = PatchPlan {
+                        has_errors: selected_previews
+                            .iter()
+                            .any(|item| matches!(item.status, OpStatus::Error(_))),
+                        previews: selected_previews,
+                        warnings: plan.warnings,
+                    };
+                    (fp, self.raw_input.clone(), None, Vec::new())
+                }
+            } else {
+                if plan.previews.is_empty() {
+                    self.notify("No operations selected to apply.", true);
+                    return;
+                }
+                (plan, self.raw_input.clone(), None, Vec::new())
+            };
 
         if filtered_plan.has_errors {
-            self.notify("Cannot apply patch: one or more selected operations have errors.", true);
+            self.notify(
+                "Cannot apply patch: one or more selected operations have errors (or depend on an excluded operation).",
+                true,
+            );
             return;
         }
 
         self.applying_patch = true;
-        let raw_patch = self.raw_input.clone();
         let root = self.project_root.clone();
         let cfg = self.config.clone();
         let tx = self.bg_tx.clone();
@@ -1043,6 +1099,8 @@ impl AiPatchApp {
                 result,
                 history,
                 silent_auto_apply,
+                remaining_doc,
+                remapped_fix_targets,
             });
             ctx.request_repaint();
         });
