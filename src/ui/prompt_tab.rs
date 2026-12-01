@@ -1,4 +1,3 @@
-use crate::prompt::MAGIC_PROMPT;
 use crate::ui::app::AiPatchApp;
 use crate::ui::theme::{self, FluentPalette};
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
@@ -50,15 +49,15 @@ impl AiPatchApp {
                         .clicked()
                     {
                         self.config.custom_prompt = None;
-                        self.prompt_draft = MAGIC_PROMPT.to_string();
+                        self.prompt_draft = self.config.default_prompt().to_string();
                         self.save_config();
-                        self.notify("Prompt reset to built-in default.", false);
+                        self.notify("Prompt reset to default.", false);
                     }
                     if ui
                         .add_enabled(!self.checking_prompt_update, egui::Button::new(chk_label))
                         .clicked()
                     {
-                        self.spawn_check_prompt_update(false, ctx.clone());
+                        self.spawn_check_prompt_update(false, false, ctx.clone());
                     }
                 });
             });
@@ -77,16 +76,16 @@ impl AiPatchApp {
                     .add_enabled(!self.checking_prompt_update, egui::Button::new(chk_label))
                     .clicked()
                 {
-                    self.spawn_check_prompt_update(false, ctx.clone());
+                    self.spawn_check_prompt_update(false, false, ctx.clone());
                 }
                 if ui
                     .add_enabled(is_customized, egui::Button::new("Reset to Default"))
                     .clicked()
                 {
                     self.config.custom_prompt = None;
-                    self.prompt_draft = MAGIC_PROMPT.to_string();
+                    self.prompt_draft = self.config.default_prompt().to_string();
                     self.save_config();
-                    self.notify("Prompt reset to built-in default.", false);
+                    self.notify("Prompt reset to default.", false);
                 }
                 if ui.button(edit_label).clicked() {
                     self.prompt_edit_mode = !self.prompt_edit_mode;
@@ -132,7 +131,8 @@ impl AiPatchApp {
                                 .add(theme::primary_button("Apply Updated Prompt", p))
                                 .clicked()
                             {
-                                self.config.custom_prompt = Some(new_prompt.clone());
+                                self.config.synced_default_prompt = Some(new_prompt.clone());
+                                self.config.custom_prompt = None;
                                 self.prompt_draft = new_prompt;
                                 self.pending_prompt_update = None;
                                 self.save_config();
@@ -156,7 +156,7 @@ impl AiPatchApp {
                     let ctx_changed =
                         theme::attach_text_context_menu(&resp, &mut self.prompt_draft, true);
                     if resp.changed() || ctx_changed {
-                        if self.prompt_draft.trim() == MAGIC_PROMPT.trim() {
+                        if self.prompt_draft.trim() == self.config.default_prompt().trim() {
                             self.config.custom_prompt = None;
                         } else {
                             self.config.custom_prompt = Some(self.prompt_draft.clone());

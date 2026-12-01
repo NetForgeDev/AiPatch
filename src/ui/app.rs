@@ -153,6 +153,7 @@ pub(super) enum BgEvent {
     AppUpdateInstallFinished(Result<(), String>),
     PromptUpdateChecked {
         silent: bool,
+        auto_apply_first_run: bool,
         result: Result<Option<String>, String>,
     },
     FilesScanned {
@@ -284,6 +285,9 @@ impl AiPatchApp {
                 }
             });
 
+        let is_first_run = !config.initial_prompt_synced;
+        config.initial_prompt_synced = true;
+
         // Load saved per-project profile (Context Pack rules + app settings) for this workspace
         config.load_project_profile(&project_root);
         config.record_recent_project(&project_root);
@@ -403,10 +407,15 @@ impl AiPatchApp {
             selected_history_op_idx: 0,
         };
 
-        // Run silent background app & prompt update checks on startup if enabled
+        // On first launch, silently fetch & apply the latest official PROMPT.md from GitHub (falls back to built-in offline)
+        if is_first_run {
+            app.spawn_check_prompt_update(true, true, cc.egui_ctx.clone());
+        }
         if check_on_start {
             app.spawn_check_app_update(true, cc.egui_ctx.clone());
-            app.spawn_check_prompt_update(true, cc.egui_ctx.clone());
+            if !is_first_run {
+                app.spawn_check_prompt_update(true, false, cc.egui_ctx.clone());
+            }
         }
 
         app
@@ -449,7 +458,12 @@ impl AiPatchApp {
         });
     }
 
-    pub(super) fn spawn_check_prompt_update(&mut self, silent: bool, ctx: egui::Context) {
+    pub(super) fn spawn_check_prompt_update(
+        &mut self,
+        silent: bool,
+        auto_apply_first_run: bool,
+        ctx: egui::Context,
+    ) {
         if self.checking_prompt_update {
             return;
         }
@@ -458,7 +472,11 @@ impl AiPatchApp {
         let tx = self.bg_tx.clone();
         std::thread::spawn(move || {
             let result = updater::check_prompt_update(&current);
-            let _ = tx.send(BgEvent::PromptUpdateChecked { silent, result });
+            let _ = tx.send(BgEvent::PromptUpdateChecked {
+                silent,
+                auto_apply_first_run,
+                result,
+            });
             ctx.request_repaint();
         });
     }
@@ -521,13 +539,32 @@ impl AiPatchApp {
                         }
                     }
                 }
-                BgEvent::PromptUpdateChecked { silent, result } => {
+                BgEvent::PromptUpdateChecked {
+                    silent,
+                    auto_apply_first_run,
+                    result,
+                } => {
                     self.checking_prompt_update = false;
                     match result {
                         Ok(Some(new_prompt)) => {
-                            self.pending_prompt_update = Some(new_prompt);
-                            if !silent {
-                                self.notify("A newer Magic Prompt is available on GitHub!", false);
+                            if auto_apply_first_run
+                                && self.config.custom_prompt.is_none()
+                                && !self.prompt_edit_mode
+                            {
+                                // First run: silently adopt the latest official GitHub prompt without asking
+                                self.config.synced_default_prompt = Some(new_prompt.clone());
+                                self.prompt_draft = new_prompt;
+                                self.pending_prompt_update = None;
+                                self.save_config();
+                            } else {
+                                // Subsequent runs: never auto-overwrite; notify and wait for user confirmation
+                                self.pending_prompt_update = Some(new_prompt);
+                                if !silent {
+                                    self.notify(
+                                        "A newer Magic Prompt is available on GitHub!",
+                                        false,
+                                    );
+                                }
                             }
                         }
                         Ok(None) => {

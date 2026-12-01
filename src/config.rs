@@ -84,6 +84,8 @@ pub struct AppConfig {
     pub history_current_project_only: bool,
 
     // --- Customizable Magic Prompt ---
+    pub initial_prompt_synced: bool,
+    pub synced_default_prompt: Option<String>,
     pub custom_prompt: Option<String>,
     pub last_seen_builtin_prompt_hash: Option<u64>,
 
@@ -236,6 +238,8 @@ impl Default for AppConfig {
             per_project_settings: true,
             history_current_project_only: true,
 
+            initial_prompt_synced: false,
+            synced_default_prompt: None,
             custom_prompt: None,
             last_seen_builtin_prompt_hash: None,
 
@@ -277,8 +281,16 @@ pub fn prompt_hash(text: &str) -> u64 {
 }
 
 impl AppConfig {
+    pub fn default_prompt(&self) -> &str {
+        self.synced_default_prompt
+            .as_deref()
+            .unwrap_or(MAGIC_PROMPT)
+    }
+
     pub fn active_prompt(&self) -> &str {
-        self.custom_prompt.as_deref().unwrap_or(MAGIC_PROMPT)
+        self.custom_prompt
+            .as_deref()
+            .unwrap_or_else(|| self.default_prompt())
     }
 
     pub fn exe_dir() -> PathBuf {
