@@ -97,6 +97,15 @@ fn old_function() {
 
 ---
 
+## System Requirements
+
+- **OS:** Windows 10 / Windows 11 (64-bit x64; ARM64 supported via Windows Prism emulation).
+- **Runtime Prerequisites:** **None** — the Microsoft C Runtime (`VCRUNTIME140`) is statically linked into `AiPatch.exe` (no Visual C++ Redistributable, .NET, WebView2, or installer required).
+- **Graphics:** Standard OpenGL 2.0+ GPU driver (included with all regular Intel, AMD, and NVIDIA drivers).
+- **Optional:** `Git` in `PATH` is only needed if you use the built-in **Clone Repo...** dialog.
+
+---
+
 ## Verify Release Checksum
 
 Every GitHub Release is automatically built via GitHub Actions and includes `SHA256SUMS.txt`. To verify your download on Windows PowerShell:
