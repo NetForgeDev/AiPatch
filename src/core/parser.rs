@@ -66,15 +66,19 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
             i += 1;
             let mut blocks = Vec::new();
             let mut closed = false;
+            let mut used_inner_end = false;
 
             while i < lines.len() {
                 let cur_line_no = i + 1;
                 let cur = lines[i].trim();
 
                 if cur == "@@END" {
-                    closed = true;
                     i += 1;
-                    break;
+                    if should_close_edit_after_end(&lines, &mut i, &mut used_inner_end) {
+                        closed = true;
+                        break;
+                    }
+                    continue;
                 } else if cur == "@@FIND" {
                     i += 1;
                     let mut find_lines = Vec::new();
@@ -116,7 +120,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                         replacement,
                     });
 
-                    if hit_end {
+                    if hit_end && should_close_edit_after_end(&lines, &mut i, &mut used_inner_end) {
                         closed = true;
                         break;
                     }
@@ -174,7 +178,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                         replacement,
                     });
 
-                    if hit_end {
+                    if hit_end && should_close_edit_after_end(&lines, &mut i, &mut used_inner_end) {
                         closed = true;
                         break;
                     }
@@ -221,7 +225,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                         replacement,
                     });
 
-                    if hit_end {
+                    if hit_end && should_close_edit_after_end(&lines, &mut i, &mut used_inner_end) {
                         closed = true;
                         break;
                     }
@@ -281,6 +285,16 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
             });
             i += 1;
         } else {
+            let trimmed = line.trim();
+            if is_edit_sub_directive(trimmed) || trimmed == "@@WITH" || trimmed == "@@..." {
+                return Err(ParseError {
+                    line: line_no,
+                    message: format!(
+                        "Unexpected '{}' outside of an @@EDIT block (missing '@@EDIT path/to/file' header).",
+                        trimmed.split_whitespace().next().unwrap_or(trimmed)
+                    ),
+                });
+            }
             // Gracefully ignore prose or commentary outside patch directives
             i += 1;
         }
@@ -290,6 +304,49 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
         operations,
         warnings,
     })
+}
+
+fn is_edit_sub_directive(trimmed: &str) -> bool {
+    trimmed == "@@FIND"
+        || trimmed == "@@AFTER"
+        || trimmed == "@@BEFORE"
+        || trimmed.starts_with("@@LINE ")
+        || trimmed.starts_with("@@SUB ")
+        || trimmed.starts_with("@@SUB* ")
+}
+
+fn next_non_empty_line<'a>(lines: &'a [&'a str], mut idx: usize) -> Option<(usize, &'a str)> {
+    while idx < lines.len() {
+        let t = lines[idx].trim();
+        if !t.is_empty() {
+            return Some((idx, t));
+        }
+        idx += 1;
+    }
+    None
+}
+
+/// Decides whether an @@END closes the current @@EDIT block or was an extra inner @@END between sub-blocks.
+/// When inner @@ENDs are used, also consumes a matching double outer @@END cleanly.
+fn should_close_edit_after_end(
+    lines: &[&str],
+    i: &mut usize,
+    used_inner_end: &mut bool,
+) -> bool {
+    if let Some((_, next_t)) = next_non_empty_line(lines, *i) {
+        if is_edit_sub_directive(next_t) {
+            *used_inner_end = true;
+            return false;
+        }
+    }
+    if *used_inner_end {
+        if let Some((next_idx, next_t)) = next_non_empty_line(lines, *i) {
+            if next_t == "@@END" {
+                *i = next_idx + 1;
+            }
+        }
+    }
+    true
 }
 
 fn collect_with_lines(lines: &[&str], i: &mut usize) -> (String, bool) {
@@ -916,5 +973,79 @@ bar();
         let serialized = serialize_patch(&parsed);
         let reparsed = parse_patch(&serialized, true).unwrap();
         assert_eq!(parsed.operations, reparsed.operations);
+    }
+
+    #[test]
+    fn recovers_inner_end_between_edit_subblocks_with_double_closing_end() {
+        let input = [
+            "@@EDIT example.txt",
+            "@@FIND",
+            "line1",
+            "@@WITH",
+            "new1",
+            "@@END",
+            "@@FIND",
+            "line2",
+            "@@WITH",
+            "new2",
+            "@@END",
+            "@@END",
+        ]
+        .join("\n");
+
+        let doc = parse_patch(&input, true).expect("should parse all sub-blocks");
+        assert_eq!(doc.operations.len(), 1);
+        match &doc.operations[0] {
+            PatchOp::EditFile { path, blocks } => {
+                assert_eq!(path, "example.txt");
+                assert_eq!(blocks.len(), 2);
+                assert_eq!(blocks[0].replacement, "new1");
+                assert_eq!(blocks[1].replacement, "new2");
+            }
+            _ => panic!("Expected EditFile"),
+        }
+    }
+
+    #[test]
+    fn recovers_inner_end_after_sub_and_after_before_next_edit() {
+        let input = [
+            "@@EDIT a.txt",
+            "@@SUB foo @@> bar",
+            "@@END",
+            "@@AFTER",
+            "bar",
+            "@@WITH",
+            "baz",
+            "@@END",
+            "@@EDIT b.txt",
+            "@@SUB x @@> y",
+            "@@END",
+        ]
+        .join("\n");
+
+        let doc = parse_patch(&input, true).expect("should parse both files");
+        assert_eq!(doc.operations.len(), 2);
+        match &doc.operations[0] {
+            PatchOp::EditFile { blocks, .. } => assert_eq!(blocks.len(), 2),
+            _ => panic!("Expected EditFile"),
+        }
+    }
+
+    #[test]
+    fn rejects_orphaned_edit_subdirectives_outside_edit_block() {
+        let input = [
+            "@@NEW a.txt",
+            "hello",
+            "@@END",
+            "@@FIND",
+            "oops",
+            "@@WITH",
+            "bar",
+            "@@END",
+        ]
+        .join("\n");
+
+        let err = parse_patch(&input, true).unwrap_err();
+        assert!(err.message.contains("outside of an @@EDIT block"));
     }
 }

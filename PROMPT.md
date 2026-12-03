@@ -7,7 +7,7 @@ PROTOCOL:
 <full content>
 @@END
 
-2. Edit existing file (multiple blocks allowed per file):
+2. Edit existing file (multiple blocks allowed per file; put ONE @@END at the end of the file, not after each sub-block):
 @@EDIT path/to/file
 @@FIND
 <1-3 exact lines; for blocks >4 lines use start line(s), then @@..., then end line(s)>
