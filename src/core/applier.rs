@@ -1364,10 +1364,65 @@ pub fn merge_fix_into_document(
     Ok((doc, msg))
 }
 
+/// Formats a compact 1-line-per-block summary of an @@EDIT so AI can see sibling blocks (prevents overlapping @@LINE / duplicate edits)
+fn summarize_op_blocks(op: Option<&PatchOp>, failing_block_idx: Option<usize>) -> String {
+    let Some(PatchOp::EditFile { path, blocks }) = op else {
+        return String::new();
+    };
+    if blocks.len() <= 1 {
+        return String::new();
+    }
+    let mut out = format!("\nCurrent blocks in `@@EDIT {path}`:\n");
+    for (idx, b) in blocks.iter().enumerate() {
+        let mark = if failing_block_idx == Some(idx) {
+            " [FAILED]"
+        } else {
+            ""
+        };
+        let desc = match &b.target {
+            EditTarget::Find(FindPattern::Exact(s)) => {
+                let first: String = s.lines().next().unwrap_or("").trim().chars().take(36).collect();
+                format!("@@FIND `{first}`")
+            }
+            EditTarget::Find(FindPattern::Range { start, .. }) => {
+                let first: String = start.lines().next().unwrap_or("").trim().chars().take(36).collect();
+                format!("@@FIND `{first}` @@...")
+            }
+            EditTarget::InsertAfter(s) => {
+                let first: String = s.lines().next().unwrap_or("").trim().chars().take(36).collect();
+                format!("@@AFTER `{first}`")
+            }
+            EditTarget::InsertBefore(s) => {
+                let first: String = s.lines().next().unwrap_or("").trim().chars().take(36).collect();
+                format!("@@BEFORE `{first}`")
+            }
+            EditTarget::Sub { old, replace_all } => {
+                let kw = if *replace_all { "@@SUB*" } else { "@@SUB" };
+                let short: String = old.chars().take(36).collect();
+                format!("{kw} `{short}`")
+            }
+            EditTarget::Regex { pattern, replace_all } => {
+                let kw = if *replace_all { "@@REGEX*" } else { "@@REGEX" };
+                let short: String = pattern.chars().take(36).collect();
+                format!("{kw} `{short}`")
+            }
+            EditTarget::LineRange { start, end } => format!("@@LINE {start}-{end}"),
+            EditTarget::Dedup { .. } => "@@DEDUP".into(),
+            EditTarget::Sort { .. } => "@@SORT".into(),
+            EditTarget::Trim { .. } => "@@TRIM".into(),
+            EditTarget::Wrap { .. } => "@@WRAP".into(),
+            EditTarget::Format(_) => "@@FMT".into(),
+            EditTarget::Case { .. } => "@@CASE".into(),
+        };
+        out.push_str(&format!("  - Block #{}{mark}: {desc}\n", idx + 1));
+    }
+    out
+}
+
 /// Builds one compact combined error report for multiple failing operations in a patch
 pub fn build_multi_error_context_for_fix(
     project_root: &Path,
-    failed_items: &[(String, String, usize)], // (rel_path, err_msg, total_blocks_in_op)
+    failed_items: &[(String, String, usize, Option<PatchOp>)],
     other_valid_ops: usize,
 ) -> String {
     let total_failed = failed_items.len();
@@ -1375,16 +1430,18 @@ pub fn build_multi_error_context_for_fix(
         "{total_failed} operation(s) failed in the patch ({other_valid_ops} other operation(s) are already valid — do NOT repeat them):\n\n"
     );
 
-    for (idx, (rel_path, err_msg, total_blocks)) in failed_items.iter().enumerate() {
+    for (idx, (rel_path, err_msg, total_blocks, op)) in failed_items.iter().enumerate() {
         out.push_str(&format!(
             "--- ERROR {}/{total_failed}: `{rel_path}` ---\n",
             idx + 1
         ));
         out.push_str(&build_smart_error_context(project_root, rel_path, err_msg));
+        let failing_b = extract_failing_block_idx(err_msg);
+        out.push_str(&summarize_op_blocks(op.as_ref(), failing_b));
         if *total_blocks > 1 {
-            if let Some(bi) = extract_failing_block_idx(err_msg) {
+            if let Some(bi) = failing_b {
                 out.push_str(&format!(
-                    "(Only Block #{} of {total_blocks} failed in `{rel_path}` — you may output ONLY a single-block @@EDIT for Block #{}.)\n",
+                    "(Only Block #{} of {total_blocks} failed in `{rel_path}` — output ONLY a single-block @@EDIT for Block #{}, or output all blocks for `{rel_path}` if you want to replace/consolidate them.)\n",
                     bi + 1,
                     bi + 1
                 ));
@@ -1406,20 +1463,23 @@ pub fn build_smart_error_context_for_fix(
     err_msg: &str,
     total_blocks_in_op: usize,
     other_valid_ops: usize,
+    current_op: Option<&PatchOp>,
 ) -> String {
     let mut base = build_smart_error_context(project_root, rel_path, err_msg);
     let failing_b = extract_failing_block_idx(err_msg);
+    base.push_str(&summarize_op_blocks(current_op, failing_b));
 
     let scope_note = if total_blocks_in_op > 1 {
         if let Some(bi) = failing_b {
             format!(
-                "\n[AiPatch Fix Mode]: Only Block #{} failed ({} other block(s) in `{}` and {} other file(s) are already valid). Reply with ONLY a single-block @@EDIT {} fixing Block #{} — do NOT repeat other blocks or files.\n",
+                "\n[AiPatch Fix Mode]: Only Block #{} failed ({} other block(s) in `{}` and {} other file(s) are already valid). Reply with ONLY a single-block @@EDIT {} fixing Block #{} (or output all blocks for `{}` to replace/consolidate them) — do NOT repeat other files.\n",
                 bi + 1,
                 total_blocks_in_op - 1,
                 rel_path,
                 other_valid_ops,
                 rel_path,
-                bi + 1
+                bi + 1,
+                rel_path
             )
         } else {
             format!(
@@ -1605,16 +1665,27 @@ fn apply_blocks_in_memory(
 
     // 1. Apply @@LINE edits in descending order (bottom to top)
     if !line_blocks.is_empty() {
-        line_blocks.sort_by(|a, b| b.1.cmp(&a.1));
+        line_blocks.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| b.0.cmp(&a.0))
+        });
         for w in line_blocks.windows(2) {
             if w[1].2 >= w[0].1 {
+                // Report the higher-numbered block as failing so Fix Mode targets the newer conflicting block clearly
+                let (failed, other) = if w[0].0 > w[1].0 {
+                    (w[0], w[1])
+                } else {
+                    (w[1], w[0])
+                };
                 return Err(format!(
-                    "Block #{} ('@@LINE {}-{}'): Overlapping @@LINE ranges with {}-{}.",
-                    w[0].0 + 1,
-                    w[0].1,
-                    w[0].2,
-                    w[1].1,
-                    w[1].2
+                    "Block #{} ('@@LINE {}-{}'): Overlapping @@LINE range with Block #{} ('@@LINE {}-{}') in the same @@EDIT.",
+                    failed.0 + 1,
+                    failed.1,
+                    failed.2,
+                    other.0 + 1,
+                    other.1,
+                    other.2
                 ));
             }
         }
@@ -2892,6 +2963,54 @@ brand new
         assert!(!plan3.has_errors);
         apply_plan(&plan3, p3, &dir, &cfg).unwrap();
         assert!(fs::read_to_string(&json_file).unwrap().contains("{\n  \"a\": 1,"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overlapping_line_error_cites_both_blocks_and_error_context_lists_sibling_blocks() {
+        let dir = temp_test_dir("overlap_diag");
+        let mut lines = String::new();
+        for i in 1..=20 {
+            lines.push_str(&format!("line {i}\n"));
+        }
+        fs::write(dir.join("README.md"), &lines).unwrap();
+
+        let patch = [
+            "@@EDIT README.md",
+            "@@LINE 15-16",
+            "@@WITH",
+            "new 15-16",
+            "@@LINE 15-15",
+            "@@WITH",
+            "new 15",
+            "@@END",
+        ]
+        .join("\n");
+
+        let doc = parse_patch(&patch, true).unwrap();
+        let cfg = AppConfig::default();
+        let plan = build_plan(&doc, &dir, &cfg);
+        assert!(plan.has_errors);
+
+        let err = match &plan.previews[0].status {
+            OpStatus::Error(e) => e.clone(),
+            _ => panic!("Expected overlap error"),
+        };
+        assert!(err.contains("Block #2 ('@@LINE 15-15')"), "Err: {err}");
+        assert!(err.contains("with Block #1 ('@@LINE 15-16')"), "Err: {err}");
+
+        let ctx = build_smart_error_context_for_fix(
+            &dir,
+            "README.md",
+            &err,
+            2,
+            0,
+            doc.operations.first(),
+        );
+        assert!(ctx.contains("Current blocks in `@@EDIT README.md`:"));
+        assert!(ctx.contains("Block #1: @@LINE 15-16"));
+        assert!(ctx.contains("Block #2 [FAILED]: @@LINE 15-15"));
 
         let _ = fs::remove_dir_all(&dir);
     }
