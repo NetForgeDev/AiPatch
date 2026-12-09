@@ -217,8 +217,20 @@ impl AiPatchApp {
                             || t == "@@BEFORE"
                             || t == "@@WITH"
                             || t == "@@..."
+                            || t == "@@DEDUP"
+                            || t.starts_with("@@DEDUP ")
+                            || t == "@@SORT"
+                            || t.starts_with("@@SORT ")
+                            || t == "@@TRIM"
+                            || t.starts_with("@@TRIM ")
+                            || t.starts_with("@@WRAP ")
+                            || t.starts_with("@@WRAP:")
+                            || t.starts_with("@@FMT ")
+                            || t.starts_with("@@CASE ")
                             || t.starts_with("@@SUB ")
                             || t.starts_with("@@SUB* ")
+                            || t.starts_with("@@REGEX ")
+                            || t.starts_with("@@REGEX* ")
                             || t.starts_with("@@LINE ")
                             || t.starts_with("@@FROM ")
                         {

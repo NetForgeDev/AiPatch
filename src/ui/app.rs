@@ -247,6 +247,7 @@ pub struct AiPatchApp {
     pub(super) ignore_folders_text: String,
     pub(super) ignore_files_text: String,
 
+
     // Clone Repository dialog state
     show_clone_dialog: bool,
     git_available: Option<bool>,
@@ -810,7 +811,7 @@ impl AiPatchApp {
         }
     }
 
-    fn get_clipboard_text(&mut self) -> Option<String> {
+    pub(super) fn get_clipboard_text(&mut self) -> Option<String> {
         if self.clipboard.is_none() {
             self.clipboard = arboard::Clipboard::new().ok();
         }
@@ -1226,6 +1227,7 @@ impl AiPatchApp {
             ctx.request_repaint();
         });
     }
+
 
     fn render_sidebar(&mut self, ctx: &egui::Context, p: &FluentPalette) {
         egui::SidePanel::left("fluent_nav_rail")

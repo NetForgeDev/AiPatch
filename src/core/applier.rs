@@ -1,7 +1,10 @@
 use crate::config::AppConfig;
 use crate::core::backup::{self, BackupRecord, OperationRecord};
-use crate::core::model::{EditBlock, EditTarget, FindPattern, PatchDocument, PatchOp};
+use crate::core::model::{
+    EditBlock, EditTarget, FindPattern, FormatMode, PatchDocument, PatchOp, TrimMode,
+};
 use crate::core::parser;
+use crate::core::transforms;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -613,13 +616,17 @@ fn preview_edit(
         });
     }
 
+    // Respect explicit @@FMT lf / @@FMT crlf overrides when choosing final line endings
+    let explicit_crlf = resolved_blocks.iter().rev().find_map(|b| match b.target {
+        EditTarget::Format(FormatMode::Crlf) => Some(true),
+        EditTarget::Format(FormatMode::Lf) => Some(false),
+        _ => None,
+    });
+    let target_crlf = explicit_crlf.unwrap_or(was_crlf);
+
     match apply_blocks_in_memory(&old_lf, &resolved_blocks, cfg.enable_fuzzy_matching) {
         Ok((new_lf, strategies)) => {
-            let final_content = if was_crlf {
-                new_lf.replace('\n', "\r\n")
-            } else {
-                new_lf.clone()
-            };
+            let final_content = transforms::convert_line_endings(&new_lf, target_crlf);
             let diff = compute_diff(&old_lf, &new_lf);
             let added = diff.iter().filter(|l| matches!(l, DiffLine::Added(_))).count();
             let removed = diff.iter().filter(|l| matches!(l, DiffLine::Removed(_))).count();
@@ -1650,10 +1657,17 @@ fn apply_blocks_in_memory(
             EditTarget::Find(FindPattern::Exact(s))
             | EditTarget::InsertAfter(s)
             | EditTarget::InsertBefore(s)
-            | EditTarget::Sub { old: s, .. } => s.lines().next().unwrap_or("").trim(),
+            | EditTarget::Sub { old: s, .. }
+            | EditTarget::Regex { pattern: s, .. } => s.lines().next().unwrap_or("").trim(),
             EditTarget::Find(FindPattern::Range { start, .. }) => {
                 start.lines().next().unwrap_or("").trim()
             }
+            EditTarget::Dedup { .. } => "@@DEDUP",
+            EditTarget::Sort { .. } => "@@SORT",
+            EditTarget::Trim { .. } => "@@TRIM",
+            EditTarget::Wrap { .. } => "@@WRAP",
+            EditTarget::Format(_) => "@@FMT",
+            EditTarget::Case { .. } => "@@CASE",
             EditTarget::LineRange { .. } => "",
         };
         let short_hint: String = preview_hint.chars().take(48).collect();
@@ -1693,6 +1707,103 @@ fn apply_blocks_in_memory(
                         .map_err(|e| format!("Block #{block_no} ('{short_hint}'): {e}"))?;
                 content = updated;
                 strategies.push(strat);
+            }
+            EditTarget::Regex {
+                pattern,
+                replace_all,
+            } => {
+                let (updated, count) =
+                    transforms::regex_replace(&content, pattern, replacement, *replace_all, false)
+                        .map_err(|e| format!("Block #{block_no} ('{short_hint}'): {e}"))?;
+                if count == 0 {
+                    let kw = if *replace_all { "@@REGEX*" } else { "@@REGEX" };
+                    return Err(format!(
+                        "Block #{block_no} ('{short_hint}'): {kw} pattern matched 0 places."
+                    ));
+                }
+                if !*replace_all && count > 1 {
+                    return Err(format!(
+                        "Block #{block_no} ('{short_hint}'): Ambiguous @@REGEX matched {count} places. Make pattern more specific or use @@REGEX* to replace all."
+                    ));
+                }
+                content = updated;
+                strategies.push(if *replace_all { "RegexAll" } else { "Regex" });
+            }
+            EditTarget::Dedup {
+                case_insensitive,
+                line_range,
+            } => {
+                let ci = *case_insensitive;
+                content = transforms::apply_to_line_range(&content, *line_range, |s| {
+                    transforms::dedup_lines(s, ci)
+                })
+                .map_err(|e| format!("Block #{block_no} ('@@DEDUP'): {e}"))?;
+                strategies.push(if ci { "Dedup(i)" } else { "Dedup" });
+            }
+            EditTarget::Sort { mode, line_range } => {
+                let m = *mode;
+                content = transforms::apply_to_line_range(&content, *line_range, |s| {
+                    transforms::sort_lines(s, m)
+                })
+                .map_err(|e| format!("Block #{block_no} ('@@SORT'): {e}"))?;
+                strategies.push("Sort");
+            }
+            EditTarget::Trim { mode, line_range } => {
+                let m = *mode;
+                content = transforms::apply_to_line_range(&content, *line_range, |s| match m {
+                    TrimMode::Default => transforms::trim_lines(s, false, true, true),
+                    TrimMode::Both => transforms::trim_lines(s, true, true, false),
+                    TrimMode::EmptyOnly => transforms::remove_empty_lines(s),
+                })
+                .map_err(|e| format!("Block #{block_no} ('@@TRIM'): {e}"))?;
+                strategies.push("Trim");
+            }
+            EditTarget::Wrap {
+                prefix,
+                suffix,
+                line_range,
+            } => {
+                content = transforms::apply_to_line_range(&content, *line_range, |s| {
+                    transforms::add_prefix_suffix(s, prefix, suffix, true)
+                })
+                .map_err(|e| format!("Block #{block_no} ('@@WRAP'): {e}"))?;
+                strategies.push("Wrap");
+            }
+            EditTarget::Format(fmt) => match fmt {
+                FormatMode::JsonPretty => {
+                    let had_nl = content.ends_with('\n');
+                    let mut formatted = transforms::format_json(&content, true)
+                        .map_err(|e| format!("Block #{block_no} ('@@FMT json'): {e}"))?;
+                    if had_nl {
+                        formatted.push('\n');
+                    }
+                    content = formatted;
+                    strategies.push("FmtJSON");
+                }
+                FormatMode::JsonMinify => {
+                    let had_nl = content.ends_with('\n');
+                    let mut formatted = transforms::format_json(&content, false)
+                        .map_err(|e| format!("Block #{block_no} ('@@FMT json-min'): {e}"))?;
+                    if had_nl {
+                        formatted.push('\n');
+                    }
+                    content = formatted;
+                    strategies.push("FmtJSONMin");
+                }
+                FormatMode::Lf => {
+                    strategies.push("FmtLF");
+                }
+                FormatMode::Crlf => {
+                    strategies.push("FmtCRLF");
+                }
+            },
+            EditTarget::Case { mode, line_range } => {
+                let m = *mode;
+                content = transforms::apply_to_line_range(&content, *line_range, |s| {
+                    transforms::convert_case(s, m)
+                })
+                .map_err(|e| format!("Block #{block_no} ('@@CASE'): {e}"))?;
+                strategies.push("Case");
             }
             EditTarget::LineRange { .. } => {}
         }
@@ -2721,5 +2832,67 @@ brand new
         assert_eq!(remapped.len(), 1);
         assert_eq!(remapped[0].op_idx, 0);
         assert_eq!(remapped[0].path, "c.rs");
+    }
+
+    #[test]
+    fn transform_directives_regex_dedup_sort_trim_apply_end_to_end() {
+        let dir = temp_test_dir("transforms_e2e");
+        let file = dir.join("items.txt");
+        fs::write(&file, "px(30)  \npx(10)\npx(30)  \n\n\npx(20)\n").unwrap();
+
+        let patch = [
+            "@@EDIT items.txt",
+            "@@TRIM",
+            "@@REGEX* px\\((\\d+)\\) @@> scaled($1)",
+            "@@DEDUP",
+            "@@SORT",
+            "@@END",
+        ]
+        .join("\n");
+
+        let doc = parse_patch(&patch, true).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.enable_backup_undo = false;
+
+        let plan = build_plan(&doc, &dir, &cfg);
+        assert!(!plan.has_errors, "Errors: {:?}", plan.previews);
+        apply_plan(&plan, &patch, &dir, &cfg).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "\nscaled(10)\nscaled(20)\nscaled(30)\n"
+        );
+
+        // Test @@TRIM empty, @@WRAP (prefix+suffix & suffix-only), @@CASE snake, @@FMT json & crlf
+        let list_file = dir.join("names.txt");
+        fs::write(&list_file, "fooBar\n\nbarBaz\n").unwrap();
+        let p2 = [
+            "@@EDIT names.txt",
+            "@@TRIM empty",
+            "@@CASE snake",
+            "@@WRAP \" @@> \",",
+            "@@FMT crlf",
+            "@@END",
+        ]
+        .join("\n");
+        let doc2 = parse_patch(&p2, true).unwrap();
+        let plan2 = build_plan(&doc2, &dir, &cfg);
+        assert!(!plan2.has_errors, "Errors: {:?}", plan2.previews);
+        apply_plan(&plan2, &p2, &dir, &cfg).unwrap();
+        assert_eq!(
+            fs::read_to_string(&list_file).unwrap(),
+            "\"foo_bar\",\r\n\"bar_baz\",\r\n"
+        );
+
+        let json_file = dir.join("data.json");
+        fs::write(&json_file, "{\"b\":2,\"a\":1}\n").unwrap();
+        let p3 = "@@EDIT data.json\n@@FMT json\n@@END";
+        let doc3 = parse_patch(p3, true).unwrap();
+        let plan3 = build_plan(&doc3, &dir, &cfg);
+        assert!(!plan3.has_errors);
+        apply_plan(&plan3, p3, &dir, &cfg).unwrap();
+        assert!(fs::read_to_string(&json_file).unwrap().contains("{\n  \"a\": 1,"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

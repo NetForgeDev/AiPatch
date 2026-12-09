@@ -20,6 +20,7 @@ Guidance for AI coding agents working in `NetForgeDev/AiPatch` (portable Windows
 - `src/core/backup.rs` — Project-scoped snapshots & Undo under `{data_dir}/backups/`.
 - `src/core/packer.rs` — Background project scanner, tree builder, advanced filter (`matches_pack_filter`), multi-language `Outline Only` extractor.
 - `src/core/git.rs` — Universal Git repo cloner (hidden console `CREATE_NO_WINDOW`, flag-injection guard).
+- `src/core/transforms.rs` — Pure-Rust text transformation engine powering bulk `@@` protocol directives (`@@REGEX`/`@@REGEX*`, `@@DEDUP`, `@@SORT`, `@@TRIM`, `@@WRAP`, `@@FMT`, `@@CASE`).
 - `src/ui/theme.rs` — Windows 11 Fluent Design 2 Dark/Light palette (7 accents), custom checkboxes/toggles/sliders/icons, right-click `attach_text_context_menu`.
 - `src/ui/app.rs` — Core `AiPatchApp` state, clipboard watcher, background worker channel, native `win32_focus`, sidebar, top bar, Recent Projects popover, Clone dialog, floating toast.
 - `src/ui/*_tab.rs` — Modular tabs: `patch_tab`, `pack_tab`, `prompt_tab`, `history_tab`, `settings_tab`, `about_tab`.

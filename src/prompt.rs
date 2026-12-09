@@ -17,6 +17,8 @@ PROTOCOL:
 
 (For tiny single-line edits like changing a number, version, string, or renaming an identifier without repeating surrounding lines, use @@SUB old @@> new for a unique match or @@SUB* old @@> new to replace all occurrences in the file.)
 
+(For bulk text transforms inside @@EDIT without rewriting lines: @@REGEX[ *] pat @@> rep ($1/$2 groups), @@DEDUP [i] [start-end], @@SORT [asc|desc|num|len|rev] [i] [start-end], @@TRIM [both|empty] [start-end], @@WRAP[:start-end] prefix @@> suffix, @@FMT json|json-min|lf|crlf, or @@CASE upper|lower|title|snake|camel|pascal [start-end].)
+
 (For pure insertions without modifying/deleting existing lines, replace @@FIND with @@AFTER or @@BEFORE — put 1-2 unique anchor lines there and ONLY the new lines in @@WITH.)
 
 (Alternative when user provided line numbers in the current turn:)

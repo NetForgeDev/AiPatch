@@ -248,6 +248,10 @@ impl AiPatchApp {
                         "@@FROM path[:L1-L2]",
                         "Inside @@WITH/@@NEW: insert code from same (:L1-L2) or another file",
                     ),
+                    (
+                        "@@REGEX* / @@DEDUP / @@SORT / @@TRIM / @@WRAP / @@FMT / @@CASE",
+                        "Zero-token bulk text transforms inside @@EDIT (optional line ranges supported)",
+                    ),
                 ];
                 for (cmd, desc) in rows {
                     ui.horizontal(|ui| {

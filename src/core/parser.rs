@@ -1,4 +1,7 @@
-use crate::core::model::{EditBlock, EditTarget, FindPattern, ParseError, PatchDocument, PatchOp};
+use crate::core::model::{
+    EditBlock, EditTarget, FindPattern, FormatMode, ParseError, PatchDocument, PatchOp, TrimMode,
+};
+use crate::core::transforms::{CaseMode, SortMode};
 
 /// Fast clipboard check to detect valid @@ patches without false positives on normal text
 pub fn is_likely_patch(input: &str) -> bool {
@@ -198,6 +201,159 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                         replacement: new,
                     });
                     i += 1;
+                } else if cur.starts_with("@@REGEX* ") || cur.starts_with("@@REGEX ") {
+                    let raw_line = lines[i].trim_start();
+                    let (replace_all, rest) = if let Some(r) = raw_line.strip_prefix("@@REGEX* ") {
+                        (true, r)
+                    } else {
+                        (false, raw_line.strip_prefix("@@REGEX ").unwrap_or(""))
+                    };
+                    let (pattern, replacement) = parse_sub_pair(rest, cur_line_no)?;
+                    if block_lazy_placeholders {
+                        check_lazy_placeholder(&replacement, cur_line_no, &path)?;
+                    }
+                    blocks.push(EditBlock {
+                        target: EditTarget::Regex {
+                            pattern,
+                            replace_all,
+                        },
+                        replacement,
+                    });
+                    i += 1;
+                } else if cur == "@@DEDUP" || cur.starts_with("@@DEDUP ") {
+                    let arg = cur.strip_prefix("@@DEDUP").unwrap_or("").trim();
+                    let mut case_insensitive = false;
+                    let mut line_range = None;
+                    for tok in arg.split_whitespace() {
+                        if tok.eq_ignore_ascii_case("i") {
+                            case_insensitive = true;
+                        } else {
+                            line_range = Some(parse_line_range(tok, cur_line_no)?);
+                        }
+                    }
+                    blocks.push(EditBlock {
+                        target: EditTarget::Dedup {
+                            case_insensitive,
+                            line_range,
+                        },
+                        replacement: String::new(),
+                    });
+                    i += 1;
+                } else if cur == "@@SORT" || cur.starts_with("@@SORT ") {
+                    let arg = cur.strip_prefix("@@SORT").unwrap_or("").trim();
+                    let mut kind = "asc";
+                    let mut ignore_case = false;
+                    let mut line_range = None;
+                    for tok in arg.split_whitespace() {
+                        match tok.to_lowercase().as_str() {
+                            "asc" => kind = "asc",
+                            "desc" => kind = "desc",
+                            "num" => kind = "num",
+                            "len" => kind = "len",
+                            "rev" => kind = "rev",
+                            "i" => ignore_case = true,
+                            _ => line_range = Some(parse_line_range(tok, cur_line_no)?),
+                        }
+                    }
+                    let mode = match (kind, ignore_case) {
+                        ("asc", false) => SortMode::Asc,
+                        ("asc", true) => SortMode::AscIgnoreCase,
+                        ("desc", false) => SortMode::Desc,
+                        ("desc", true) => SortMode::DescIgnoreCase,
+                        ("num", _) => SortMode::Numeric,
+                        ("len", _) => SortMode::LengthAsc,
+                        _ => SortMode::Reverse,
+                    };
+                    blocks.push(EditBlock {
+                        target: EditTarget::Sort { mode, line_range },
+                        replacement: String::new(),
+                    });
+                    i += 1;
+                } else if cur == "@@TRIM" || cur.starts_with("@@TRIM ") {
+                    let arg = cur.strip_prefix("@@TRIM").unwrap_or("").trim();
+                    let mut mode = TrimMode::Default;
+                    let mut line_range = None;
+                    for tok in arg.split_whitespace() {
+                        match tok.to_lowercase().as_str() {
+                            "both" => mode = TrimMode::Both,
+                            "empty" => mode = TrimMode::EmptyOnly,
+                            "default" => mode = TrimMode::Default,
+                            _ => line_range = Some(parse_line_range(tok, cur_line_no)?),
+                        }
+                    }
+                    blocks.push(EditBlock {
+                        target: EditTarget::Trim { mode, line_range },
+                        replacement: String::new(),
+                    });
+                    i += 1;
+                } else if cur.starts_with("@@WRAP ") || cur.starts_with("@@WRAP:") {
+                    let raw_line = lines[i].trim_start();
+                    let (line_range, rest) = if let Some(after_colon) = raw_line.strip_prefix("@@WRAP:") {
+                        let Some((range_tok, pair_rest)) = after_colon.split_once(' ') else {
+                            return Err(ParseError {
+                                line: cur_line_no,
+                                message: "Invalid @@WRAP syntax. Expected: @@WRAP[:start-end] prefix @@> suffix".into(),
+                            });
+                        };
+                        (Some(parse_line_range(range_tok, cur_line_no)?), pair_rest)
+                    } else {
+                        (None, raw_line.strip_prefix("@@WRAP ").unwrap_or(""))
+                    };
+                    let (prefix, suffix) = parse_wrap_pair(rest, cur_line_no)?;
+                    blocks.push(EditBlock {
+                        target: EditTarget::Wrap {
+                            prefix,
+                            suffix,
+                            line_range,
+                        },
+                        replacement: String::new(),
+                    });
+                    i += 1;
+                } else if let Some(fmt_arg) = cur.strip_prefix("@@FMT ") {
+                    let mode = match fmt_arg.trim().to_lowercase().as_str() {
+                        "json" => FormatMode::JsonPretty,
+                        "json-min" => FormatMode::JsonMinify,
+                        "lf" => FormatMode::Lf,
+                        "crlf" => FormatMode::Crlf,
+                        other => {
+                            return Err(ParseError {
+                                line: cur_line_no,
+                                message: format!(
+                                    "Unknown @@FMT mode '{other}'. Expected: json, json-min, lf, or crlf."
+                                ),
+                            });
+                        }
+                    };
+                    blocks.push(EditBlock {
+                        target: EditTarget::Format(mode),
+                        replacement: String::new(),
+                    });
+                    i += 1;
+                } else if let Some(case_arg) = cur.strip_prefix("@@CASE ") {
+                    let mut mode: Option<CaseMode> = None;
+                    let mut line_range = None;
+                    for tok in case_arg.split_whitespace() {
+                        match tok.to_lowercase().as_str() {
+                            "upper" => mode = Some(CaseMode::Upper),
+                            "lower" => mode = Some(CaseMode::Lower),
+                            "title" => mode = Some(CaseMode::Title),
+                            "snake" => mode = Some(CaseMode::Snake),
+                            "camel" => mode = Some(CaseMode::Camel),
+                            "pascal" => mode = Some(CaseMode::Pascal),
+                            _ => line_range = Some(parse_line_range(tok, cur_line_no)?),
+                        }
+                    }
+                    let Some(mode) = mode else {
+                        return Err(ParseError {
+                            line: cur_line_no,
+                            message: "Invalid @@CASE syntax. Expected: @@CASE upper|lower|title|snake|camel|pascal [start-end]".into(),
+                        });
+                    };
+                    blocks.push(EditBlock {
+                        target: EditTarget::Case { mode, line_range },
+                        replacement: String::new(),
+                    });
+                    i += 1;
                 } else if let Some(range_str) = cur.strip_prefix("@@LINE ") {
                     let (start, end) = parse_line_range(range_str, cur_line_no)?;
                     i += 1;
@@ -310,9 +466,21 @@ fn is_edit_sub_directive(trimmed: &str) -> bool {
     trimmed == "@@FIND"
         || trimmed == "@@AFTER"
         || trimmed == "@@BEFORE"
+        || trimmed == "@@DEDUP"
+        || trimmed.starts_with("@@DEDUP ")
+        || trimmed == "@@SORT"
+        || trimmed.starts_with("@@SORT ")
+        || trimmed == "@@TRIM"
+        || trimmed.starts_with("@@TRIM ")
+        || trimmed.starts_with("@@WRAP ")
+        || trimmed.starts_with("@@WRAP:")
+        || trimmed.starts_with("@@FMT ")
+        || trimmed.starts_with("@@CASE ")
         || trimmed.starts_with("@@LINE ")
         || trimmed.starts_with("@@SUB ")
         || trimmed.starts_with("@@SUB* ")
+        || trimmed.starts_with("@@REGEX ")
+        || trimmed.starts_with("@@REGEX* ")
 }
 
 fn next_non_empty_line<'a>(lines: &'a [&'a str], mut idx: usize) -> Option<(usize, &'a str)> {
@@ -357,13 +525,7 @@ fn collect_with_lines(lines: &[&str], i: &mut usize) -> (String, bool) {
             *i += 1;
             return (with_lines.join("\n"), true);
         }
-        if t == "@@FIND"
-            || t == "@@AFTER"
-            || t == "@@BEFORE"
-            || t.starts_with("@@SUB ")
-            || t.starts_with("@@SUB* ")
-            || t.starts_with("@@LINE ")
-        {
+        if is_edit_sub_directive(t) {
             return (with_lines.join("\n"), false);
         }
         with_lines.push(unescape_directive_line(lines[*i]));
@@ -472,8 +634,20 @@ fn unescape_directive_line(line: &str) -> String {
             || after_slash.starts_with("DEL ")
             || after_slash.starts_with("MOV ")
             || after_slash.starts_with("CPY ")
+            || after_slash == "DEDUP"
+            || after_slash.starts_with("DEDUP ")
+            || after_slash == "SORT"
+            || after_slash.starts_with("SORT ")
+            || after_slash == "TRIM"
+            || after_slash.starts_with("TRIM ")
+            || after_slash.starts_with("WRAP ")
+            || after_slash.starts_with("WRAP:")
+            || after_slash.starts_with("FMT ")
+            || after_slash.starts_with("CASE ")
             || after_slash.starts_with("SUB ")
-            || after_slash.starts_with("SUB* ");
+            || after_slash.starts_with("SUB* ")
+            || after_slash.starts_with("REGEX ")
+            || after_slash.starts_with("REGEX* ");
         if is_keyword {
             let leading_len = line.len() - trimmed.len();
             let mut out = String::with_capacity(line.len() - 1);
@@ -510,6 +684,35 @@ fn parse_sub_pair(rest: &str, line_no: usize) -> Result<(String, String), ParseE
         });
     }
     Ok((old, new))
+}
+
+fn parse_wrap_pair(rest: &str, line_no: usize) -> Result<(String, String), ParseError> {
+    let trimmed_end = rest.trim_end_matches('\r');
+    let (prefix, suffix) = if let Some((l, r)) = trimmed_end.split_once(" @@> ") {
+        (l.to_string(), r.to_string())
+    } else if let Some(l) = trimmed_end.strip_suffix(" @@>") {
+        (l.to_string(), String::new())
+    } else if let Some(r) = trimmed_end.strip_prefix("@@> ") {
+        (String::new(), r.to_string())
+    } else if let Some((l, r)) = trimmed_end.split_once("@@>") {
+        (
+            l.strip_suffix(' ').unwrap_or(l).to_string(),
+            r.strip_prefix(' ').unwrap_or(r).to_string(),
+        )
+    } else {
+        return Err(ParseError {
+            line: line_no,
+            message: "Invalid @@WRAP syntax. Expected: @@WRAP[:start-end] prefix @@> suffix".into(),
+        });
+    };
+
+    if prefix.is_empty() && suffix.is_empty() {
+        return Err(ParseError {
+            line: line_no,
+            message: "@@WRAP must specify at least a prefix or a suffix.".into(),
+        });
+    }
+    Ok((prefix, suffix))
 }
 
 fn parse_copy_source(raw: &str, line_no: usize) -> Result<(String, Option<(usize, usize)>), ParseError> {
@@ -679,6 +882,99 @@ pub fn serialize_patch(doc: &PatchDocument) -> String {
                                 out.push(format!("{kw} {old} @@> {}", b.replacement));
                             }
                         }
+                        EditTarget::Regex {
+                            pattern,
+                            replace_all,
+                        } => {
+                            let kw = if *replace_all { "@@REGEX*" } else { "@@REGEX" };
+                            if b.replacement.is_empty() {
+                                out.push(format!("{kw} {pattern} @@>"));
+                            } else {
+                                out.push(format!("{kw} {pattern} @@> {}", b.replacement));
+                            }
+                        }
+                        EditTarget::Dedup {
+                            case_insensitive,
+                            line_range,
+                        } => {
+                            let mut s = String::from("@@DEDUP");
+                            if *case_insensitive {
+                                s.push_str(" i");
+                            }
+                            if let Some((a, b)) = line_range {
+                                s.push_str(&format!(" {a}-{b}"));
+                            }
+                            out.push(s);
+                        }
+                        EditTarget::Sort { mode, line_range } => {
+                            let mut s = String::from("@@SORT");
+                            match mode {
+                                SortMode::Asc => {}
+                                SortMode::AscIgnoreCase => s.push_str(" i"),
+                                SortMode::Desc => s.push_str(" desc"),
+                                SortMode::DescIgnoreCase => s.push_str(" desc i"),
+                                SortMode::Numeric => s.push_str(" num"),
+                                SortMode::LengthAsc => s.push_str(" len"),
+                                SortMode::Reverse => s.push_str(" rev"),
+                            }
+                            if let Some((a, b)) = line_range {
+                                s.push_str(&format!(" {a}-{b}"));
+                            }
+                            out.push(s);
+                        }
+                        EditTarget::Trim { mode, line_range } => {
+                            let mut s = String::from("@@TRIM");
+                            match mode {
+                                TrimMode::Default => {}
+                                TrimMode::Both => s.push_str(" both"),
+                                TrimMode::EmptyOnly => s.push_str(" empty"),
+                            }
+                            if let Some((a, b)) = line_range {
+                                s.push_str(&format!(" {a}-{b}"));
+                            }
+                            out.push(s);
+                        }
+                        EditTarget::Wrap {
+                            prefix,
+                            suffix,
+                            line_range,
+                        } => {
+                            let head = match line_range {
+                                Some((a, b)) => format!("@@WRAP:{a}-{b}"),
+                                None => "@@WRAP".to_string(),
+                            };
+                            if suffix.is_empty() {
+                                out.push(format!("{head} {prefix} @@>"));
+                            } else if prefix.is_empty() {
+                                out.push(format!("{head} @@> {suffix}"));
+                            } else {
+                                out.push(format!("{head} {prefix} @@> {suffix}"));
+                            }
+                        }
+                        EditTarget::Format(fmt) => {
+                            let mode_str = match fmt {
+                                FormatMode::JsonPretty => "json",
+                                FormatMode::JsonMinify => "json-min",
+                                FormatMode::Lf => "lf",
+                                FormatMode::Crlf => "crlf",
+                            };
+                            out.push(format!("@@FMT {mode_str}"));
+                        }
+                        EditTarget::Case { mode, line_range } => {
+                            let mode_str = match mode {
+                                CaseMode::Upper => "upper",
+                                CaseMode::Lower => "lower",
+                                CaseMode::Title => "title",
+                                CaseMode::Snake => "snake",
+                                CaseMode::Camel => "camel",
+                                CaseMode::Pascal => "pascal",
+                            };
+                            let mut s = format!("@@CASE {mode_str}");
+                            if let Some((a, b)) = line_range {
+                                s.push_str(&format!(" {a}-{b}"));
+                            }
+                            out.push(s);
+                        }
                         EditTarget::LineRange { start, end } => {
                             if start == end {
                                 out.push(format!("@@LINE {start}"));
@@ -740,8 +1036,20 @@ fn escape_directive_line(line: &str) -> String {
             || after_at.starts_with("DEL ")
             || after_at.starts_with("MOV ")
             || after_at.starts_with("CPY ")
+            || after_at == "DEDUP"
+            || after_at.starts_with("DEDUP ")
+            || after_at == "SORT"
+            || after_at.starts_with("SORT ")
+            || after_at == "TRIM"
+            || after_at.starts_with("TRIM ")
+            || after_at.starts_with("WRAP ")
+            || after_at.starts_with("WRAP:")
+            || after_at.starts_with("FMT ")
+            || after_at.starts_with("CASE ")
             || after_at.starts_with("SUB ")
-            || after_at.starts_with("SUB* ");
+            || after_at.starts_with("SUB* ")
+            || after_at.starts_with("REGEX ")
+            || after_at.starts_with("REGEX* ");
         if is_keyword {
             let leading = line.len() - trimmed.len();
             let mut out = String::with_capacity(line.len() + 1);
@@ -1047,5 +1355,27 @@ bar();
 
         let err = parse_patch(&input, true).unwrap_err();
         assert!(err.message.contains("outside of an @@EDIT block"));
+    }
+
+    #[test]
+    fn parses_and_serializes_transform_directives() {
+        let input = [
+            "@@EDIT list.txt",
+            "@@REGEX* px\\((\\d+)\\) @@> scaled($1)",
+            "@@DEDUP i 1-10",
+            "@@SORT num 1-10",
+            "@@TRIM empty 1-10",
+            "@@WRAP:2-5 \" @@> \",",
+            "@@WRAP:6-8 @@> ;",
+            "@@CASE snake 1-5",
+            "@@FMT json",
+            "@@END",
+        ]
+        .join("\n");
+
+        let parsed = parse_patch(&input, true).unwrap();
+        let serialized = serialize_patch(&parsed);
+        let reparsed = parse_patch(&serialized, true).unwrap();
+        assert_eq!(parsed.operations, reparsed.operations);
     }
 }

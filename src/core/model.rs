@@ -1,3 +1,23 @@
+use crate::core::transforms::{CaseMode, SortMode};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrimMode {
+    /// Strip trailing spaces and collapse consecutive blank lines
+    Default,
+    /// Strip both leading and trailing whitespace
+    Both,
+    /// Remove all empty and whitespace-only lines
+    EmptyOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatMode {
+    JsonPretty,
+    JsonMinify,
+    Lf,
+    Crlf,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FindPattern {
     /// Exact line sequence match (for small 1-4 line edits)
@@ -15,6 +35,36 @@ pub enum EditTarget {
     InsertBefore(String),
     /// Inline single-line substitution (`@@SUB old @@> new` or `@@SUB* old @@> new` for all occurrences)
     Sub { old: String, replace_all: bool },
+    /// Regex replacement (`@@REGEX pat @@> rep` or `@@REGEX* pat @@> rep`; supports $1/$2 capture groups)
+    Regex { pattern: String, replace_all: bool },
+    /// Remove duplicate lines preserving first-seen order (`@@DEDUP [i] [start-end]`)
+    Dedup {
+        case_insensitive: bool,
+        line_range: Option<(usize, usize)>,
+    },
+    /// Sort lines (`@@SORT [asc|desc|num|len|rev] [i] [start-end]`)
+    Sort {
+        mode: SortMode,
+        line_range: Option<(usize, usize)>,
+    },
+    /// Trim whitespace or remove empty lines (`@@TRIM [both|empty] [start-end]`)
+    Trim {
+        mode: TrimMode,
+        line_range: Option<(usize, usize)>,
+    },
+    /// Wrap non-empty lines with prefix/suffix (`@@WRAP[:start-end] prefix @@> suffix`)
+    Wrap {
+        prefix: String,
+        suffix: String,
+        line_range: Option<(usize, usize)>,
+    },
+    /// Format whole file (`@@FMT json|json-min|lf|crlf`)
+    Format(FormatMode),
+    /// Convert text casing (`@@CASE upper|lower|title|snake|camel|pascal [start-end]`)
+    Case {
+        mode: CaseMode,
+        line_range: Option<(usize, usize)>,
+    },
     /// Inclusive 1-based line range (start..=end)
     LineRange { start: usize, end: usize },
 }
