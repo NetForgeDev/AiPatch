@@ -197,16 +197,17 @@ pub fn append_paths_to_snapshot(
 
     for raw_rel in extra_relative_paths {
         let rel = raw_rel.replace('\\', "/");
-        if !existing.insert(rel.to_lowercase()) {
-            continue;
-        }
         let abs = project_root.join(&rel);
         if !abs.exists() {
-            record.manifest.entries.push(BackupEntry {
-                relative_path: rel,
-                kind: BackupEntryKind::DidNotExist,
-            });
-        } else if abs.is_file() {
+            let target_rel = highest_nonexistent_rel_path(&project_root, &rel);
+            if existing.insert(target_rel.to_lowercase()) {
+                record.manifest.entries.push(BackupEntry {
+                    relative_path: target_rel,
+                    kind: BackupEntryKind::DidNotExist,
+                });
+                changed = true;
+            }
+        } else if abs.is_file() && existing.insert(rel.to_lowercase()) {
             let stored_name = format!("f_ext_{next_idx}.bak");
             fs::copy(&abs, files_dir.join(&stored_name))
                 .map_err(|e| format!("Failed to backup extracted target '{rel}': {e}"))?;
@@ -214,23 +215,31 @@ pub fn append_paths_to_snapshot(
                 relative_path: rel,
                 kind: BackupEntryKind::OriginalFile { stored_name },
             });
-        } else if abs.is_dir() {
-            let stored_name = format!("d_ext_{next_idx}");
-            copy_dir_recursive(&abs, &files_dir.join(&stored_name))
-                .map_err(|e| format!("Failed to backup extracted dir '{rel}': {e}"))?;
-            record.manifest.entries.push(BackupEntry {
-                relative_path: rel,
-                kind: BackupEntryKind::OriginalDir { stored_name },
-            });
+            next_idx += 1;
+            changed = true;
         }
-        next_idx += 1;
-        changed = true;
     }
 
     if changed {
         write_manifest(&record.dir, &record.manifest)?;
     }
     Ok(())
+}
+
+/// Finds the highest non-existent path component under `project_root` so Undo removes newly created parent subfolders cleanly.
+fn highest_nonexistent_rel_path(project_root: &Path, rel_path: &str) -> String {
+    let norm = rel_path.replace('\\', "/");
+    let mut built = String::new();
+    for part in norm.split('/').filter(|s| !s.is_empty()) {
+        if !built.is_empty() {
+            built.push('/');
+        }
+        built.push_str(part);
+        if !project_root.join(&built).exists() {
+            return built;
+        }
+    }
+    norm
 }
 
 fn write_manifest(snap_dir: &Path, manifest: &BackupManifest) -> Result<(), String> {

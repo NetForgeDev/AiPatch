@@ -356,7 +356,7 @@ where
         )
     };
 
-    let mut backup = if cfg.enable_backup_undo && (!touched.is_empty() || has_shell_commands) {
+    let mut backup = if cfg.enable_backup_undo && !op_records.is_empty() {
         Some(backup::create_snapshot(
             cfg,
             project_root,
