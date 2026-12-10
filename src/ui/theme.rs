@@ -711,6 +711,71 @@ fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
         .unwrap_or(s.len())
 }
 
+/// Slices a string safely by 0-based character indices.
+pub fn slice_by_char_range(s: &str, start_c: usize, end_c: usize) -> &str {
+    let b0 = char_to_byte_idx(s, start_c);
+    let b1 = char_to_byte_idx(s, end_c);
+    &s[b0..b1]
+}
+
+/// Preserves a TextEdit's non-empty selection across right-click context-menu focus shifts.
+pub fn read_preserved_selection(
+    ctx: &egui::Context,
+    resp: &egui::Response,
+    text_char_len: usize,
+) -> Option<(usize, usize)> {
+    let mem_id = resp.id.with("ctx_saved_sel");
+    let current = egui::text_edit::TextEditState::load(ctx, resp.id)
+        .and_then(|s| s.cursor.char_range())
+        .map(|r| {
+            let [a, b] = r.sorted_cursors();
+            (a.index.min(text_char_len), b.index.min(text_char_len))
+        });
+
+    if let Some((s, e)) = current {
+        if e > s {
+            ctx.data_mut(|d| d.insert_temp(mem_id, Some((s, e))));
+            return Some((s, e));
+        }
+    }
+
+    // Clear cached selection only on an explicit primary click without a drag selection
+    if resp.clicked() {
+        ctx.data_mut(|d| d.insert_temp::<Option<(usize, usize)>>(mem_id, None));
+        return None;
+    }
+
+    ctx.data(|d| d.get_temp::<Option<(usize, usize)>>(mem_id).flatten())
+        .map(|(s, e)| (s.min(text_char_len), e.min(text_char_len)))
+        .filter(|(s, e)| e > s)
+}
+
+/// Keeps a preserved selection visibly highlighted inside a TextEdit while its context menu is open.
+pub fn restore_text_selection_focus(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    range: (usize, usize),
+) {
+    let mut st = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+        egui::text::CCursor::new(range.0),
+        egui::text::CCursor::new(range.1),
+    )));
+    st.store(ui.ctx(), id);
+    ui.memory_mut(|m| m.request_focus(id));
+}
+
+/// Selects all text inside a TextEdit and focuses it.
+pub fn select_all_in_text_edit(ui: &mut egui::Ui, id: egui::Id, text_char_len: usize) {
+    restore_text_selection_focus(ui, id, (0, text_char_len));
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            id.with("ctx_saved_sel"),
+            (text_char_len > 0).then_some((0, text_char_len)),
+        );
+    });
+}
+
 /// Attaches a standard Windows-style right-click menu (Cut, Copy, Paste, Select All, Clear) to any TextEdit.
 /// Returns `true` if `text` was modified by Cut, Paste, or Clear.
 pub fn attach_text_context_menu(
@@ -719,19 +784,20 @@ pub fn attach_text_context_menu(
     editable: bool,
 ) -> bool {
     let mut modified = false;
+    let total_chars = text.chars().count();
+    let preserved_sel = read_preserved_selection(&resp.ctx, resp, total_chars);
 
     resp.context_menu(|ui| {
         ui.set_min_width(135.0);
 
+        if let Some(range) = preserved_sel {
+            restore_text_selection_focus(ui, resp.id, range);
+        }
+
         let sel_range = egui::text_edit::TextEditState::load(ui.ctx(), resp.id)
             .and_then(|s| s.cursor.char_range());
-        let (sel_start_c, sel_end_c) = sel_range
-            .map(|r| {
-                let [a, b] = r.sorted_cursors();
-                (a.index, b.index)
-            })
-            .unwrap_or((0, 0));
-        let has_selection = sel_end_c > sel_start_c;
+        let (sel_start_c, sel_end_c) = preserved_sel.unwrap_or((0, 0));
+        let has_selection = preserved_sel.is_some();
 
         if ui
             .add_enabled(editable && !text.is_empty(), egui::Button::new("Cut"))
@@ -807,14 +873,7 @@ pub fn attach_text_context_menu(
             .add_enabled(!text.is_empty(), egui::Button::new("Select All"))
             .clicked()
         {
-            let total_chars = text.chars().count();
-            let mut st = egui::text_edit::TextEditState::load(ui.ctx(), resp.id).unwrap_or_default();
-            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(total_chars),
-            )));
-            st.store(ui.ctx(), resp.id);
-            ui.memory_mut(|m| m.request_focus(resp.id));
+            select_all_in_text_edit(ui, resp.id, text.chars().count());
         }
 
         if ui

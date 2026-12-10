@@ -1,10 +1,13 @@
-use crate::config::{AccentPreset, AppConfig, StorageLocation};
-use crate::core::applier::{self, FixTargetSpec, OpStatus, PatchPlan};
+use crate::config::{AccentPreset, AppConfig, ShellKind, StorageLocation};
+use crate::core::applier::{self, ApplyLiveEvent, FixTargetSpec, OpStatus, PatchPlan};
 use crate::core::backup::{self, BackupRecord};
+use crate::core::downloader::{DownloadProgress, TransferControl};
 use crate::core::git::{self, CloneRequest};
-use crate::core::model::{PatchDocument, PatchOp};
+use crate::core::model::{CommandShell, PatchDocument, PatchOp};
+use crate::core::net;
 use crate::core::packer::{self, ProjectFileItem};
 use crate::core::parser;
+use crate::core::runner::{self, CommandOutputChunk, CommandRunConfig, CommandRunResult};
 use crate::prompt::MAGIC_PROMPT;
 use crate::ui::theme::{self, FluentPalette};
 use crate::updater::{self, ReleaseInfo, APP_VERSION};
@@ -12,6 +15,8 @@ use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +24,7 @@ pub(super) enum ActiveTab {
     Patch,
     ContextPack,
     Prompt,
+    Terminal,
     History,
     Settings,
     About,
@@ -141,6 +147,22 @@ pub(super) enum ConfirmAction {
     ResetConfigAndBackups,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TerminalLineKind {
+    Command,
+    Stdout,
+    Stderr,
+    Success,
+    Error,
+    System,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct TerminalLogLine {
+    pub(super) text: String,
+    pub(super) kind: TerminalLineKind,
+}
+
 pub(super) enum BgEvent {
     AppUpdateChecked {
         silent: bool,
@@ -168,6 +190,19 @@ pub(super) enum BgEvent {
         silent_auto_apply: bool,
         remaining_doc: Option<PatchDocument>,
         remapped_fix_targets: Vec<FixTargetSpec>,
+    },
+    ApplyLive(ApplyLiveEvent),
+    ProxyTested(Result<String, String>),
+    TerminalOutput(CommandOutputChunk),
+    TerminalFinished {
+        result: Result<CommandRunResult, String>,
+    },
+    HistoryOpFinished {
+        result: Result<String, String>,
+        history: Vec<BackupRecord>,
+        clear_last_backup: bool,
+        refresh_files: bool,
+        reapply_err: Option<(String, String)>,
     },
 }
 
@@ -205,6 +240,19 @@ pub struct AiPatchApp {
     pub(super) parse_error: Option<String>,
     pub(super) applying_patch: bool,
     pub(super) last_backup: Option<BackupRecord>,
+    pub(super) active_transfer_control: Option<Arc<TransferControl>>,
+    pub(super) active_download: Option<DownloadProgress>,
+    pub(super) download_paused: bool,
+    pub(super) last_apply_errors: Vec<String>,
+
+    // Terminal tab state
+    pub(super) terminal_lines: Vec<TerminalLogLine>,
+    pub(super) terminal_input: String,
+    pub(super) terminal_shell: ShellKind,
+    pub(super) terminal_running: bool,
+    pub(super) terminal_cancel: Option<Arc<AtomicBool>>,
+    pub(super) terminal_auto_scroll: bool,
+    pub(super) terminal_active_cmd: Option<String>,
 
     // Context Pack tab state
     pub(super) project_files: Vec<ProjectFileItem>,
@@ -233,6 +281,7 @@ pub struct AiPatchApp {
     pub(super) expanded_snapshot_id: Option<String>,
     pub(super) history_detail_tab: HistoryDetailTab,
     pub(super) selected_history_op_idx: usize,
+    pub(super) running_history_op: bool,
 
     // About & self-updater state
     pub(super) checking_app_update: bool,
@@ -246,6 +295,9 @@ pub struct AiPatchApp {
     // Settings tab state
     pub(super) ignore_folders_text: String,
     pub(super) ignore_files_text: String,
+    pub(super) testing_proxy: bool,
+    pub(super) proxy_test_status: Option<(String, bool)>,
+    pub(super) show_proxy_password: bool,
 
 
     // Clone Repository dialog state
@@ -361,6 +413,17 @@ impl AiPatchApp {
             parse_error: None,
             applying_patch: false,
             last_backup: None,
+            active_transfer_control: None,
+            active_download: None,
+            download_paused: false,
+            last_apply_errors: Vec::new(),
+            terminal_lines: Vec::new(),
+            terminal_input: String::new(),
+            terminal_shell: ShellKind::PowerShell,
+            terminal_running: false,
+            terminal_cancel: None,
+            terminal_auto_scroll: true,
+            terminal_active_cmd: None,
             project_files: Vec::new(),
             file_filter: initial_filter,
             show_pack_rules: false,
@@ -387,6 +450,9 @@ impl AiPatchApp {
             scroll_to_updater_section: false,
             ignore_folders_text,
             ignore_files_text,
+            testing_proxy: false,
+            proxy_test_status: None,
+            show_proxy_password: false,
             show_clone_dialog: false,
             git_available: None,
             clone_url: String::new(),
@@ -406,6 +472,7 @@ impl AiPatchApp {
             expanded_snapshot_id: None,
             history_detail_tab: HistoryDetailTab::BeforeAfter,
             selected_history_op_idx: 0,
+            running_history_op: false,
         };
 
         // On first launch, silently fetch & apply the latest official PROMPT.md from GitHub (falls back to built-in offline)
@@ -431,8 +498,9 @@ impl AiPatchApp {
             self.last_update_status = "Checking GitHub releases...".into();
         }
         let tx = self.bg_tx.clone();
+        let proxy = self.config.proxy.clone();
         std::thread::spawn(move || {
-            let result = updater::check_app_update();
+            let result = updater::check_app_update(&proxy);
             let _ = tx.send(BgEvent::AppUpdateChecked { silent, result });
             ctx.request_repaint();
         });
@@ -447,10 +515,11 @@ impl AiPatchApp {
         self.update_total_bytes = None;
         self.last_update_status = "Starting download...".into();
         let tx = self.bg_tx.clone();
+        let proxy = self.config.proxy.clone();
         std::thread::spawn(move || {
             let tx_prog = tx.clone();
             let ctx_prog = ctx.clone();
-            let result = updater::download_and_replace_exe(&url, move |downloaded, total| {
+            let result = updater::download_and_replace_exe(&url, &proxy, move |downloaded, total| {
                 let _ = tx_prog.send(BgEvent::AppUpdateProgress { downloaded, total });
                 ctx_prog.request_repaint();
             });
@@ -471,8 +540,9 @@ impl AiPatchApp {
         self.checking_prompt_update = true;
         let current = self.config.active_prompt().to_string();
         let tx = self.bg_tx.clone();
+        let proxy = self.config.proxy.clone();
         std::thread::spawn(move || {
-            let result = updater::check_prompt_update(&current);
+            let result = updater::check_prompt_update(&current, &proxy);
             let _ = tx.send(BgEvent::PromptUpdateChecked {
                 silent,
                 auto_apply_first_run,
@@ -618,6 +688,10 @@ impl AiPatchApp {
                 } => {
                     self.applying_patch = false;
                     self.history_records = history;
+                    self.active_transfer_control = None;
+                    self.active_download = None;
+                    self.download_paused = false;
+                    self.terminal_active_cmd = None;
                     match result {
                         Ok(report) => {
                             if let Some(snap) = report.backup {
@@ -626,6 +700,7 @@ impl AiPatchApp {
                             if self.config.clear_clipboard_after_apply && remaining_doc.is_none() {
                                 let _ = self.set_clipboard_text("");
                             }
+                            self.last_apply_errors = report.errors.clone();
                             if report.errors.is_empty() {
                                 self.excluded_patch_indices.clear();
                                 self.patch_filter.clear();
@@ -684,6 +759,117 @@ impl AiPatchApp {
                             }
                             self.notify(e, true);
                         }
+                    }
+                }
+                BgEvent::ApplyLive(ev) => match ev {
+                    ApplyLiveEvent::DownloadProgress(prog) => {
+                        self.active_download = Some(prog);
+                    }
+                    ApplyLiveEvent::CommandStarted {
+                        command,
+                        shell_label,
+                        cwd,
+                    } => {
+                        let first = command.lines().next().unwrap_or(&command).trim().to_string();
+                        self.terminal_active_cmd = Some(first);
+                        if !self.terminal_lines.is_empty() {
+                            self.push_terminal_line(String::new(), TerminalLineKind::System);
+                        }
+                        self.push_terminal_line(
+                            format!("── [{shell_label}] {cwd} ──"),
+                            TerminalLineKind::System,
+                        );
+                        for line in command.lines() {
+                            self.push_terminal_line(
+                                format!("$ {line}"),
+                                TerminalLineKind::Command,
+                            );
+                        }
+                    }
+                    ApplyLiveEvent::CommandOutput(chunk) => {
+                        self.push_terminal_chunk(chunk);
+                    }
+                    ApplyLiveEvent::CommandFinished {
+                        exit_code,
+                        success,
+                        timed_out,
+                        cancelled,
+                        duration_ms,
+                    } => {
+                        self.terminal_active_cmd = None;
+                        let (msg, kind, _) = format_command_exit(
+                            exit_code,
+                            success,
+                            timed_out,
+                            cancelled,
+                            duration_ms,
+                        );
+                        self.push_terminal_line(msg, kind);
+                    }
+                },
+                BgEvent::ProxyTested(res) => {
+                    self.testing_proxy = false;
+                    match res {
+                        Ok(msg) => {
+                            self.proxy_test_status = Some((msg.clone(), false));
+                            self.notify(msg, false);
+                        }
+                        Err(e) => {
+                            self.proxy_test_status = Some((e.clone(), true));
+                            self.notify(e, true);
+                        }
+                    }
+                }
+                BgEvent::TerminalOutput(chunk) => {
+                    self.push_terminal_chunk(chunk);
+                }
+                BgEvent::TerminalFinished { result } => {
+                    self.terminal_running = false;
+                    self.terminal_cancel = None;
+                    self.terminal_active_cmd = None;
+                    self.files_loaded = false;
+                    match result {
+                        Ok(res) => {
+                            let (msg, kind, is_err) = format_command_exit(
+                                res.exit_code,
+                                res.success,
+                                res.timed_out,
+                                res.cancelled,
+                                res.duration_ms,
+                            );
+                            self.push_terminal_line(msg.clone(), kind);
+                            if is_err {
+                                self.notify(msg, true);
+                            }
+                        }
+                        Err(e) => {
+                            self.push_terminal_line(format!("[ERROR] {e}"), TerminalLineKind::Error);
+                            self.notify(e, true);
+                        }
+                    }
+                }
+                BgEvent::HistoryOpFinished {
+                    result,
+                    history,
+                    clear_last_backup,
+                    refresh_files,
+                    reapply_err,
+                } => {
+                    self.running_history_op = false;
+                    self.history_records = history;
+                    if clear_last_backup {
+                        self.last_backup = None;
+                    }
+                    if refresh_files {
+                        self.files_loaded = false;
+                    }
+                    if let Some(err_dialog) = reapply_err {
+                        self.reapply_error_dialog = Some(err_dialog);
+                    }
+                    match result {
+                        Ok(msg) if !msg.is_empty() => self.notify(msg, false),
+                        Err(e) => self.notify(e, true),
+                        _ => {}
                     }
                 }
             }
@@ -763,11 +949,151 @@ impl AiPatchApp {
         self.cloning_in_progress = true;
         self.clone_error = None;
         let tx = self.bg_tx.clone();
+        let proxy = self.config.proxy.clone();
         std::thread::spawn(move || {
-            let res = git::clone_repository(&req);
+            let res = git::clone_repository(&req, &proxy);
             let _ = tx.send(BgEvent::RepoCloned(res));
             ctx.request_repaint();
         });
+    }
+
+    pub(super) fn spawn_test_proxy(&mut self, ctx: egui::Context) {
+        if self.testing_proxy {
+            return;
+        }
+        self.testing_proxy = true;
+        self.proxy_test_status = Some(("Testing connection...".into(), false));
+        let proxy = self.config.proxy.clone();
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let res = net::test_proxy_connection(&proxy);
+            let _ = tx.send(BgEvent::ProxyTested(res));
+            ctx.request_repaint();
+        });
+    }
+
+    pub(super) fn spawn_manual_terminal_command(&mut self, command: String, ctx: egui::Context) {
+        if self.terminal_running || self.applying_patch || command.trim().is_empty() {
+            return;
+        }
+        let shell = match self.terminal_shell {
+            ShellKind::Cmd => CommandShell::Cmd,
+            ShellKind::PowerShell | ShellKind::Auto => CommandShell::PowerShell,
+        };
+        let sh_label = runner::resolve_shell_label(shell, self.config.default_shell);
+        if !self.terminal_lines.is_empty() {
+            self.push_terminal_line(String::new(), TerminalLineKind::System);
+        }
+        self.push_terminal_line(
+            format!("── [{sh_label}] {} ──", self.project_root.display()),
+            TerminalLineKind::System,
+        );
+        self.push_terminal_line(format!("$ {command}"), TerminalLineKind::Command);
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.terminal_running = true;
+        self.terminal_cancel = Some(cancel.clone());
+        self.terminal_active_cmd = Some(command.clone());
+
+        let run_cfg = CommandRunConfig {
+            command: command.clone(),
+            shell,
+            default_shell: self.config.default_shell,
+            cwd: self.project_root.clone(),
+            timeout_secs: self.config.command_timeout_secs,
+            proxy: self.config.proxy.clone(),
+        };
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let tx_out = tx.clone();
+            let ctx_out = ctx.clone();
+            let res = runner::execute_command(&run_cfg, &cancel, move |chunk| {
+                let _ = tx_out.send(BgEvent::TerminalOutput(chunk));
+                ctx_out.request_repaint();
+            });
+            let _ = tx.send(BgEvent::TerminalFinished { result: res });
+            ctx.request_repaint();
+        });
+    }
+
+    pub(super) fn cancel_active_execution(&mut self) {
+        if let Some(ctrl) = &self.active_transfer_control {
+            ctrl.cancel();
+            self.download_paused = false;
+        }
+        if let Some(flag) = &self.terminal_cancel {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn toggle_download_pause(&mut self) {
+        if let Some(ctrl) = &self.active_transfer_control {
+            let next = !self.download_paused;
+            self.download_paused = next;
+            ctrl.set_paused(next);
+        }
+    }
+
+    pub(super) fn spawn_history_worker<F>(
+        &mut self,
+        ctx: egui::Context,
+        clear_last_backup: bool,
+        refresh_files: bool,
+        task: F,
+    ) where
+        F: FnOnce(&AppConfig, &PathBuf) -> (Result<String, String>, Option<(String, String)>)
+            + Send
+            + 'static,
+    {
+        if self.running_history_op {
+            return;
+        }
+        self.running_history_op = true;
+        let cfg = self.config.clone();
+        let root = self.project_root.clone();
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let (result, reapply_err) = task(&cfg, &root);
+            let history =
+                backup::list_snapshots_for_project(&cfg, &root, !cfg.history_current_project_only);
+            let _ = tx.send(BgEvent::HistoryOpFinished {
+                result,
+                history,
+                clear_last_backup,
+                refresh_files,
+                reapply_err,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn push_terminal_line(&mut self, text: String, kind: TerminalLineKind) {
+        const MAX_TERMINAL_LINES: usize = 4_000;
+        self.terminal_lines.push(TerminalLogLine { text, kind });
+        if self.terminal_lines.len() > MAX_TERMINAL_LINES {
+            let drop_n = self.terminal_lines.len() - MAX_TERMINAL_LINES;
+            self.terminal_lines.drain(0..drop_n);
+        }
+    }
+
+    fn push_terminal_chunk(&mut self, chunk: CommandOutputChunk) {
+        let kind = if chunk.is_stderr {
+            TerminalLineKind::Stderr
+        } else {
+            TerminalLineKind::Stdout
+        };
+        let trimmed = chunk.text.strip_suffix('\n').unwrap_or(&chunk.text);
+        for line in trimmed.split('\n') {
+            self.push_terminal_line(line.to_string(), kind);
+        }
+    }
+
+    pub(super) fn collect_terminal_text(&self) -> String {
+        self.terminal_lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn switch_project_root(&mut self, new_root: PathBuf, is_exe_dir: bool) {
@@ -920,7 +1246,12 @@ impl AiPatchApp {
                             PatchOp::NewFile { path, .. }
                             | PatchOp::EditFile { path, .. }
                             | PatchOp::Delete { path } => path.clone(),
-                            PatchOp::Move { to, .. } | PatchOp::Copy { to, .. } => to.clone(),
+                            PatchOp::Move { to, .. }
+                            | PatchOp::Copy { to, .. }
+                            | PatchOp::Download { to, .. } => to.clone(),
+                            PatchOp::RunCommand { command, .. } => {
+                                command.lines().next().unwrap_or("").trim().to_string()
+                            }
                         })
                         .unwrap_or_else(|| item.title.clone());
                     let total_blocks = self
@@ -1131,13 +1462,30 @@ impl AiPatchApp {
             return;
         }
 
+        let control = Arc::new(TransferControl::default());
         self.applying_patch = true;
+        self.active_transfer_control = Some(control.clone());
+        self.active_download = None;
+        self.download_paused = false;
+        self.last_apply_errors.clear();
         let root = self.project_root.clone();
         let cfg = self.config.clone();
         let tx = self.bg_tx.clone();
 
         std::thread::spawn(move || {
-            let result = applier::apply_plan(&filtered_plan, &raw_patch, &root, &cfg);
+            let tx_live = tx.clone();
+            let ctx_live = ctx.clone();
+            let result = applier::apply_plan_with_callbacks(
+                &filtered_plan,
+                &raw_patch,
+                &root,
+                &cfg,
+                &control,
+                move |ev| {
+                    let _ = tx_live.send(BgEvent::ApplyLive(ev));
+                    ctx_live.request_repaint();
+                },
+            );
             let history = backup::list_snapshots_for_project(
                 &cfg,
                 &root,
@@ -1179,8 +1527,13 @@ impl AiPatchApp {
             let load_res = self.load_or_merge_incoming_patch(text);
             self.active_tab = ActiveTab::Patch;
 
+            let has_shell = self
+                .current_plan
+                .as_ref()
+                .is_some_and(applier::plan_has_shell_commands);
             let can_auto_apply = self.config.auto_apply_on_detect
                 && load_res.is_ok()
+                && !has_shell
                 && self
                     .current_plan
                     .as_ref()
@@ -1192,6 +1545,15 @@ impl AiPatchApp {
                     focus_app_window(ctx, self.config.always_on_top);
                 }
                 self.execute_current_plan(ctx.clone(), silent);
+                return;
+            }
+
+            if self.config.auto_apply_on_detect && has_shell && load_res.is_ok() {
+                focus_app_window(ctx, self.config.always_on_top);
+                self.notify(
+                    "Patch contains @@RUN command(s) — Zero-Click paused for manual review & Apply.",
+                    false,
+                );
                 return;
             }
 
@@ -1264,10 +1626,18 @@ impl AiPatchApp {
                 } else {
                     "Magic Prompt"
                 };
+                let term_nav_label = if self.terminal_running
+                    || (self.applying_patch && self.terminal_active_cmd.is_some())
+                {
+                    "Terminal  ●"
+                } else {
+                    "Terminal"
+                };
                 let nav_items = [
                     (ActiveTab::Patch, "Patch Applier"),
                     (ActiveTab::ContextPack, "Context Pack"),
                     (ActiveTab::Prompt, prompt_nav_label),
+                    (ActiveTab::Terminal, term_nav_label),
                     (ActiveTab::History, "History & Undo"),
                     (ActiveTab::Settings, "Settings"),
                     (ActiveTab::About, "About & Updates"),
@@ -1299,13 +1669,11 @@ impl AiPatchApp {
 
                     if ui.add(btn).clicked() {
                         self.active_tab = tab;
-                        if tab == ActiveTab::ContextPack && !self.files_loaded {
-                            if tab == ActiveTab::ContextPack
+                        if tab == ActiveTab::ContextPack
                             && !self.files_loaded
                             && !self.scanning_files
                         {
                             self.spawn_scan_project_files(ctx.clone());
-                        }
                         }
                         if tab == ActiveTab::History {
                             self.history_records = self.load_visible_history();
@@ -2102,6 +2470,50 @@ impl AiPatchApp {
     }
 }
 
+fn format_command_exit(
+    exit_code: Option<i32>,
+    success: bool,
+    timed_out: bool,
+    cancelled: bool,
+    duration_ms: u64,
+) -> (String, TerminalLineKind, bool) {
+    let dur = if duration_ms >= 1_000 {
+        format!("{:.2} s", duration_ms as f64 / 1000.0)
+    } else {
+        format!("{duration_ms} ms")
+    };
+    if cancelled {
+        (
+            format!("[CANCELLED] Stopped after {dur}"),
+            TerminalLineKind::Error,
+            true,
+        )
+    } else if timed_out {
+        (
+            format!("[TIMEOUT] Timed out after {dur}"),
+            TerminalLineKind::Error,
+            true,
+        )
+    } else if success {
+        (
+            format!("[OK] Exit 0 — completed in {dur}"),
+            TerminalLineKind::Success,
+            false,
+        )
+    } else {
+        (
+            format!(
+                "[FAIL] Exit {} — failed in {dur}",
+                exit_code
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "?".into())
+            ),
+            TerminalLineKind::Error,
+            true,
+        )
+    }
+}
+
 /// Brings AiPatch to the foreground without simulating an Alt (VK_MENU) keypress,
 /// preventing accidental triggers of global hotkeys (like Mumble's Right Alt mute).
 fn focus_app_window(ctx: &egui::Context, keep_always_on_top: bool) {
@@ -2324,8 +2736,9 @@ impl eframe::App for AiPatchApp {
                 ActiveTab::Patch => self.render_patch_tab(ui, ctx, &p),
                 ActiveTab::ContextPack => self.render_pack_tab(ui, ctx, &p),
                 ActiveTab::Prompt => self.render_prompt_tab(ui, ctx, &p),
-                ActiveTab::History => self.render_history_tab(ui, &p),
-                ActiveTab::Settings => self.render_settings_tab(ui, &p),
+                ActiveTab::Terminal => self.render_terminal_tab(ui, ctx, &p),
+                ActiveTab::History => self.render_history_tab(ui, ctx, &p),
+                ActiveTab::Settings => self.render_settings_tab(ui, ctx, &p),
                 ActiveTab::About => self.render_about_tab(ui, ctx, &p),
             });
     }

@@ -1,3 +1,5 @@
+use crate::config::ProxyConfig;
+use crate::core::net;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -82,7 +84,7 @@ pub fn suggest_folder_name(raw_url: &str) -> String {
 }
 
 /// Clones any Git repository into `parent_dir/folder_name` safely in a hidden process
-pub fn clone_repository(req: &CloneRequest) -> Result<PathBuf, String> {
+pub fn clone_repository(req: &CloneRequest, proxy: &ProxyConfig) -> Result<PathBuf, String> {
     if !is_git_installed() {
         return Err(
             "Git is not installed or not found in PATH. Install Git from https://git-scm.com/downloads and restart AiPatch."
@@ -133,6 +135,10 @@ pub fn clone_repository(req: &CloneRequest) -> Result<PathBuf, String> {
     }
 
     let mut cmd = git_command();
+    if let Some(proxy_url) = net::proxy_url_for_tools(proxy)? {
+        cmd.args(["-c", &format!("http.proxy={proxy_url}")]);
+    }
+    net::apply_proxy_env(&mut cmd, proxy);
     cmd.arg("clone");
     if req.shallow {
         cmd.args(["--depth", "1"]);
@@ -153,7 +159,7 @@ pub fn clone_repository(req: &CloneRequest) -> Result<PathBuf, String> {
         let detail = if stderr.is_empty() {
             format!("git exited with status {}", output.status)
         } else {
-            stderr
+            net::sanitize_error_text(&stderr, proxy)
         };
         // Clean up empty folder if git created it before failing
         let _ = remove_if_empty(&target);

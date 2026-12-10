@@ -46,6 +46,8 @@ pub struct BackupManifest {
     pub operations: Vec<OperationRecord>,
     #[serde(default)]
     pub errors: Vec<String>,
+    #[serde(default)]
+    pub has_shell_commands: bool,
     pub entries: Vec<BackupEntry>,
 }
 
@@ -80,6 +82,7 @@ pub fn create_snapshot(
     summary: String,
     raw_patch: String,
     operations: Vec<OperationRecord>,
+    has_shell_commands: bool,
 ) -> Result<BackupRecord, String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -132,6 +135,7 @@ pub fn create_snapshot(
         raw_patch,
         operations,
         errors: Vec::new(),
+        has_shell_commands,
         entries,
     };
 
@@ -155,6 +159,78 @@ pub fn update_snapshot_status(
         record.manifest.errors = errors;
     }
     write_manifest(&record.dir, &record.manifest)
+}
+
+/// Persists updated operation details (e.g. download size or shell output) and final status.
+pub fn update_snapshot_after_apply(
+    record: &mut BackupRecord,
+    status: &str,
+    errors: Vec<String>,
+    operations: Vec<OperationRecord>,
+) -> Result<(), String> {
+    record.manifest.status = status.to_string();
+    record.manifest.errors = errors;
+    record.manifest.operations = operations;
+    write_manifest(&record.dir, &record.manifest)
+}
+
+/// Appends newly discovered file paths (e.g. archive members extracted into an existing folder)
+/// to an active snapshot before those paths are overwritten on disk.
+pub fn append_paths_to_snapshot(
+    record: &mut BackupRecord,
+    extra_relative_paths: &[String],
+) -> Result<(), String> {
+    let project_root = PathBuf::from(&record.manifest.project_root);
+    let files_dir = record.dir.join("files");
+    fs::create_dir_all(&files_dir)
+        .map_err(|e| format!("Failed to prepare snapshot files dir: {e}"))?;
+
+    let mut existing: std::collections::HashSet<String> = record
+        .manifest
+        .entries
+        .iter()
+        .map(|e| e.relative_path.replace('\\', "/").to_lowercase())
+        .collect();
+
+    let mut next_idx = record.manifest.entries.len();
+    let mut changed = false;
+
+    for raw_rel in extra_relative_paths {
+        let rel = raw_rel.replace('\\', "/");
+        if !existing.insert(rel.to_lowercase()) {
+            continue;
+        }
+        let abs = project_root.join(&rel);
+        if !abs.exists() {
+            record.manifest.entries.push(BackupEntry {
+                relative_path: rel,
+                kind: BackupEntryKind::DidNotExist,
+            });
+        } else if abs.is_file() {
+            let stored_name = format!("f_ext_{next_idx}.bak");
+            fs::copy(&abs, files_dir.join(&stored_name))
+                .map_err(|e| format!("Failed to backup extracted target '{rel}': {e}"))?;
+            record.manifest.entries.push(BackupEntry {
+                relative_path: rel,
+                kind: BackupEntryKind::OriginalFile { stored_name },
+            });
+        } else if abs.is_dir() {
+            let stored_name = format!("d_ext_{next_idx}");
+            copy_dir_recursive(&abs, &files_dir.join(&stored_name))
+                .map_err(|e| format!("Failed to backup extracted dir '{rel}': {e}"))?;
+            record.manifest.entries.push(BackupEntry {
+                relative_path: rel,
+                kind: BackupEntryKind::OriginalDir { stored_name },
+            });
+        }
+        next_idx += 1;
+        changed = true;
+    }
+
+    if changed {
+        write_manifest(&record.dir, &record.manifest)?;
+    }
+    Ok(())
 }
 
 fn write_manifest(snap_dir: &Path, manifest: &BackupManifest) -> Result<(), String> {

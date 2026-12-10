@@ -1,6 +1,8 @@
 use crate::core::applier::{DiffLine, OpStatus};
 use crate::core::backup;
 use crate::ui::app::AiPatchApp;
+use crate::core::downloader::DownloadPhase;
+use crate::ui::app::ActiveTab;
 use crate::ui::theme::{self, FluentPalette};
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 
@@ -154,6 +156,196 @@ impl AiPatchApp {
 
         ui.add_space(10.0);
 
+        // Live execution monitor for active downloads (Pause/Resume/Cancel) or shell commands (Stop/Terminal)
+        if self.applying_patch {
+            if let Some(dl) = self.active_download.clone() {
+                egui::Frame::new()
+                    .fill(p.card_bg)
+                    .stroke(Stroke::new(1.0_f32, p.accent))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let phase_txt = match dl.phase {
+                                DownloadPhase::Connecting => "CONNECTING",
+                                DownloadPhase::Downloading => "DOWNLOADING",
+                                DownloadPhase::Paused => "PAUSED",
+                                DownloadPhase::Extracting => "EXTRACTING",
+                                DownloadPhase::Done => "DONE",
+                            };
+                            let (fg, bg) = if dl.phase == DownloadPhase::Paused {
+                                (p.warning, p.warning_bg)
+                            } else {
+                                (p.accent, p.accent_soft)
+                            };
+                            theme::badge(ui, phase_txt, fg, bg);
+                            ui.label(
+                                RichText::new(&dl.op_label)
+                                    .monospace()
+                                    .strong()
+                                    .size(12.5),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let cancel_btn = egui::Button::new(
+                                        RichText::new("Cancel").color(p.danger).strong(),
+                                    )
+                                    .fill(p.danger_bg)
+                                    .stroke(Stroke::new(1.0_f32, p.danger))
+                                    .corner_radius(CornerRadius::same(6));
+                                    if ui.add(cancel_btn).clicked() {
+                                        self.cancel_active_execution();
+                                    }
+                                    let pause_lbl = if self.download_paused {
+                                        "Resume"
+                                    } else {
+                                        "Pause"
+                                    };
+                                    if ui.button(pause_lbl).clicked() {
+                                        self.toggle_download_pause();
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(&dl.url)
+                                .monospace()
+                                .size(11.0)
+                                .color(p.text_secondary),
+                        );
+                        ui.add_space(6.0);
+                        let (frac, animate, detail) = if dl.phase == DownloadPhase::Extracting {
+                            let f = dl
+                                .extracted_total
+                                .filter(|&t| t > 0)
+                                .map(|t| (dl.extracted_files as f32 / t as f32).clamp(0.0, 1.0))
+                                .unwrap_or(0.0);
+                            let txt = match dl.extracted_total {
+                                Some(t) => format!("Extracting {}/{} file(s)...", dl.extracted_files, t),
+                                None => format!("Extracting {} file(s)...", dl.extracted_files),
+                            };
+                            (f, dl.extracted_total.is_none(), txt)
+                        } else {
+                            let f = dl
+                                .total_bytes
+                                .filter(|&t| t > 0)
+                                .map(|t| (dl.downloaded_bytes as f32 / t as f32).clamp(0.0, 1.0))
+                                .unwrap_or(0.0);
+                            let dl_mb = dl.downloaded_bytes as f64 / 1_048_576.0;
+                            let speed_kb = dl.speed_bps as f64 / 1024.0;
+                            let txt = match dl.total_bytes.filter(|&t| t > 0) {
+                                Some(t) => format!(
+                                    "{:.2} / {:.2} MB ({:.0}%)  —  {:.0} KB/s",
+                                    dl_mb,
+                                    t as f64 / 1_048_576.0,
+                                    f * 100.0,
+                                    speed_kb
+                                ),
+                                None => format!("{:.2} MB downloaded  —  {:.0} KB/s", dl_mb, speed_kb),
+                            };
+                            (
+                                f,
+                                dl.total_bytes.is_none() && dl.phase != DownloadPhase::Paused,
+                                txt,
+                            )
+                        };
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .fill(if dl.phase == DownloadPhase::Paused {
+                                    p.warning
+                                } else {
+                                    p.accent
+                                })
+                                .desired_height(8.0)
+                                .animate(animate),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(detail).size(11.5).color(p.text_secondary));
+                    });
+                ui.add_space(8.0);
+            } else if let Some(cmd) = self.terminal_active_cmd.clone() {
+                egui::Frame::new()
+                    .fill(p.card_bg)
+                    .stroke(Stroke::new(1.0_f32, p.warning))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            theme::badge(ui, "RUNNING", p.warning, p.warning_bg);
+                            ui.label(RichText::new(&cmd).monospace().strong().size(12.5));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let stop_btn = egui::Button::new(
+                                        RichText::new("Stop").color(p.danger).strong(),
+                                    )
+                                    .fill(p.danger_bg)
+                                    .stroke(Stroke::new(1.0_f32, p.danger))
+                                    .corner_radius(CornerRadius::same(6));
+                                    if ui.add(stop_btn).clicked() {
+                                        self.cancel_active_execution();
+                                    }
+                                    if ui.button("Open Terminal").clicked() {
+                                        self.active_tab = ActiveTab::Terminal;
+                                    }
+                                },
+                            );
+                        });
+                    });
+                ui.add_space(8.0);
+            }
+        } else if !self.last_apply_errors.is_empty() {
+            let errs = self.last_apply_errors.clone();
+            egui::Frame::new()
+                .fill(p.danger_bg)
+                .stroke(Stroke::new(1.0_f32, p.danger))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        theme::badge(ui, "APPLY ERROR", p.danger, p.card_bg);
+                        ui.label(
+                            RichText::new(format!("{} error(s) during execution:", errs.len()))
+                                .color(p.danger)
+                                .strong()
+                                .size(12.5),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Dismiss").clicked() {
+                                self.last_apply_errors.clear();
+                            }
+                            if !self.terminal_lines.is_empty()
+                                && ui.button("Open Terminal").clicked()
+                            {
+                                self.active_tab = ActiveTab::Terminal;
+                            }
+                            if ui.button("Copy Errors for AI").clicked() {
+                                let report = errs.join("\n");
+                                if self.set_clipboard_text(&report) {
+                                    self.notify("Execution error report copied for AI!", false);
+                                }
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    for e in errs.iter().take(4) {
+                        ui.label(
+                            RichText::new(format!("• {e}"))
+                                .monospace()
+                                .size(11.5)
+                                .color(p.text_primary),
+                        );
+                    }
+                });
+            ui.add_space(8.0);
+        }
+
         if self.show_raw_editor {
             theme::fluent_card(p).show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -193,6 +385,12 @@ impl AiPatchApp {
                             || t.starts_with("@@DEL ")
                             || t.starts_with("@@MOV ")
                             || t.starts_with("@@CPY ")
+                            || t.starts_with("@@GET ")
+                            || t.starts_with("@@GET* ")
+                            || t == "@@RUN"
+                            || t.starts_with("@@RUN ")
+                            || t.starts_with("@@RUN:")
+                            || t.starts_with("@@RUN(")
                         {
                             if let Some(space_pos) = chunk.find(' ') {
                                 let (kw, rest) = chunk.split_at(space_pos);
@@ -405,7 +603,7 @@ impl AiPatchApp {
                         let input_w = (avail_w - 375.0).clamp(150.0, 320.0);
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.patch_filter)
-                                .hint_text("Filter by file or NEW / EDIT / DEL / MOV...")
+                                .hint_text("Filter by file, NEW / EDIT / GET / RUN...")
                                 .margin(Margin::symmetric(10, 6))
                                 .desired_width(input_w),
                         );
@@ -437,7 +635,7 @@ impl AiPatchApp {
                         let input_w = (ui.available_width() - clear_reserve - 6.0).max(120.0);
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.patch_filter)
-                                .hint_text("Filter by file or NEW / EDIT / DEL / MOV...")
+                                .hint_text("Filter by file, NEW / EDIT / GET / RUN...")
                                 .margin(Margin::symmetric(10, 6))
                                 .desired_width(input_w),
                         );
@@ -508,7 +706,7 @@ impl AiPatchApp {
 
                                         let (fg, bg) = match item.badge {
                                             "NEW" => (p.success, p.success_bg),
-                                            "EDIT" => (p.info, p.info_bg),
+                                            "EDIT" | "GET" => (p.info, p.info_bg),
                                             "DEL" => (p.danger, p.danger_bg),
                                             _ => (p.warning, p.warning_bg),
                                         };
@@ -563,6 +761,22 @@ impl AiPatchApp {
                                     });
 
                                     ui.add_space(4.0);
+                                    if let Some(warn) = &item.danger_warning {
+                                        egui::Frame::new()
+                                            .fill(p.danger_bg)
+                                            .stroke(Stroke::new(1.0_f32, p.danger))
+                                            .corner_radius(CornerRadius::same(5))
+                                            .inner_margin(Margin::symmetric(8, 4))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(format!("Caution: {warn}"))
+                                                        .color(p.danger)
+                                                        .strong()
+                                                        .size(12.0),
+                                                );
+                                            });
+                                        ui.add_space(4.0);
+                                    }
                                     match &item.status {
                                         OpStatus::Ready { note } => {
                                             ui.label(

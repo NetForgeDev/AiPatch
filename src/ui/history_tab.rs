@@ -6,7 +6,12 @@ use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use std::collections::HashSet;
 
 impl AiPatchApp {
-    pub(super) fn render_history_tab(&mut self, ui: &mut egui::Ui, p: &FluentPalette) {
+    pub(super) fn render_history_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        _ctx: &egui::Context,
+        p: &FluentPalette,
+    ) {
         let valid_ids: HashSet<String> = self
             .history_records
             .iter()
@@ -19,13 +24,26 @@ impl AiPatchApp {
         } else {
             "Clear All History"
         };
+        let busy = self.running_history_op || self.applying_patch;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Backup History & Undo").size(20.0).strong());
+            if self.running_history_op {
+                ui.spinner();
+                ui.label(
+                    RichText::new("Working in background...")
+                        .color(p.accent)
+                        .size(12.0),
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Refresh").clicked() {
+                if ui.add_enabled(!busy, egui::Button::new("Refresh")).clicked() {
                     self.history_records = self.load_visible_history();
                 }
-                if !self.history_records.is_empty() && ui.button(clear_btn_lbl).clicked() {
+                if !self.history_records.is_empty()
+                    && ui
+                        .add_enabled(!busy, egui::Button::new(clear_btn_lbl))
+                        .clicked()
+                {
                     self.confirm_action = Some(ConfirmAction::ClearAllHistory);
                 }
                 if theme::fluent_checkbox(
@@ -335,10 +353,14 @@ impl AiPatchApp {
                                             .color(p.text_secondary),
                                         );
 
+                                        let can_restore = !rec.manifest.entries.is_empty();
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                if ui.button("Delete").clicked() {
+                                                if ui
+                                                    .add_enabled(!busy, egui::Button::new("Delete"))
+                                                    .clicked()
+                                                {
                                                     self.confirm_action = Some(
                                                         ConfirmAction::DeleteSingleSnapshot(
                                                             rec.clone(),
@@ -347,7 +369,10 @@ impl AiPatchApp {
                                                 }
                                                 if rec.manifest.status == "RESTORED" {
                                                     if ui
-                                                        .add(theme::primary_button("Re-apply", p))
+                                                        .add_enabled(
+                                                            !busy,
+                                                            theme::primary_button("Re-apply", p),
+                                                        )
                                                         .clicked()
                                                     {
                                                         self.confirm_action = Some(
@@ -357,10 +382,16 @@ impl AiPatchApp {
                                                         );
                                                     }
                                                 } else if ui
-                                                    .add(theme::primary_button(
-                                                        "Restore Snapshot",
-                                                        p,
-                                                    ))
+                                                    .add_enabled(
+                                                        !busy && can_restore,
+                                                        theme::primary_button(
+                                                            "Restore Snapshot",
+                                                            p,
+                                                        ),
+                                                    )
+                                                    .on_disabled_hover_text(
+                                                        "Shell-only snapshot has no file entries to restore",
+                                                    )
                                                     .clicked()
                                                 {
                                                     self.confirm_action = Some(
@@ -454,7 +485,7 @@ impl AiPatchApp {
                                         for op in rec.manifest.operations.iter().take(6) {
                                             let (fg, bg) = match op.badge.as_str() {
                                                 "NEW" => (p.success, p.success_bg),
-                                                "EDIT" => (p.info, p.info_bg),
+                                                "EDIT" | "GET" => (p.info, p.info_bg),
                                                 "DEL" => (p.danger, p.danger_bg),
                                                 _ => (p.warning, p.warning_bg),
                                             };
@@ -480,10 +511,13 @@ impl AiPatchApp {
                                         let mut parts = rec.manifest.summary.splitn(2, ' ');
                                         let first = parts.next().unwrap_or("");
                                         let rest = parts.next().unwrap_or("");
-                                        if matches!(first, "NEW" | "EDIT" | "DEL" | "MOV" | "CPY") {
+                                        if matches!(
+                                            first,
+                                            "NEW" | "EDIT" | "DEL" | "MOV" | "CPY" | "GET" | "RUN"
+                                        ) {
                                             let (fg, bg) = match first {
                                                 "NEW" => (p.success, p.success_bg),
-                                                "EDIT" => (p.info, p.info_bg),
+                                                "EDIT" | "GET" => (p.info, p.info_bg),
                                                 "DEL" => (p.danger, p.danger_bg),
                                                 _ => (p.warning, p.warning_bg),
                                             };
@@ -610,7 +644,7 @@ impl AiPatchApp {
                                                 ui.horizontal(|ui| {
                                                     let (fg, bg) = match op.badge.as_str() {
                                                         "NEW" => (p.success, p.success_bg),
-                                                        "EDIT" => (p.info, p.info_bg),
+                                                        "EDIT" | "GET" => (p.info, p.info_bg),
                                                         "DEL" => (p.danger, p.danger_bg),
                                                         _ => (p.warning, p.warning_bg),
                                                     };
@@ -992,22 +1026,52 @@ impl AiPatchApp {
                         "Are you sure you want to permanently delete {} selected backup snapshot(s)?",
                         list.len()
                     ),
-                    ConfirmAction::RestoreSingleSnapshot(rec) => format!(
-                        "Restore snapshot '{}' ({})? Affected files will be reverted and this snapshot will remain in history marked as RESTORED.",
-                        rec.manifest.summary, rec.manifest.formatted_time
-                    ),
-                    ConfirmAction::RestoreSelectedSnapshots(list) => format!(
-                        "Restore {} selected APPLIED snapshot(s)? They will be applied from newest to oldest and remain in history marked as RESTORED.",
-                        list.len()
-                    ),
-                    ConfirmAction::ReapplySingleSnapshot(rec) => format!(
-                        "Re-apply snapshot '{}' ({})? Its patch will be validated against your current project files and marked as APPLIED.",
-                        rec.manifest.summary, rec.manifest.formatted_time
-                    ),
-                    ConfirmAction::ReapplySelectedSnapshots(list) => format!(
-                        "Re-apply {} selected RESTORED snapshot(s)? They will be validated and applied from oldest to newest.",
-                        list.len()
-                    ),
+                    ConfirmAction::RestoreSingleSnapshot(rec) => {
+                        let shell_note = if rec.manifest.has_shell_commands {
+                            "\n\nNote: Side effects of @@RUN shell commands cannot be automatically undone; only tracked file changes will be reverted."
+                        } else {
+                            ""
+                        };
+                        format!(
+                            "Restore snapshot '{}' ({})? Affected files will be reverted and this snapshot will remain in history marked as RESTORED.{shell_note}",
+                            rec.manifest.summary, rec.manifest.formatted_time
+                        )
+                    }
+                    ConfirmAction::RestoreSelectedSnapshots(list) => {
+                        let any_shell = list.iter().any(|r| r.manifest.has_shell_commands);
+                        let shell_note = if any_shell {
+                            "\n\nNote: Side effects of @@RUN shell commands in selected snapshots cannot be automatically undone."
+                        } else {
+                            ""
+                        };
+                        format!(
+                            "Restore {} selected APPLIED snapshot(s)? They will be applied from newest to oldest and remain in history marked as RESTORED.{shell_note}",
+                            list.len()
+                        )
+                    }
+                    ConfirmAction::ReapplySingleSnapshot(rec) => {
+                        let shell_note = if rec.manifest.has_shell_commands {
+                            "\n\nWarning: This snapshot contains @@RUN shell command(s) that will be executed again."
+                        } else {
+                            ""
+                        };
+                        format!(
+                            "Re-apply snapshot '{}' ({})? Its patch will be validated against your current project files and marked as APPLIED.{shell_note}",
+                            rec.manifest.summary, rec.manifest.formatted_time
+                        )
+                    }
+                    ConfirmAction::ReapplySelectedSnapshots(list) => {
+                        let any_shell = list.iter().any(|r| r.manifest.has_shell_commands);
+                        let shell_note = if any_shell {
+                            "\n\nWarning: Selected snapshots contain @@RUN shell command(s) that will be executed again."
+                        } else {
+                            ""
+                        };
+                        format!(
+                            "Re-apply {} selected RESTORED snapshot(s)? They will be validated and applied from oldest to newest.{shell_note}",
+                            list.len()
+                        )
+                    }
                     ConfirmAction::ClearAllHistory => {
                         if self.config.history_current_project_only {
                             format!(
@@ -1085,45 +1149,50 @@ impl AiPatchApp {
 
         if confirmed {
             match action {
-                ConfirmAction::DeleteSingleSnapshot(rec) => match backup::delete_snapshot(&rec) {
-                    Ok(()) => {
+                ConfirmAction::DeleteSingleSnapshot(rec) => {
+                    self.selected_history_ids.remove(&rec.manifest.id);
+                    if self.expanded_snapshot_id.as_deref() == Some(rec.manifest.id.as_str()) {
+                        self.expanded_snapshot_id = None;
+                    }
+                    self.spawn_history_worker(ctx.clone(), false, false, move |_, _| {
+                        match backup::delete_snapshot(&rec) {
+                            Ok(()) => (Ok("Snapshot deleted.".into()), None),
+                            Err(e) => (Err(e), None),
+                        }
+                    });
+                }
+                ConfirmAction::DeleteSelectedSnapshots(list) => {
+                    for rec in &list {
                         self.selected_history_ids.remove(&rec.manifest.id);
                         if self.expanded_snapshot_id.as_deref() == Some(rec.manifest.id.as_str()) {
                             self.expanded_snapshot_id = None;
                         }
-                        self.history_records = self.load_visible_history();
-                        self.notify("Snapshot deleted.", false);
                     }
-                    Err(e) => self.notify(e, true),
-                },
-                ConfirmAction::DeleteSelectedSnapshots(list) => {
-                    let mut del_count = 0usize;
-                    for rec in list {
-                        if backup::delete_snapshot(&rec).is_ok() {
-                            del_count += 1;
-                            self.selected_history_ids.remove(&rec.manifest.id);
-                            if self.expanded_snapshot_id.as_deref()
-                                == Some(rec.manifest.id.as_str())
-                            {
-                                self.expanded_snapshot_id = None;
+                    self.spawn_history_worker(ctx.clone(), false, false, move |_, _| {
+                        let mut del_count = 0usize;
+                        for rec in list {
+                            if backup::delete_snapshot(&rec).is_ok() {
+                                del_count += 1;
                             }
                         }
-                    }
-                    self.history_records = self.load_visible_history();
-                    self.notify(format!("Deleted {del_count} snapshot(s)."), false);
+                        (Ok(format!("Deleted {del_count} snapshot(s).")), None)
+                    });
                 }
-                ConfirmAction::RestoreSingleSnapshot(rec) => match backup::restore_snapshot(&rec) {
-                    Ok(n) => {
-                        self.selected_history_ids.remove(&rec.manifest.id);
-                        self.history_records = self.load_visible_history();
-                        self.files_loaded = false;
-                        self.notify(
-                            format!("Restored {n} item(s) from snapshot {}!", rec.manifest.id),
-                            false,
-                        );
-                    }
-                    Err(e) => self.notify(e, true),
-                },
+                ConfirmAction::RestoreSingleSnapshot(rec) => {
+                    self.selected_history_ids.remove(&rec.manifest.id);
+                    self.spawn_history_worker(ctx.clone(), false, true, move |_, _| {
+                        match backup::restore_snapshot(&rec) {
+                            Ok(n) => (
+                                Ok(format!(
+                                    "Restored {n} item(s) from snapshot {}!",
+                                    rec.manifest.id
+                                )),
+                                None,
+                            ),
+                            Err(e) => (Err(e), None),
+                        }
+                    });
+                }
                 ConfirmAction::RestoreSelectedSnapshots(mut list) => {
                     list.sort_by(|a, b| {
                         b.manifest
@@ -1131,54 +1200,54 @@ impl AiPatchApp {
                             .cmp(&a.manifest.timestamp_secs)
                             .then_with(|| b.manifest.id.cmp(&a.manifest.id))
                     });
-                    let mut total_items = 0usize;
-                    let mut snap_ok = 0usize;
-                    let mut last_err = None;
-                    for rec in &list {
-                        match backup::restore_snapshot(rec) {
-                            Ok(n) => {
-                                total_items += n;
-                                snap_ok += 1;
-                            }
-                            Err(e) => last_err = Some(e),
-                        }
-                    }
                     self.selected_history_ids.clear();
-                    self.history_records = self.load_visible_history();
-                    self.files_loaded = false;
-                    if let Some(err) = last_err {
-                        self.notify(
-                            format!("Restored {snap_ok} snapshot(s), but encountered error: {err}"),
-                            true,
-                        );
-                    } else {
-                        self.notify(
-                            format!(
-                                "Restored {snap_ok} snapshot(s) ({total_items} file/folder item(s))!"
-                            ),
-                            false,
-                        );
-                    }
+                    self.spawn_history_worker(ctx.clone(), false, true, move |_, _| {
+                        let mut total_items = 0usize;
+                        let mut snap_ok = 0usize;
+                        let mut last_err = None;
+                        for rec in &list {
+                            if rec.manifest.entries.is_empty() {
+                                continue;
+                            }
+                            match backup::restore_snapshot(rec) {
+                                Ok(n) => {
+                                    total_items += n;
+                                    snap_ok += 1;
+                                }
+                                Err(e) => last_err = Some(e),
+                            }
+                        }
+                        if let Some(err) = last_err {
+                            (
+                                Err(format!(
+                                    "Restored {snap_ok} snapshot(s), but encountered error: {err}"
+                                )),
+                                None,
+                            )
+                        } else {
+                            (
+                                Ok(format!(
+                                    "Restored {snap_ok} snapshot(s) ({total_items} file/folder item(s))!"
+                                )),
+                                None,
+                            )
+                        }
+                    });
                 }
                 ConfirmAction::ReapplySingleSnapshot(rec) => {
-                    match applier::reapply_snapshot(&rec, &self.config) {
-                        Ok(n) => {
-                            self.selected_history_ids.remove(&rec.manifest.id);
-                            self.history_records = self.load_visible_history();
-                            self.files_loaded = false;
-                            self.notify(
-                                format!(
+                    self.selected_history_ids.remove(&rec.manifest.id);
+                    self.spawn_history_worker(ctx.clone(), false, true, move |cfg, _| {
+                        match applier::reapply_snapshot(&rec, cfg) {
+                            Ok(n) => (
+                                Ok(format!(
                                     "Re-applied snapshot {} ({n} operation(s))!",
                                     rec.manifest.id
-                                ),
-                                false,
-                            );
+                                )),
+                                None,
+                            ),
+                            Err(e) => (Ok(String::new()), Some((e, rec.manifest.raw_patch))),
                         }
-                        Err(e) => {
-                            self.history_records = self.load_visible_history();
-                            self.reapply_error_dialog = Some((e, rec.manifest.raw_patch));
-                        }
-                    }
+                    });
                 }
                 ConfirmAction::ReapplySelectedSnapshots(mut list) => {
                     list.sort_by(|a, b| {
@@ -1187,61 +1256,58 @@ impl AiPatchApp {
                             .cmp(&b.manifest.timestamp_secs)
                             .then_with(|| a.manifest.id.cmp(&b.manifest.id))
                     });
-                    let total = list.len();
-                    let mut ok_snaps = 0usize;
-                    let mut ok_ops = 0usize;
-                    let mut failed: Option<(String, String)> = None;
+                    self.selected_history_ids.clear();
+                    self.spawn_history_worker(ctx.clone(), false, true, move |cfg, _| {
+                        let total = list.len();
+                        let mut ok_snaps = 0usize;
+                        let mut ok_ops = 0usize;
+                        let mut failed: Option<(String, String)> = None;
 
-                    for rec in &list {
-                        match applier::reapply_snapshot(rec, &self.config) {
-                            Ok(n) => {
-                                ok_snaps += 1;
-                                ok_ops += n;
-                            }
-                            Err(e) => {
-                                failed = Some((
-                                    format!(
-                                        "Re-applied {ok_snaps}/{total} snapshot(s), then stopped on '{}':\n\n{e}",
-                                        rec.manifest.summary
-                                    ),
-                                    rec.manifest.raw_patch.clone(),
-                                ));
-                                break;
+                        for rec in &list {
+                            match applier::reapply_snapshot(rec, cfg) {
+                                Ok(n) => {
+                                    ok_snaps += 1;
+                                    ok_ops += n;
+                                }
+                                Err(e) => {
+                                    failed = Some((
+                                        format!(
+                                            "Re-applied {ok_snaps}/{total} snapshot(s), then stopped on '{}':\n\n{e}",
+                                            rec.manifest.summary
+                                        ),
+                                        rec.manifest.raw_patch.clone(),
+                                    ));
+                                    break;
+                                }
                             }
                         }
-                    }
 
-                    self.selected_history_ids.clear();
-                    self.history_records = self.load_visible_history();
-                    self.files_loaded = false;
-
-                    if let Some((err_msg, raw)) = failed {
-                        self.reapply_error_dialog = Some((err_msg, raw));
-                    } else {
-                        self.notify(
-                            format!("Re-applied {ok_snaps} snapshot(s) ({ok_ops} operation(s))!"),
-                            false,
-                        );
-                    }
+                        if let Some(err_pair) = failed {
+                            (Ok(String::new()), Some(err_pair))
+                        } else {
+                            (
+                                Ok(format!(
+                                    "Re-applied {ok_snaps} snapshot(s) ({ok_ops} operation(s))!"
+                                )),
+                                None,
+                            )
+                        }
+                    });
                 }
                 ConfirmAction::ClearAllHistory => {
-                    let res = if self.config.history_current_project_only {
-                        backup::clear_project_snapshots(&self.config, &self.project_root)
-                            .map(|n| format!("Cleared {n} snapshot(s) for this project."))
-                    } else {
-                        backup::clear_all_snapshots(&self.config)
-                            .map(|()| "All backup history cleared.".to_string())
-                    };
-                    match res {
-                        Ok(msg) => {
-                            self.history_records = self.load_visible_history();
-                            self.selected_history_ids.clear();
-                            self.expanded_snapshot_id = None;
-                            self.last_backup = None;
-                            self.notify(msg, false);
-                        }
-                        Err(e) => self.notify(e, true),
-                    }
+                    self.selected_history_ids.clear();
+                    self.expanded_snapshot_id = None;
+                    let project_only = self.config.history_current_project_only;
+                    self.spawn_history_worker(ctx.clone(), true, false, move |cfg, root| {
+                        let res = if project_only {
+                            backup::clear_project_snapshots(cfg, root)
+                                .map(|n| format!("Cleared {n} snapshot(s) for this project."))
+                        } else {
+                            backup::clear_all_snapshots(cfg)
+                                .map(|()| "All backup history cleared.".to_string())
+                        };
+                        (res, None)
+                    });
                 }
                 ConfirmAction::ResetConfigAndBackups => {
                     match self.config.reset_all_storage(self.reset_keep_prompt) {

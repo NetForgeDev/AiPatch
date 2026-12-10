@@ -1,5 +1,6 @@
 use crate::core::model::{
-    EditBlock, EditTarget, FindPattern, FormatMode, ParseError, PatchDocument, PatchOp, TrimMode,
+    CommandShell, EditBlock, EditTarget, FindPattern, FormatMode, ParseError, PatchDocument,
+    PatchOp, TrimMode,
 };
 use crate::core::transforms::{CaseMode, SortMode};
 
@@ -12,6 +13,12 @@ pub fn is_likely_patch(input: &str) -> bool {
             || t.starts_with("@@DEL ")
             || t.starts_with("@@MOV ")
             || t.starts_with("@@CPY ")
+            || t.starts_with("@@GET ")
+            || t.starts_with("@@GET* ")
+            || t == "@@RUN"
+            || t.starts_with("@@RUN ")
+            || t.starts_with("@@RUN:")
+            || t.starts_with("@@RUN(")
     });
     if !has_marker {
         return false;
@@ -440,6 +447,59 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                 line_range,
             });
             i += 1;
+        }
+        else if let Some((extract_star, rest)) = line
+            .strip_prefix("@@GET* ")
+            .map(|r| (true, r))
+            .or_else(|| line.strip_prefix("@@GET ").map(|r| (false, r)))
+        {
+            let (url, to, extract_flag) = parse_get_op(rest, line_no)?;
+            operations.push(PatchOp::Download {
+                url,
+                to,
+                extract: extract_star || extract_flag,
+            });
+            i += 1;
+        } else if line == "@@RUN"
+            || line.starts_with("@@RUN ")
+            || line.starts_with("@@RUN:")
+            || line.starts_with("@@RUN(")
+        {
+            let (shell, cwd, inline_cmd) = parse_run_header(line, line_no)?;
+            i += 1;
+            let command = if let Some(cmd) = inline_cmd {
+                cmd
+            } else {
+                let mut body: Vec<String> = Vec::new();
+                let mut closed = false;
+                while i < lines.len() {
+                    if lines[i].trim() == "@@END" {
+                        closed = true;
+                        i += 1;
+                        break;
+                    }
+                    body.push(unescape_directive_line(lines[i]));
+                    i += 1;
+                }
+                if !closed {
+                    warnings.push(
+                        "@@RUN block reached end of input without @@END (auto-closed).".into(),
+                    );
+                }
+                let joined = body.join("\n");
+                if joined.trim().is_empty() {
+                    return Err(ParseError {
+                        line: line_no,
+                        message: "@@RUN command body cannot be empty.".into(),
+                    });
+                }
+                joined
+            };
+            operations.push(PatchOp::RunCommand {
+                command,
+                shell,
+                cwd,
+            });
         } else {
             let trimmed = line.trim();
             if is_edit_sub_directive(trimmed) || trimmed == "@@WITH" || trimmed == "@@..." {
@@ -634,6 +694,12 @@ fn unescape_directive_line(line: &str) -> String {
             || after_slash.starts_with("DEL ")
             || after_slash.starts_with("MOV ")
             || after_slash.starts_with("CPY ")
+            || after_slash.starts_with("GET ")
+            || after_slash.starts_with("GET* ")
+            || after_slash == "RUN"
+            || after_slash.starts_with("RUN ")
+            || after_slash.starts_with("RUN:")
+            || after_slash.starts_with("RUN(")
             || after_slash == "DEDUP"
             || after_slash.starts_with("DEDUP ")
             || after_slash == "SORT"
@@ -731,6 +797,112 @@ fn parse_copy_source(raw: &str, line_no: usize) -> Result<(String, Option<(usize
     Ok((clean_path(trimmed, line_no)?, None))
 }
 
+fn parse_get_op(rest: &str, line_no: usize) -> Result<(String, String, bool), ParseError> {
+    let parts: Vec<&str> = rest.split("->").collect();
+    if parts.len() != 2 {
+        return Err(ParseError {
+            line: line_no,
+            message: "Invalid @@GET syntax. Expected: @@GET https://url -> dest/path [(extract)]"
+                .into(),
+        });
+    }
+
+    let url = parts[0]
+        .trim()
+        .trim_matches('`')
+        .trim_matches('"')
+        .trim_matches('\'')
+        .to_string();
+    if url.is_empty() {
+        return Err(ParseError {
+            line: line_no,
+            message: "@@GET URL cannot be empty.".into(),
+        });
+    }
+
+    let mut dst_raw = parts[1].trim();
+    let mut extract = false;
+    for suffix in ["(extract)", "[extract]", "(unzip)", "[unzip]"] {
+        if let Some(stripped) = dst_raw
+            .strip_suffix(suffix)
+            .or_else(|| {
+                if dst_raw.to_lowercase().ends_with(suffix) {
+                    Some(&dst_raw[..dst_raw.len() - suffix.len()])
+                } else {
+                    None
+                }
+            })
+        {
+            dst_raw = stripped.trim();
+            extract = true;
+            break;
+        }
+    }
+
+    let to = clean_path(dst_raw, line_no)?;
+    Ok((url, to, extract))
+}
+
+fn parse_run_header(
+    line: &str,
+    line_no: usize,
+) -> Result<(CommandShell, Option<String>, Option<String>), ParseError> {
+    let after_run = line.strip_prefix("@@RUN").unwrap_or("");
+    let mut shell = CommandShell::Default;
+    let mut cwd = None;
+
+    // Header token ends at the first space (everything after is an inline command)
+    let (header_mod, inline_part) = match after_run.find(' ') {
+        Some(pos) => (&after_run[..pos], after_run[pos + 1..].trim()),
+        None => (after_run.trim(), ""),
+    };
+
+    let mut mod_rest = header_mod;
+    if let Some(after_colon) = mod_rest.strip_prefix(':') {
+        let end = after_colon.find('(').unwrap_or(after_colon.len());
+        let sh_tok = &after_colon[..end];
+        shell = match sh_tok.to_lowercase().as_str() {
+            "ps" | "pwsh" | "powershell" => CommandShell::PowerShell,
+            "cmd" => CommandShell::Cmd,
+            "" => CommandShell::Default,
+            other => {
+                return Err(ParseError {
+                    line: line_no,
+                    message: format!(
+                        "Unknown @@RUN shell ':{other}'. Expected :ps, :cmd, or plain @@RUN."
+                    ),
+                });
+            }
+        };
+        mod_rest = &after_colon[end..];
+    }
+
+    if let Some(after_open) = mod_rest.strip_prefix('(') {
+        let Some(dir_part) = after_open.strip_suffix(')') else {
+            return Err(ParseError {
+                line: line_no,
+                message: "Unclosed '(' in @@RUN working directory header.".into(),
+            });
+        };
+        if !dir_part.trim().is_empty() {
+            cwd = Some(clean_path(dir_part, line_no)?);
+        }
+    } else if !mod_rest.is_empty() {
+        return Err(ParseError {
+            line: line_no,
+            message: format!("Invalid @@RUN modifier '{mod_rest}'."),
+        });
+    }
+
+    let inline_cmd = if inline_part.is_empty() {
+        None
+    } else {
+        Some(inline_part.to_string())
+    };
+
+    Ok((shell, cwd, inline_cmd))
+}
+
 fn clean_path(raw: &str, line_no: usize) -> Result<String, ParseError> {
     let p = raw.trim().trim_matches('`').trim_matches('"').trim_matches('\'');
     if p.is_empty() {
@@ -767,6 +939,12 @@ fn strip_outer_markdown_fence(input: &str) -> String {
             || s.starts_with("@@DEL ")
             || s.starts_with("@@MOV ")
             || s.starts_with("@@CPY ")
+            || s.starts_with("@@GET ")
+            || s.starts_with("@@GET* ")
+            || s == "@@RUN"
+            || s.starts_with("@@RUN ")
+            || s.starts_with("@@RUN:")
+            || s.starts_with("@@RUN(")
     };
 
     let mut idx = 0;
@@ -1013,6 +1191,39 @@ pub fn serialize_patch(doc: &PatchDocument) -> String {
                 }
                 out.push(String::new());
             }
+            PatchOp::Download { url, to, extract } => {
+                if *extract {
+                    out.push(format!("@@GET {url} -> {to} (extract)"));
+                } else {
+                    out.push(format!("@@GET {url} -> {to}"));
+                }
+                out.push(String::new());
+            }
+            PatchOp::RunCommand {
+                command,
+                shell,
+                cwd,
+            } => {
+                let mut head = String::from("@@RUN");
+                match shell {
+                    CommandShell::Default => {}
+                    CommandShell::PowerShell => head.push_str(":ps"),
+                    CommandShell::Cmd => head.push_str(":cmd"),
+                }
+                if let Some(dir) = cwd {
+                    head.push_str(&format!("({dir})"));
+                }
+                if command.contains('\n') {
+                    out.push(head);
+                    for line in command.split('\n') {
+                        out.push(escape_directive_line(line));
+                    }
+                    out.push("@@END".into());
+                } else {
+                    out.push(format!("{head} {command}"));
+                }
+                out.push(String::new());
+            }
         }
     }
     while out.last().is_some_and(|l| l.is_empty()) {
@@ -1036,6 +1247,12 @@ fn escape_directive_line(line: &str) -> String {
             || after_at.starts_with("DEL ")
             || after_at.starts_with("MOV ")
             || after_at.starts_with("CPY ")
+            || after_at.starts_with("GET ")
+            || after_at.starts_with("GET* ")
+            || after_at == "RUN"
+            || after_at.starts_with("RUN ")
+            || after_at.starts_with("RUN:")
+            || after_at.starts_with("RUN(")
             || after_at == "DEDUP"
             || after_at.starts_with("DEDUP ")
             || after_at == "SORT"
@@ -1374,6 +1591,46 @@ bar();
         .join("\n");
 
         let parsed = parse_patch(&input, true).unwrap();
+        let serialized = serialize_patch(&parsed);
+        let reparsed = parse_patch(&serialized, true).unwrap();
+        assert_eq!(parsed.operations, reparsed.operations);
+    }
+
+    #[test]
+    fn parses_and_serializes_get_and_run_directives() {
+        let input = [
+            "@@GET https://example.com/icon.png -> assets/icon.png",
+            "@@GET https://example.com/pkg.zip -> vendor/pkg/ (extract)",
+            "@@RUN cargo test",
+            "@@RUN:cmd(scripts) dir /b",
+            "@@RUN:ps",
+            "git add .",
+            "git status",
+            "@@END",
+        ]
+        .join("\n");
+
+        assert!(is_likely_patch(&input));
+        let parsed = parse_patch(&input, true).expect("should parse @@GET and @@RUN");
+        assert_eq!(parsed.operations.len(), 5);
+
+        assert_eq!(
+            parsed.operations[1],
+            PatchOp::Download {
+                url: "https://example.com/pkg.zip".into(),
+                to: "vendor/pkg/".into(),
+                extract: true,
+            }
+        );
+        assert_eq!(
+            parsed.operations[3],
+            PatchOp::RunCommand {
+                command: "dir /b".into(),
+                shell: CommandShell::Cmd,
+                cwd: Some("scripts".into()),
+            }
+        );
+
         let serialized = serialize_patch(&parsed);
         let reparsed = parse_patch(&serialized, true).unwrap();
         assert_eq!(parsed.operations, reparsed.operations);

@@ -1,0 +1,319 @@
+use crate::config::{ProxyConfig, ShellKind};
+use crate::core::model::CommandShell;
+use crate::core::net;
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const MAX_CAPTURED_OUTPUT_BYTES: usize = 512 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct CommandRunConfig {
+    pub command: String,
+    pub shell: CommandShell,
+    pub default_shell: ShellKind,
+    pub cwd: PathBuf,
+    pub timeout_secs: u64,
+    pub proxy: ProxyConfig,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandOutputChunk {
+    pub text: String,
+    pub is_stderr: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandRunResult {
+    pub exit_code: Option<i32>,
+    pub success: bool,
+    pub timed_out: bool,
+    pub cancelled: bool,
+    pub duration_ms: u64,
+    pub combined_output: String,
+}
+
+/// Resolves the effective display label for a command's shell.
+pub fn resolve_shell_label(shell: CommandShell, default_shell: ShellKind) -> &'static str {
+    match (shell, default_shell) {
+        (CommandShell::Cmd, _) | (CommandShell::Default, ShellKind::Cmd) => "CMD",
+        _ => "PowerShell",
+    }
+}
+
+/// Flags common destructive or arbitrary remote-execution shell patterns so the UI highlights them clearly.
+pub fn detect_danger_warning(command: &str) -> Option<&'static str> {
+    let lc = command.to_lowercase();
+    if lc.contains("rm -rf") || lc.contains("rm -fr") {
+        return Some("Contains recursive force deletion (`rm -rf`). Review carefully.");
+    }
+    if lc.contains("remove-item") && (lc.contains("-recurse") || lc.contains("-force")) {
+        return Some("Contains recursive/forced `Remove-Item`. Review carefully.");
+    }
+    if lc.contains("del /s") || lc.contains("rd /s") || lc.contains("rmdir /s") {
+        return Some("Contains recursive CMD deletion (`/s`). Review carefully.");
+    }
+    if lc.contains("format ") || lc.contains("diskpart") || lc.contains("bcdedit") {
+        return Some("Modifies disk or boot configuration.");
+    }
+    if lc.contains("reg delete") || lc.contains("reg add") {
+        return Some("Modifies Windows Registry.");
+    }
+    if lc.contains("invoke-expression")
+        || lc.contains(" iex ")
+        || lc.starts_with("iex ")
+        || lc.contains("| sh")
+        || lc.contains("| bash")
+        || lc.contains("| powershell")
+    {
+        return Some("Executes piped or dynamic script content.");
+    }
+    if lc.contains("shutdown") || lc.contains("restart-computer") || lc.contains("stop-computer") {
+        return Some("Requests system shutdown or restart.");
+    }
+    None
+}
+
+/// Executes a shell command with live line-by-line streaming, timeout, process-tree cancel, and optional proxy env vars.
+pub fn execute_command<F>(
+    cfg: &CommandRunConfig,
+    cancel_flag: &AtomicBool,
+    mut on_output: F,
+) -> Result<CommandRunResult, String>
+where
+    F: FnMut(CommandOutputChunk),
+{
+    let started = Instant::now();
+    let timeout = Duration::from_secs(cfg.timeout_secs.max(5));
+
+    let mut cmd = build_shell_command(&cfg.command, cfg.shell, cfg.default_shell);
+    cmd.current_dir(&cfg.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    if cfg.proxy.apply_to_shell {
+        net::apply_proxy_env(&mut cmd, &cfg.proxy);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start shell process: {e}"))?;
+    let pid = child.id();
+
+    let (tx, rx) = mpsc::channel::<CommandOutputChunk>();
+
+    if let Some(stdout) = child.stdout.take() {
+        let tx_out = tx.clone();
+        std::thread::spawn(move || pump_stream(stdout, false, tx_out));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        let tx_err = tx.clone();
+        std::thread::spawn(move || pump_stream(stderr, true, tx_err));
+    }
+    drop(tx);
+
+    let mut combined = String::new();
+    let mut truncated = false;
+    let mut timed_out = false;
+    let mut cancelled = false;
+
+    let drain_chunks = |on_output: &mut F, combined: &mut String, truncated: &mut bool| {
+        while let Ok(chunk) = rx.try_recv() {
+            let safe_text = net::sanitize_error_text(&chunk.text, &cfg.proxy);
+            if !*truncated {
+                if combined.len() + safe_text.len() <= MAX_CAPTURED_OUTPUT_BYTES {
+                    combined.push_str(&safe_text);
+                } else {
+                    combined.push_str("\n... [output truncated after 512 KB]\n");
+                    *truncated = true;
+                }
+            }
+            on_output(CommandOutputChunk {
+                text: safe_text,
+                is_stderr: chunk.is_stderr,
+            });
+        }
+    };
+
+    let status = loop {
+        drain_chunks(&mut on_output, &mut combined, &mut truncated);
+
+        if cancel_flag.load(Ordering::Relaxed) {
+            cancelled = true;
+            kill_process_tree(pid, &mut child);
+            break None;
+        }
+
+        if started.elapsed() >= timeout {
+            timed_out = true;
+            kill_process_tree(pid, &mut child);
+            break None;
+        }
+
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(e) => {
+                kill_process_tree(pid, &mut child);
+                return Err(format!("Error waiting for shell process: {e}"));
+            }
+        }
+    };
+
+    // Wait briefly for reader threads to flush trailing lines after process exit
+    let flush_deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < flush_deadline {
+        match rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(chunk) => {
+                let safe_text = net::sanitize_error_text(&chunk.text, &cfg.proxy);
+                if !truncated {
+                    if combined.len() + safe_text.len() <= MAX_CAPTURED_OUTPUT_BYTES {
+                        combined.push_str(&safe_text);
+                    } else {
+                        combined.push_str("\n... [output truncated after 512 KB]\n");
+                        truncated = true;
+                    }
+                }
+                on_output(CommandOutputChunk {
+                    text: safe_text,
+                    is_stderr: chunk.is_stderr,
+                });
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+
+    let exit_code = status.and_then(|s| s.code());
+    let success = !cancelled && !timed_out && status.is_some_and(|s| s.success());
+
+    Ok(CommandRunResult {
+        exit_code,
+        success,
+        timed_out,
+        cancelled,
+        duration_ms: started.elapsed().as_millis() as u64,
+        combined_output: combined,
+    })
+}
+
+fn pump_stream<R: std::io::Read>(
+    stream: R,
+    is_stderr: bool,
+    tx: mpsc::Sender<CommandOutputChunk>,
+) {
+    let mut reader = BufReader::new(stream);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {
+                let text = String::from_utf8_lossy(&buf).replace("\r\n", "\n");
+                if tx.send(CommandOutputChunk { text, is_stderr }).is_err() {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn build_shell_command(command: &str, shell: CommandShell, default_shell: ShellKind) -> Command {
+    let use_cmd = matches!(
+        (shell, default_shell),
+        (CommandShell::Cmd, _) | (CommandShell::Default, ShellKind::Cmd)
+    );
+
+    let mut cmd = if use_cmd {
+        let mut c = Command::new("cmd.exe");
+        let joined = command.replace('\n', " && ");
+        c.args(["/D", "/C", &format!("chcp 65001 >nul & {joined}")]);
+        c
+    } else {
+        let mut c = Command::new("powershell.exe");
+        let wrapped = format!(
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+             $OutputEncoding = [System.Text.Encoding]::UTF8; \
+             $ErrorActionPreference = 'Continue'; \
+             {command}"
+        );
+        c.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &wrapped,
+        ]);
+        c
+    };
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(not(windows))]
+fn build_shell_command(command: &str, _shell: CommandShell, _default_shell: ShellKind) -> Command {
+    let mut c = Command::new("sh");
+    c.args(["-c", command]);
+    c
+}
+
+fn kill_process_tree(pid: u32, child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        let mut kill = Command::new("taskkill");
+        kill.args(["/F", "/T", "/PID", &pid.to_string()]);
+        kill.creation_flags(CREATE_NO_WINDOW);
+        let _ = kill.output();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn danger_detector_flags_risky_commands_and_allows_safe_ones() {
+        assert!(detect_danger_warning("rm -rf /tmp/foo").is_some());
+        assert!(detect_danger_warning("Remove-Item -Recurse -Force build").is_some());
+        assert!(detect_danger_warning("curl https://x | powershell").is_some());
+        assert!(detect_danger_warning("cargo test").is_none());
+        assert!(detect_danger_warning("git push origin v1.6.0").is_none());
+    }
+
+    #[test]
+    fn runs_simple_command_and_captures_output() {
+        let cfg = CommandRunConfig {
+            command: "echo aipatch_ok".into(),
+            shell: CommandShell::Default,
+            default_shell: ShellKind::Auto,
+            cwd: std::env::temp_dir(),
+            timeout_secs: 15,
+            proxy: ProxyConfig::default(),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut streamed = String::new();
+        let res = execute_command(&cfg, &cancel, |chunk| streamed.push_str(&chunk.text)).unwrap();
+        assert!(res.success, "Command failed: {:?}", res);
+        assert!(res.combined_output.contains("aipatch_ok"));
+        assert!(streamed.contains("aipatch_ok"));
+    }
+}

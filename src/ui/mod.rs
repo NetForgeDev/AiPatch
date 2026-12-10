@@ -5,4 +5,5 @@ pub mod pack_tab;
 pub mod patch_tab;
 pub mod prompt_tab;
 pub mod settings_tab;
+pub mod terminal_tab;
 pub mod theme;

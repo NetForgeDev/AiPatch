@@ -1,4 +1,6 @@
 use serde::Deserialize;
+use crate::config::ProxyConfig;
+use crate::core::net;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -45,12 +47,6 @@ struct GhAsset {
     browser_download_url: String,
 }
 
-fn build_http_agent(timeout_secs: u64) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(timeout_secs)))
-        .build()
-        .into()
-}
 
 /// Silently removes any leftover .old executable from a previous in-place update on startup
 pub fn cleanup_old_exe() {
@@ -93,18 +89,18 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
 }
 
 /// Checks GitHub Releases for a newer version of AiPatch
-pub fn check_app_update() -> Result<Option<ReleaseInfo>, String> {
+pub fn check_app_update(proxy: &ProxyConfig) -> Result<Option<ReleaseInfo>, String> {
     if GITHUB_OWNER == "YOUR_GITHUB_USERNAME" {
         return Err("Set your GITHUB_OWNER in src/updater.rs before checking updates.".into());
     }
 
-    let agent = build_http_agent(12);
+    let agent = net::build_http_agent(proxy, 12)?;
     let body = agent
         .get(&github_latest_release_api())
         .header("User-Agent", &format!("AiPatch/{APP_VERSION}"))
         .header("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| format!("GitHub check failed: {e}"))?
+        .map_err(|e| net::sanitize_error_text(&format!("GitHub check failed: {e}"), proxy))?
         .body_mut()
         .read_to_string()
         .map_err(|e| format!("Failed reading GitHub response: {e}"))?;
@@ -131,7 +127,11 @@ pub fn check_app_update() -> Result<Option<ReleaseInfo>, String> {
 }
 
 /// Downloads with live progress callback, verifies PE magic bytes, performs a zero-.bat in-place EXE swap, and relaunches
-pub fn download_and_replace_exe<F>(download_url: &str, mut on_progress: F) -> Result<(), String>
+pub fn download_and_replace_exe<F>(
+    download_url: &str,
+    proxy: &ProxyConfig,
+    mut on_progress: F,
+) -> Result<(), String>
 where
     F: FnMut(u64, Option<u64>),
 {
@@ -140,12 +140,12 @@ where
     let new_exe = with_appended_ext(&current_exe, "new");
     let old_exe = with_appended_ext(&current_exe, "old");
 
-    let agent = build_http_agent(120);
+    let agent = net::build_http_agent(proxy, 180)?;
     let resp = agent
         .get(download_url)
         .header("User-Agent", &format!("AiPatch/{APP_VERSION}"))
         .call()
-        .map_err(|e| format!("Download failed: {e}"))?;
+        .map_err(|e| net::sanitize_error_text(&format!("Download failed: {e}"), proxy))?;
 
     let total_bytes = resp
         .headers()
@@ -217,17 +217,22 @@ where
 }
 
 /// Checks GitHub (PROMPT.md on main) for an updated Magic System Prompt
-pub fn check_prompt_update(current_prompt: &str) -> Result<Option<String>, String> {
+pub fn check_prompt_update(
+    current_prompt: &str,
+    proxy: &ProxyConfig,
+) -> Result<Option<String>, String> {
     if GITHUB_OWNER == "YOUR_GITHUB_USERNAME" {
         return Err("Set your GITHUB_OWNER in src/updater.rs before checking prompt updates.".into());
     }
 
-    let agent = build_http_agent(12);
+    let agent = net::build_http_agent(proxy, 12)?;
     let remote = agent
         .get(&github_prompt_raw_url())
         .header("User-Agent", &format!("AiPatch/{APP_VERSION}"))
         .call()
-        .map_err(|e| format!("Failed to fetch PROMPT.md from GitHub: {e}"))?
+        .map_err(|e| {
+            net::sanitize_error_text(&format!("Failed to fetch PROMPT.md from GitHub: {e}"), proxy)
+        })?
         .body_mut()
         .read_to_string()
         .map_err(|e| format!("Failed to read PROMPT.md: {e}"))?;

@@ -53,6 +53,102 @@ impl AccentPreset {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum ProxyMode {
+    #[default]
+    Direct,
+    System,
+    Custom,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum ProxyScheme {
+    #[default]
+    Http,
+    Https,
+    Socks5,
+    Socks5h,
+    Socks4,
+}
+
+impl ProxyScheme {
+    pub const ALL: [ProxyScheme; 5] = [
+        ProxyScheme::Http,
+        ProxyScheme::Https,
+        ProxyScheme::Socks5,
+        ProxyScheme::Socks5h,
+        ProxyScheme::Socks4,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ProxyScheme::Http => "HTTP",
+            ProxyScheme::Https => "HTTPS",
+            ProxyScheme::Socks5 => "SOCKS5",
+            ProxyScheme::Socks5h => "SOCKS5h (Remote DNS)",
+            ProxyScheme::Socks4 => "SOCKS4",
+        }
+    }
+
+    pub fn scheme_str(self) -> &'static str {
+        match self {
+            ProxyScheme::Http => "http",
+            ProxyScheme::Https => "https",
+            ProxyScheme::Socks5 => "socks5",
+            ProxyScheme::Socks5h => "socks5h",
+            ProxyScheme::Socks4 => "socks4",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ProxyConfig {
+    pub mode: ProxyMode,
+    pub scheme: ProxyScheme,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: String,
+    pub no_proxy: String,
+    pub apply_to_shell: bool,
+}
+
+impl Default for ProxyConfig {
+    fn default() -> Self {
+        Self {
+            mode: ProxyMode::Direct,
+            scheme: ProxyScheme::Http,
+            host: "127.0.0.1".into(),
+            port: 1080,
+            username: String::new(),
+            password: String::new(),
+            no_proxy: "localhost,127.0.0.1".into(),
+            apply_to_shell: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum ShellKind {
+    #[default]
+    Auto,
+    PowerShell,
+    Cmd,
+}
+
+impl ShellKind {
+    pub const ALL: [ShellKind; 3] = [ShellKind::Auto, ShellKind::PowerShell, ShellKind::Cmd];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ShellKind::Auto => "Auto (PowerShell)",
+            ShellKind::PowerShell => "PowerShell",
+            ShellKind::Cmd => "Command Prompt (CMD)",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -75,6 +171,14 @@ pub struct AppConfig {
     pub protect_self_executable: bool,
 
     // --- Portable Mode, Updates & Storage ---
+    pub allow_network_downloads: bool,
+    pub max_download_mb: u64,
+    pub allow_shell_commands: bool,
+    pub default_shell: ShellKind,
+    pub command_timeout_secs: u64,
+
+    // --- Network & Global Proxy (shared across all projects) ---
+    pub proxy: ProxyConfig,
     pub default_to_exe_dir: bool,
     pub last_project_dir: Option<String>,
     pub recent_projects: Vec<String>,
@@ -129,6 +233,11 @@ pub struct ProjectProfile {
     pub protect_self_executable: bool,
 
     pub pack_include_tree: bool,
+    pub allow_network_downloads: bool,
+    pub max_download_mb: u64,
+    pub allow_shell_commands: bool,
+    pub default_shell: ShellKind,
+    pub command_timeout_secs: u64,
     pub pack_include_line_numbers: bool,
     pub pack_outline_only: bool,
     pub pack_max_file_size_kb: usize,
@@ -166,6 +275,11 @@ impl ProjectProfile {
             allow_file_deletion: cfg.allow_file_deletion,
             allow_file_move: cfg.allow_file_move,
             protect_self_executable: cfg.protect_self_executable,
+            allow_network_downloads: cfg.allow_network_downloads,
+            max_download_mb: cfg.max_download_mb,
+            allow_shell_commands: cfg.allow_shell_commands,
+            default_shell: cfg.default_shell,
+            command_timeout_secs: cfg.command_timeout_secs,
             pack_include_tree: cfg.pack_include_tree,
             pack_include_line_numbers: cfg.pack_include_line_numbers,
             pack_outline_only: cfg.pack_outline_only,
@@ -196,6 +310,11 @@ impl ProjectProfile {
         cfg.allow_file_deletion = self.allow_file_deletion;
         cfg.allow_file_move = self.allow_file_move;
         cfg.protect_self_executable = self.protect_self_executable;
+        cfg.allow_network_downloads = self.allow_network_downloads;
+        cfg.max_download_mb = self.max_download_mb;
+        cfg.allow_shell_commands = self.allow_shell_commands;
+        cfg.default_shell = self.default_shell;
+        cfg.command_timeout_secs = self.command_timeout_secs;
         cfg.pack_include_tree = self.pack_include_tree;
         cfg.pack_include_line_numbers = self.pack_include_line_numbers;
         cfg.pack_outline_only = self.pack_outline_only;
@@ -229,6 +348,12 @@ impl Default for AppConfig {
             allow_file_deletion: true,
             allow_file_move: true,
             protect_self_executable: true,
+            allow_network_downloads: true,
+            max_download_mb: 100,
+            allow_shell_commands: false,
+            default_shell: ShellKind::Auto,
+            command_timeout_secs: 120,
+            proxy: ProxyConfig::default(),
 
             default_to_exe_dir: true,
             last_project_dir: None,

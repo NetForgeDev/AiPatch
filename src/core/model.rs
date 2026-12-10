@@ -75,6 +75,13 @@ pub struct EditBlock {
     pub replacement: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandShell {
+    Default,
+    PowerShell,
+    Cmd,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatchOp {
     NewFile {
@@ -97,6 +104,18 @@ pub enum PatchOp {
         to: String,
         /// Optional inclusive 1-based line slice (start..=end) for extracting part of a file
         line_range: Option<(usize, usize)>,
+    },
+    Download {
+        url: String,
+        to: String,
+        /// When true, extracts a downloaded .zip / .tar.gz / .tgz archive into `to`
+        extract: bool,
+    },
+    RunCommand {
+        command: String,
+        shell: CommandShell,
+        /// Optional relative working directory inside the project root
+        cwd: Option<String>,
     },
 }
 

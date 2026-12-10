@@ -1,9 +1,11 @@
 use crate::config::AppConfig;
 use crate::core::backup::{self, BackupRecord, OperationRecord};
+use crate::core::downloader::{self, DownloadProgress, TransferControl};
 use crate::core::model::{
-    EditBlock, EditTarget, FindPattern, FormatMode, PatchDocument, PatchOp, TrimMode,
+    CommandShell, EditBlock, EditTarget, FindPattern, FormatMode, PatchDocument, PatchOp, TrimMode,
 };
 use crate::core::parser;
+use crate::core::runner::{self, CommandOutputChunk, CommandRunConfig};
 use crate::core::transforms;
 use std::collections::HashMap;
 use std::fs;
@@ -45,17 +47,55 @@ pub enum PlannedAction {
         from_abs: PathBuf,
         to_abs: PathBuf,
     },
+    DownloadFile {
+        url: String,
+        rel_path: String,
+        abs_path: PathBuf,
+        extract: bool,
+    },
+    RunCommand {
+        command: String,
+        shell: CommandShell,
+        cwd_rel: Option<String>,
+        cwd_abs: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone)]
 pub struct OpPreview {
-    pub badge: &'static str, // "NEW", "EDIT", "DEL", "MOV"
+    pub badge: &'static str, // "NEW", "EDIT", "DEL", "MOV", "CPY", "GET", "RUN"
     pub title: String,
     pub status: OpStatus,
+    pub danger_warning: Option<String>,
     pub added_lines: usize,
     pub removed_lines: usize,
     pub diff_lines: Vec<DiffLine>,
     pub action: Option<PlannedAction>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ApplyLiveEvent {
+    DownloadProgress(DownloadProgress),
+    CommandStarted {
+        command: String,
+        shell_label: String,
+        cwd: String,
+    },
+    CommandOutput(CommandOutputChunk),
+    CommandFinished {
+        exit_code: Option<i32>,
+        success: bool,
+        timed_out: bool,
+        cancelled: bool,
+        duration_ms: u64,
+    },
+}
+
+/// Returns true when the plan contains at least one shell command (always requires manual Apply).
+pub fn plan_has_shell_commands(plan: &PatchPlan) -> bool {
+    plan.previews
+        .iter()
+        .any(|p| matches!(p.action, Some(PlannedAction::RunCommand { .. })))
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +138,14 @@ pub fn build_plan(doc: &PatchDocument, project_root: &Path, cfg: &AppConfig) -> 
                 to,
                 line_range,
             } => preview_copy(from, to, *line_range, project_root, cfg, &mut virtual_files),
+            PatchOp::Download { url, to, extract } => {
+                preview_download(url, to, *extract, project_root, cfg, &mut virtual_files)
+            }
+            PatchOp::RunCommand {
+                command,
+                shell,
+                cwd,
+            } => preview_run(command, *shell, cwd.as_deref(), project_root, cfg),
         };
         if matches!(preview.status, OpStatus::Error(_)) {
             has_errors = true;
@@ -128,12 +176,29 @@ fn truncate_preview(text: String) -> String {
 }
 
 /// Applies a validated patch plan to disk with automatic snapshot backup (before/after + raw patch)
+#[cfg(test)]
 pub fn apply_plan(
     plan: &PatchPlan,
     raw_patch: &str,
     project_root: &Path,
     cfg: &AppConfig,
 ) -> Result<ApplyReport, String> {
+    let ctrl = TransferControl::default();
+    apply_plan_with_callbacks(plan, raw_patch, project_root, cfg, &ctrl, |_| {})
+}
+
+/// Applies a validated patch plan with live download progress, pause/cancel control, and streaming shell output.
+pub fn apply_plan_with_callbacks<F>(
+    plan: &PatchPlan,
+    raw_patch: &str,
+    project_root: &Path,
+    cfg: &AppConfig,
+    control: &TransferControl,
+    mut on_event: F,
+) -> Result<ApplyReport, String>
+where
+    F: FnMut(ApplyLiveEvent),
+{
     if plan.has_errors {
         return Err("Cannot apply patch: one or more operations have errors.".into());
     }
@@ -141,9 +206,13 @@ pub fn apply_plan(
     let mut touched = Vec::new();
     let mut summary_parts = Vec::new();
     let mut op_records = Vec::new();
+    let mut preview_to_record: Vec<Option<usize>> = vec![None; plan.previews.len()];
+    let mut has_shell_commands = false;
 
-    for p in &plan.previews {
+    for (p_idx, p) in plan.previews.iter().enumerate() {
         if let Some(action) = &p.action {
+            let rec_idx = op_records.len();
+            preview_to_record[p_idx] = Some(rec_idx);
             match action {
                 PlannedAction::WriteFile {
                     rel_path,
@@ -217,6 +286,62 @@ pub fn apply_plan(
                         after_preview: Some(format!("Copied from: {from_rel}")),
                     });
                 }
+                PlannedAction::DownloadFile {
+                    url,
+                    rel_path,
+                    abs_path,
+                    extract,
+                } => {
+                    // For extraction into a new folder, record the folder as DidNotExist;
+                    // for existing folders, downloader backs up exact archive members before writing.
+                    if !*extract || !abs_path.exists() {
+                        touched.push(rel_path.clone());
+                    }
+                    let label = if *extract {
+                        format!("GET {rel_path} (extract)")
+                    } else {
+                        format!("GET {rel_path}")
+                    };
+                    summary_parts.push(label);
+                    op_records.push(OperationRecord {
+                        badge: "GET".into(),
+                        target: p.title.clone(),
+                        added_lines: 0,
+                        removed_lines: 0,
+                        before_preview: Some(format!("URL: {url}")),
+                        after_preview: Some("Pending download...".into()),
+                    });
+                }
+                PlannedAction::RunCommand {
+                    command,
+                    shell,
+                    cwd_rel,
+                    ..
+                } => {
+                    has_shell_commands = true;
+                    let sh = runner::resolve_shell_label(*shell, cfg.default_shell);
+                    let first_line: String = command
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .chars()
+                        .take(36)
+                        .collect();
+                    summary_parts.push(format!("RUN {first_line}"));
+                    let cwd_note = cwd_rel
+                        .as_deref()
+                        .map(|d| format!("\nWorking directory: {d}"))
+                        .unwrap_or_default();
+                    op_records.push(OperationRecord {
+                        badge: "RUN".into(),
+                        target: p.title.clone(),
+                        added_lines: 0,
+                        removed_lines: 0,
+                        before_preview: Some(format!("Shell: {sh}{cwd_note}\n\n{command}")),
+                        after_preview: Some("Pending execution...".into()),
+                    });
+                }
             }
         }
     }
@@ -231,14 +356,15 @@ pub fn apply_plan(
         )
     };
 
-    let mut backup = if cfg.enable_backup_undo && !touched.is_empty() {
+    let mut backup = if cfg.enable_backup_undo && (!touched.is_empty() || has_shell_commands) {
         Some(backup::create_snapshot(
             cfg,
             project_root,
             &touched,
             summary,
             raw_patch.to_string(),
-            op_records,
+            op_records.clone(),
+            has_shell_commands,
         )?)
     } else {
         None
@@ -246,19 +372,164 @@ pub fn apply_plan(
 
     let mut applied_count = 0;
     let mut errors = Vec::new();
+    let mut records_updated = false;
 
-    for p in &plan.previews {
-        if let Some(action) = &p.action {
-            match execute_planned_action(action) {
+    for (p_idx, p) in plan.previews.iter().enumerate() {
+        if control.is_cancelled() {
+            errors.push("Operation cancelled by user.".into());
+            break;
+        }
+        let Some(action) = &p.action else {
+            continue;
+        };
+        let rec_idx = preview_to_record[p_idx];
+
+        match action {
+            PlannedAction::DownloadFile {
+                url,
+                rel_path,
+                abs_path,
+                extract,
+            } => {
+                records_updated = true;
+                let res = downloader::execute_download(
+                    url,
+                    rel_path,
+                    abs_path,
+                    *extract,
+                    project_root,
+                    cfg,
+                    control,
+                    |prog| on_event(ApplyLiveEvent::DownloadProgress(prog)),
+                    |paths| {
+                        if let Some(ref mut snap) = backup {
+                            backup::append_paths_to_snapshot(snap, paths)
+                        } else {
+                            Ok(())
+                        }
+                    },
+                );
+                match res {
+                    Ok(outcome) => {
+                        applied_count += 1;
+                        if let Some(idx) = rec_idx {
+                            op_records[idx].after_preview = Some(outcome.summary_note);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(idx) = rec_idx {
+                            op_records[idx].after_preview = Some(format!("Error: {e}"));
+                        }
+                        errors.push(format!("{}: {e}", p.title));
+                        if control.is_cancelled() {
+                            break;
+                        }
+                    }
+                }
+            }
+            PlannedAction::RunCommand {
+                command,
+                shell,
+                cwd_abs,
+                ..
+            } => {
+                records_updated = true;
+                if !cwd_abs.is_dir() {
+                    let msg = format!(
+                        "Working directory '{}' does not exist.",
+                        cwd_abs.display()
+                    );
+                    if let Some(idx) = rec_idx {
+                        op_records[idx].after_preview = Some(format!("Error: {msg}"));
+                    }
+                    errors.push(format!("{}: {msg}", p.title));
+                    break;
+                }
+
+                let sh_label = runner::resolve_shell_label(*shell, cfg.default_shell).to_string();
+                on_event(ApplyLiveEvent::CommandStarted {
+                    command: command.clone(),
+                    shell_label: sh_label.clone(),
+                    cwd: cwd_abs.to_string_lossy().to_string(),
+                });
+
+                let run_cfg = CommandRunConfig {
+                    command: command.clone(),
+                    shell: *shell,
+                    default_shell: cfg.default_shell,
+                    cwd: cwd_abs.clone(),
+                    timeout_secs: cfg.command_timeout_secs,
+                    proxy: cfg.proxy.clone(),
+                };
+
+                match runner::execute_command(&run_cfg, control.cancel_flag(), |chunk| {
+                    on_event(ApplyLiveEvent::CommandOutput(chunk));
+                }) {
+                    Ok(res) => {
+                        on_event(ApplyLiveEvent::CommandFinished {
+                            exit_code: res.exit_code,
+                            success: res.success,
+                            timed_out: res.timed_out,
+                            cancelled: res.cancelled,
+                            duration_ms: res.duration_ms,
+                        });
+
+                        let status_hdr = if res.cancelled {
+                            format!("CANCELLED after {} ms", res.duration_ms)
+                        } else if res.timed_out {
+                            format!(
+                                "TIMED OUT after {}s ({} ms)",
+                                cfg.command_timeout_secs, res.duration_ms
+                            )
+                        } else {
+                            format!(
+                                "Exit code: {} ({} ms)",
+                                res.exit_code
+                                    .map(|c| c.to_string())
+                                    .unwrap_or_else(|| "?".into()),
+                                res.duration_ms
+                            )
+                        };
+
+                        if let Some(idx) = rec_idx {
+                            op_records[idx].after_preview = Some(truncate_preview(format!(
+                                "{status_hdr}\n\n{}",
+                                res.combined_output
+                            )));
+                        }
+
+                        if res.success {
+                            applied_count += 1;
+                        } else {
+                            errors.push(format!("{}: {status_hdr}", p.title));
+                            // Stop remaining commands on non-zero exit so dependent steps (e.g. git push after failed cargo test) do not run
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(idx) = rec_idx {
+                            op_records[idx].after_preview = Some(format!("Error: {e}"));
+                        }
+                        errors.push(format!("{}: {e}", p.title));
+                        break;
+                    }
+                }
+            }
+            other => match execute_planned_action(other) {
                 Ok(()) => applied_count += 1,
                 Err(e) => errors.push(format!("{}: {e}", p.title)),
-            }
+            },
         }
     }
 
     if let Some(ref mut snap) = backup {
-        if !errors.is_empty() {
-            let _ = backup::update_snapshot_status(snap, "PARTIAL", errors.clone());
+        if !errors.is_empty() || records_updated {
+            let st = if errors.is_empty() {
+                "APPLIED"
+            } else {
+                "PARTIAL"
+            };
+            let _ = backup::update_snapshot_after_apply(snap, st, errors.clone(), op_records);
         }
     }
 
@@ -315,6 +586,9 @@ fn execute_planned_action(action: &PlannedAction) -> Result<(), String> {
                     .map_err(|e| format!("Failed to copy file: {e}"))
             }
         }
+        PlannedAction::DownloadFile { .. } | PlannedAction::RunCommand { .. } => {
+            Err("Internal: network and shell actions require streaming execution.".into())
+        }
     }
 }
 
@@ -367,14 +641,68 @@ pub fn reapply_snapshot(record: &BackupRecord, cfg: &AppConfig) -> Result<usize,
     let mut updated = record.clone();
     backup::refresh_snapshot_files(&mut updated)?;
 
+    let ctrl = TransferControl::default();
     let mut applied_count = 0usize;
     let mut errors = Vec::new();
     for p in &plan.previews {
-        if let Some(action) = &p.action {
-            match execute_planned_action(action) {
+        let Some(action) = &p.action else {
+            continue;
+        };
+        match action {
+            PlannedAction::DownloadFile {
+                url,
+                rel_path,
+                abs_path,
+                extract,
+            } => {
+                match downloader::execute_download(
+                    url,
+                    rel_path,
+                    abs_path,
+                    *extract,
+                    &project_root,
+                    cfg,
+                    &ctrl,
+                    |_| {},
+                    |paths| backup::append_paths_to_snapshot(&mut updated, paths),
+                ) {
+                    Ok(_) => applied_count += 1,
+                    Err(e) => errors.push(format!("{}: {e}", p.title)),
+                }
+            }
+            PlannedAction::RunCommand {
+                command,
+                shell,
+                cwd_abs,
+                ..
+            } => {
+                let run_cfg = CommandRunConfig {
+                    command: command.clone(),
+                    shell: *shell,
+                    default_shell: cfg.default_shell,
+                    cwd: cwd_abs.clone(),
+                    timeout_secs: cfg.command_timeout_secs,
+                    proxy: cfg.proxy.clone(),
+                };
+                match runner::execute_command(&run_cfg, ctrl.cancel_flag(), |_| {}) {
+                    Ok(res) if res.success => applied_count += 1,
+                    Ok(res) => {
+                        errors.push(format!(
+                            "{}: command exited with {:?}",
+                            p.title, res.exit_code
+                        ));
+                        break;
+                    }
+                    Err(e) => {
+                        errors.push(format!("{}: {e}", p.title));
+                        break;
+                    }
+                }
+            }
+            other => match execute_planned_action(other) {
                 Ok(()) => applied_count += 1,
                 Err(e) => errors.push(format!("{}: {e}", p.title)),
-            }
+            },
         }
     }
 
@@ -453,7 +781,7 @@ fn preview_new(
             status: OpStatus::Error(e),
             added_lines: 0,
             removed_lines: 0,
-            diff_lines: vec![],
+            danger_warning: None, diff_lines: vec![],
             action: None,
         },
         Ok(abs_path) => {
@@ -488,7 +816,7 @@ fn preview_new(
                         status: OpStatus::Error(e),
                         added_lines: 0,
                         removed_lines: 0,
-                        diff_lines: vec![],
+                        danger_warning: None, diff_lines: vec![],
                         action: None,
                     }
                 }
@@ -519,7 +847,7 @@ fn preview_new(
                 },
                 added_lines: added,
                 removed_lines: removed,
-                diff_lines: diff,
+                danger_warning: None, diff_lines: diff,
                 action: Some(PlannedAction::WriteFile {
                     rel_path: rel_path.into(),
                     abs_path,
@@ -546,7 +874,7 @@ fn preview_edit(
                 status: OpStatus::Error(e),
                 added_lines: 0,
                 removed_lines: 0,
-                diff_lines: vec![],
+                danger_warning: None, diff_lines: vec![],
                 action: None,
             }
         }
@@ -563,7 +891,7 @@ fn preview_edit(
                 ),
                 added_lines: 0,
                 removed_lines: 0,
-                diff_lines: vec![],
+                danger_warning: None, diff_lines: vec![],
                 action: None,
             }
         }
@@ -576,7 +904,7 @@ fn preview_edit(
                     status: OpStatus::Error(format!("Cannot read file: {e}")),
                     added_lines: 0,
                     removed_lines: 0,
-                    diff_lines: vec![],
+                    danger_warning: None, diff_lines: vec![],
                     action: None,
                 }
             }
@@ -605,7 +933,7 @@ fn preview_edit(
                     status: OpStatus::Error(e),
                     added_lines: 0,
                     removed_lines: 0,
-                    diff_lines: vec![],
+                    danger_warning: None, diff_lines: vec![],
                     action: None,
                 }
             }
@@ -641,7 +969,7 @@ fn preview_edit(
                 },
                 added_lines: added,
                 removed_lines: removed,
-                diff_lines: diff,
+                danger_warning: None, diff_lines: diff,
                 action: Some(PlannedAction::WriteFile {
                     rel_path: rel_path.into(),
                     abs_path,
@@ -655,7 +983,7 @@ fn preview_edit(
             status: OpStatus::Error(err),
             added_lines: 0,
             removed_lines: 0,
-            diff_lines: vec![],
+            danger_warning: None, diff_lines: vec![],
             action: None,
         },
     }
@@ -674,7 +1002,7 @@ fn preview_delete(
             status: OpStatus::Error("Blocked by settings: file deletion is disabled.".into()),
             added_lines: 0,
             removed_lines: 0,
-            diff_lines: vec![],
+            danger_warning: None, diff_lines: vec![],
             action: None,
         };
     }
@@ -685,7 +1013,7 @@ fn preview_delete(
             status: OpStatus::Error(e),
             added_lines: 0,
             removed_lines: 0,
-            diff_lines: vec![],
+            danger_warning: None, diff_lines: vec![],
             action: None,
         },
         Ok(abs_path) => {
@@ -701,7 +1029,7 @@ fn preview_delete(
                     status: OpStatus::Error("Target file/folder does not exist.".into()),
                     added_lines: 0,
                     removed_lines: 0,
-                    diff_lines: vec![],
+                    danger_warning: None, diff_lines: vec![],
                     action: None,
                 };
             }
@@ -720,7 +1048,7 @@ fn preview_delete(
                 },
                 added_lines: 0,
                 removed_lines: 0,
-                diff_lines: vec![],
+                danger_warning: None, diff_lines: vec![],
                 action: Some(PlannedAction::DeletePath {
                     rel_path: rel_path.into(),
                     abs_path,
@@ -745,7 +1073,7 @@ fn preview_move(
             status: OpStatus::Error("Blocked by settings: file move/rename is disabled.".into()),
             added_lines: 0,
             removed_lines: 0,
-            diff_lines: vec![],
+            danger_warning: None, diff_lines: vec![],
             action: None,
         };
     }
@@ -759,7 +1087,7 @@ fn preview_move(
                 status: OpStatus::Error(e),
                 added_lines: 0,
                 removed_lines: 0,
-                diff_lines: vec![],
+                danger_warning: None, diff_lines: vec![],
                 action: None,
             }
         }
@@ -773,7 +1101,7 @@ fn preview_move(
                 status: OpStatus::Error(e),
                 added_lines: 0,
                 removed_lines: 0,
-                diff_lines: vec![],
+                danger_warning: None, diff_lines: vec![],
                 action: None,
             }
         }
@@ -790,7 +1118,7 @@ fn preview_move(
                 )),
                 added_lines: 0,
                 removed_lines: 0,
-                diff_lines: vec![],
+                danger_warning: None, diff_lines: vec![],
                 action: None,
             }
         }
@@ -802,7 +1130,7 @@ fn preview_move(
                     status: OpStatus::Error(format!("Source '{from}' does not exist.")),
                     added_lines: 0,
                     removed_lines: 0,
-                    diff_lines: vec![],
+                    danger_warning: None, diff_lines: vec![],
                     action: None,
                 };
             }
@@ -827,7 +1155,7 @@ fn preview_move(
         },
         added_lines: 0,
         removed_lines: 0,
-        diff_lines: vec![],
+        danger_warning: None, diff_lines: vec![],
         action: Some(PlannedAction::MovePath {
             from_rel: from.into(),
             to_rel: to.into(),
@@ -859,7 +1187,7 @@ fn preview_copy(
                 status: OpStatus::Error(e),
                 added_lines: 0,
                 removed_lines: 0,
-                diff_lines: vec![],
+                danger_warning: None, diff_lines: vec![],
                 action: None,
             }
         }
@@ -873,7 +1201,7 @@ fn preview_copy(
                 status: OpStatus::Error(e),
                 added_lines: 0,
                 removed_lines: 0,
-                diff_lines: vec![],
+                danger_warning: None, diff_lines: vec![],
                 action: None,
             }
         }
@@ -891,7 +1219,7 @@ fn preview_copy(
                 )),
                 added_lines: 0,
                 removed_lines: 0,
-                diff_lines: vec![],
+                danger_warning: None, diff_lines: vec![],
                 action: None,
             }
         }
@@ -903,7 +1231,7 @@ fn preview_copy(
                     status: OpStatus::Error(format!("Source '{from}' does not exist.")),
                     added_lines: 0,
                     removed_lines: 0,
-                    diff_lines: vec![],
+                    danger_warning: None, diff_lines: vec![],
                     action: None,
                 };
             }
@@ -926,7 +1254,7 @@ fn preview_copy(
                 )),
                 added_lines: 0,
                 removed_lines: 0,
-                diff_lines: vec![],
+                danger_warning: None, diff_lines: vec![],
                 action: None,
             };
         }
@@ -942,7 +1270,7 @@ fn preview_copy(
             },
             added_lines: 0,
             removed_lines: 0,
-            diff_lines: vec![],
+            danger_warning: None, diff_lines: vec![],
             action: Some(PlannedAction::CopyPath {
                 from_rel: from.into(),
                 to_rel: to.into(),
@@ -968,7 +1296,7 @@ fn preview_copy(
                 )),
                 added_lines: 0,
                 removed_lines: 0,
-                diff_lines: vec![],
+                danger_warning: None, diff_lines: vec![],
                 action: None,
             };
         }
@@ -1010,11 +1338,218 @@ fn preview_copy(
         status: OpStatus::Ready { note },
         added_lines: added,
         removed_lines: removed,
-        diff_lines: diff,
+        danger_warning: None, diff_lines: diff,
         action: Some(PlannedAction::WriteFile {
             rel_path: to.into(),
             abs_path: to_abs,
             new_content: final_content,
+        }),
+    }
+}
+
+fn preview_download(
+    url: &str,
+    to: &str,
+    extract: bool,
+    project_root: &Path,
+    cfg: &AppConfig,
+    _virtual_files: &mut HashMap<PathBuf, Option<String>>,
+) -> OpPreview {
+    let title = if extract {
+        format!("{to} (extract)")
+    } else {
+        to.to_string()
+    };
+
+    if !cfg.allow_network_downloads {
+        return OpPreview {
+            badge: "GET",
+            title,
+            status: OpStatus::Error(
+                "Blocked by settings: network downloads (@@GET) are disabled. Enable in Settings -> Patch Engine & Safety."
+                    .into(),
+            ),
+            danger_warning: None,
+            added_lines: 0,
+            removed_lines: 0,
+            diff_lines: vec![],
+            action: None,
+        };
+    }
+
+    if let Err(e) = downloader::validate_download_url(url) {
+        return OpPreview {
+            badge: "GET",
+            title,
+            status: OpStatus::Error(e),
+            danger_warning: None,
+            added_lines: 0,
+            removed_lines: 0,
+            diff_lines: vec![],
+            action: None,
+        };
+    }
+
+    let clean_to = to.trim_end_matches('/');
+    if clean_to.is_empty() {
+        return OpPreview {
+            badge: "GET",
+            title,
+            status: OpStatus::Error("Destination path cannot be empty.".into()),
+            danger_warning: None,
+            added_lines: 0,
+            removed_lines: 0,
+            diff_lines: vec![],
+            action: None,
+        };
+    }
+
+    let abs_path = match resolve_safe_path(project_root, clean_to, cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            return OpPreview {
+                badge: "GET",
+                title,
+                status: OpStatus::Error(e),
+                danger_warning: None,
+                added_lines: 0,
+                removed_lines: 0,
+                diff_lines: vec![],
+                action: None,
+            }
+        }
+    };
+
+    if !extract && (to.ends_with('/') || abs_path.is_dir()) {
+        return OpPreview {
+            badge: "GET",
+            title,
+            status: OpStatus::Error(
+                "Destination is a directory. Specify a file path or add `(extract)` for archives."
+                    .into(),
+            ),
+            danger_warning: None,
+            added_lines: 0,
+            removed_lines: 0,
+            diff_lines: vec![],
+            action: None,
+        };
+    }
+
+    let note = if extract {
+        if abs_path.exists() {
+            format!("Will download {url} and extract (.zip/.tar.gz) into existing folder '{clean_to}'")
+        } else {
+            format!("Will download {url} and extract (.zip/.tar.gz) into new folder '{clean_to}'")
+        }
+    } else if abs_path.exists() {
+        format!("Will download {url} (overwrites existing file; limit {} MB)", cfg.max_download_mb)
+    } else {
+        format!("Will download {url} (limit {} MB)", cfg.max_download_mb)
+    };
+
+    OpPreview {
+        badge: "GET",
+        title,
+        status: OpStatus::Ready { note },
+        danger_warning: None,
+        added_lines: 0,
+        removed_lines: 0,
+        diff_lines: vec![DiffLine::Context(format!("URL: {url}"))],
+        action: Some(PlannedAction::DownloadFile {
+            url: url.to_string(),
+            rel_path: clean_to.to_string(),
+            abs_path,
+            extract,
+        }),
+    }
+}
+
+fn preview_run(
+    command: &str,
+    shell: CommandShell,
+    cwd: Option<&str>,
+    project_root: &Path,
+    cfg: &AppConfig,
+) -> OpPreview {
+    let sh_label = runner::resolve_shell_label(shell, cfg.default_shell);
+    let first_line: String = command
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or(command)
+        .trim()
+        .chars()
+        .take(64)
+        .collect();
+    let multi_suffix = if command.lines().count() > 1 {
+        format!(" (+{} lines)", command.lines().count() - 1)
+    } else {
+        String::new()
+    };
+    let cwd_suffix = cwd.map(|d| format!("  [in {d}]")).unwrap_or_default();
+    let title = format!("{first_line}{multi_suffix}{cwd_suffix}");
+
+    if !cfg.allow_shell_commands {
+        return OpPreview {
+            badge: "RUN",
+            title,
+            status: OpStatus::Error(
+                "Blocked by settings: shell commands (@@RUN) are disabled by default for safety. Enable in Settings -> Patch Engine & Safety."
+                    .into(),
+            ),
+            danger_warning: runner::detect_danger_warning(command).map(String::from),
+            added_lines: 0,
+            removed_lines: 0,
+            diff_lines: command
+                .lines()
+                .map(|l| DiffLine::Context(l.to_string()))
+                .collect(),
+            action: None,
+        };
+    }
+
+    let cwd_abs = if let Some(rel) = cwd {
+        match resolve_safe_path(project_root, rel, cfg) {
+            Ok(p) => p,
+            Err(e) => {
+                return OpPreview {
+                    badge: "RUN",
+                    title,
+                    status: OpStatus::Error(e),
+                    danger_warning: runner::detect_danger_warning(command).map(String::from),
+                    added_lines: 0,
+                    removed_lines: 0,
+                    diff_lines: vec![],
+                    action: None,
+                }
+            }
+        }
+    } else {
+        project_root.to_path_buf()
+    };
+
+    let danger_warning = runner::detect_danger_warning(command).map(String::from);
+    let note = format!(
+        "[{sh_label}] Runs in Terminal (timeout {}s) — manual review required; shell side effects cannot be auto-undone",
+        cfg.command_timeout_secs
+    );
+
+    OpPreview {
+        badge: "RUN",
+        title,
+        status: OpStatus::Ready { note },
+        danger_warning,
+        added_lines: 0,
+        removed_lines: 0,
+        diff_lines: command
+            .lines()
+            .map(|l| DiffLine::Context(l.to_string()))
+            .collect(),
+        action: Some(PlannedAction::RunCommand {
+            command: command.to_string(),
+            shell,
+            cwd_rel: cwd.map(String::from),
+            cwd_abs,
         }),
     }
 }
@@ -1220,7 +1755,10 @@ fn op_primary_path(op: &PatchOp) -> String {
         PatchOp::NewFile { path, .. }
         | PatchOp::EditFile { path, .. }
         | PatchOp::Delete { path } => path.replace('\\', "/").to_lowercase(),
-        PatchOp::Move { to, .. } | PatchOp::Copy { to, .. } => to.replace('\\', "/").to_lowercase(),
+        PatchOp::Move { to, .. }
+        | PatchOp::Copy { to, .. }
+        | PatchOp::Download { to, .. } => to.replace('\\', "/").to_lowercase(),
+        PatchOp::RunCommand { command, .. } => command.trim().to_lowercase(),
     }
 }
 
@@ -3011,6 +3549,39 @@ brand new
         assert!(ctx.contains("Current blocks in `@@EDIT README.md`:"));
         assert!(ctx.contains("Block #1: @@LINE 15-16"));
         assert!(ctx.contains("Block #2 [FAILED]: @@LINE 15-15"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_guards_run_by_default_and_executes_when_enabled() {
+        let dir = temp_test_dir("run_guard");
+        let patch = "@@RUN echo hello_aipatch";
+        let doc = parse_patch(patch, true).unwrap();
+
+        // Disabled by default for safety
+        let mut cfg = AppConfig::default();
+        cfg.enable_backup_undo = false;
+        let blocked = build_plan(&doc, &dir, &cfg);
+        assert!(blocked.has_errors);
+
+        // Enabled explicitly
+        cfg.allow_shell_commands = true;
+        let plan = build_plan(&doc, &dir, &cfg);
+        assert!(!plan.has_errors);
+        assert!(plan_has_shell_commands(&plan));
+
+        let mut streamed = String::new();
+        let ctrl = TransferControl::default();
+        let report = apply_plan_with_callbacks(&plan, patch, &dir, &cfg, &ctrl, |ev| {
+            if let ApplyLiveEvent::CommandOutput(c) = ev {
+                streamed.push_str(&c.text);
+            }
+        })
+        .unwrap();
+        assert_eq!(report.applied_count, 1);
+        assert!(report.errors.is_empty());
+        assert!(streamed.contains("hello_aipatch"));
 
         let _ = fs::remove_dir_all(&dir);
     }

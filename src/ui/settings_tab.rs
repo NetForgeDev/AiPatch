@@ -1,10 +1,18 @@
-use crate::config::{AccentPreset, AppConfig, StorageLocation};
+use crate::config::{
+    AccentPreset, AppConfig, ProxyMode, ProxyScheme, ShellKind, StorageLocation,
+};
+use crate::core::net;
 use crate::ui::app::AiPatchApp;
 use crate::ui::theme::{self, FluentPalette};
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 
 impl AiPatchApp {
-    pub(super) fn render_settings_tab(&mut self, ui: &mut egui::Ui, p: &FluentPalette) {
+    pub(super) fn render_settings_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &FluentPalette,
+    ) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Settings").size(20.0).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -258,6 +266,329 @@ impl AiPatchApp {
                             &mut self.config.protect_self_executable,
                             p,
                         );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Allow File Downloads (@@GET)",
+                            "Permit patches to download files or extract .zip/.tar.gz archives into the project sandbox.",
+                            &mut self.config.allow_network_downloads,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_u64_slider_row(
+                            ui,
+                            "max_dl_mb",
+                            "Max Download Size",
+                            "Safety limit per @@GET download (archive extraction capped at 5x this limit).",
+                            &mut self.config.max_download_mb,
+                            5..=1024,
+                            Some(5.0),
+                            "MB",
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Allow Shell Commands (@@RUN)",
+                            "Disabled by default for safety. Even when enabled, @@RUN patches always require manual Apply (never Zero-Click).",
+                            &mut self.config.allow_shell_commands,
+                            p,
+                        );
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Default Command Shell")
+                                        .color(p.text_primary)
+                                        .strong()
+                                        .size(13.5),
+                                );
+                                ui.label(
+                                    RichText::new("Used when @@RUN does not explicitly specify :ps or :cmd.")
+                                        .color(p.text_secondary)
+                                        .size(11.5),
+                                );
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    egui::ComboBox::from_id_salt("default_shell_combo")
+                                        .selected_text(self.config.default_shell.label())
+                                        .width(180.0)
+                                        .show_ui(ui, |ui| {
+                                            for kind in ShellKind::ALL {
+                                                if ui
+                                                    .selectable_value(
+                                                        &mut self.config.default_shell,
+                                                        kind,
+                                                        kind.label(),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    changed = true;
+                                                }
+                                            }
+                                        });
+                                },
+                            );
+                        });
+                        ui.separator();
+                        changed |= theme::setting_u64_slider_row(
+                            ui,
+                            "cmd_timeout",
+                            "Command Timeout",
+                            "Automatically terminate @@RUN or Terminal commands that hang longer than this duration.",
+                            &mut self.config.command_timeout_secs,
+                            10..=600,
+                            Some(10.0),
+                            "sec",
+                            p,
+                        );
+                    });
+
+                    ui.add_space(12.0);
+
+                    // 4. Network & Global Proxy (shared across all projects)
+                    ui.label(
+                        RichText::new("Network & Global Proxy")
+                            .strong()
+                            .color(p.accent),
+                    );
+                    ui.add_space(4.0);
+                    theme::fluent_card(p).show(ui, |ui| {
+                        ui.label(
+                            RichText::new(
+                                "Applies globally to App Updates, Prompt Updates, Git Clone, @@GET downloads, and optionally @@RUN shell commands.",
+                            )
+                            .color(p.text_secondary)
+                            .size(12.0),
+                        );
+                        ui.add_space(6.0);
+
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .radio(
+                                    self.config.proxy.mode == ProxyMode::Direct,
+                                    "Direct (No Proxy)",
+                                )
+                                .clicked()
+                                && self.config.proxy.mode != ProxyMode::Direct
+                            {
+                                self.config.proxy.mode = ProxyMode::Direct;
+                                self.proxy_test_status = None;
+                                changed = true;
+                            }
+                            if ui
+                                .radio(
+                                    self.config.proxy.mode == ProxyMode::System,
+                                    "System / Environment",
+                                )
+                                .clicked()
+                                && self.config.proxy.mode != ProxyMode::System
+                            {
+                                self.config.proxy.mode = ProxyMode::System;
+                                self.proxy_test_status = None;
+                                changed = true;
+                            }
+                            if ui
+                                .radio(
+                                    self.config.proxy.mode == ProxyMode::Custom,
+                                    "Custom Proxy",
+                                )
+                                .clicked()
+                                && self.config.proxy.mode != ProxyMode::Custom
+                            {
+                                self.config.proxy.mode = ProxyMode::Custom;
+                                self.proxy_test_status = None;
+                                changed = true;
+                            }
+                        });
+
+                        if self.config.proxy.mode == ProxyMode::Custom {
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.add_space(6.0);
+
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Protocol:").strong().size(12.5));
+                                egui::ComboBox::from_id_salt("proxy_scheme_combo")
+                                    .selected_text(self.config.proxy.scheme.label())
+                                    .width(170.0)
+                                    .show_ui(ui, |ui| {
+                                        for scheme in ProxyScheme::ALL {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.config.proxy.scheme,
+                                                    scheme,
+                                                    scheme.label(),
+                                                )
+                                                .changed()
+                                            {
+                                                changed = true;
+                                            }
+                                        }
+                                    });
+
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("Host:").strong().size(12.5));
+                                let host_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut self.config.proxy.host)
+                                        .hint_text("127.0.0.1")
+                                        .margin(Margin::symmetric(8, 5))
+                                        .desired_width(175.0),
+                                );
+                                let host_ctx = theme::attach_text_context_menu(
+                                    &host_resp,
+                                    &mut self.config.proxy.host,
+                                    true,
+                                );
+                                if host_resp.changed() || host_ctx {
+                                    changed = true;
+                                }
+
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("Port:").strong().size(12.5));
+                                let port_id = ui.make_persistent_id("proxy_port_edit");
+                                let mut port_buf = ui
+                                    .data_mut(|d| d.get_temp::<String>(port_id))
+                                    .unwrap_or_else(|| self.config.proxy.port.to_string());
+                                let port_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut port_buf)
+                                        .id(port_id)
+                                        .font(egui::TextStyle::Monospace)
+                                        .horizontal_align(egui::Align::Center)
+                                        .desired_width(68.0),
+                                );
+                                let port_ctx =
+                                    theme::attach_text_context_menu(&port_resp, &mut port_buf, true);
+                                if port_resp.changed() || port_ctx {
+                                    if let Ok(parsed) = port_buf.trim().parse::<u16>() {
+                                        if parsed > 0 && parsed != self.config.proxy.port {
+                                            self.config.proxy.port = parsed;
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                                if port_resp.lost_focus() {
+                                    port_buf = self.config.proxy.port.to_string();
+                                } else if !port_resp.has_focus() {
+                                    port_buf = self.config.proxy.port.to_string();
+                                }
+                                ui.data_mut(|d| d.insert_temp(port_id, port_buf));
+                            });
+
+                            ui.add_space(6.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Username (optional):").size(12.0));
+                                let u_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut self.config.proxy.username)
+                                        .hint_text("optional")
+                                        .margin(Margin::symmetric(8, 5))
+                                        .desired_width(145.0),
+                                );
+                                let u_ctx = theme::attach_text_context_menu(
+                                    &u_resp,
+                                    &mut self.config.proxy.username,
+                                    true,
+                                );
+                                if u_resp.changed() || u_ctx {
+                                    changed = true;
+                                }
+
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("Password:").size(12.0));
+                                let p_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut self.config.proxy.password)
+                                        .password(!self.show_proxy_password)
+                                        .hint_text("optional")
+                                        .margin(Margin::symmetric(8, 5))
+                                        .desired_width(145.0),
+                                );
+                                if p_resp.changed() {
+                                    changed = true;
+                                }
+                                let eye_lbl = if self.show_proxy_password {
+                                    "Hide"
+                                } else {
+                                    "Show"
+                                };
+                                if ui.button(eye_lbl).clicked() {
+                                    self.show_proxy_password = !self.show_proxy_password;
+                                }
+                            });
+
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Bypass (NO_PROXY):").size(12.0));
+                                let np_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut self.config.proxy.no_proxy)
+                                        .hint_text("localhost,127.0.0.1")
+                                        .margin(Margin::symmetric(8, 5))
+                                        .desired_width(f32::INFINITY),
+                                );
+                                let np_ctx = theme::attach_text_context_menu(
+                                    &np_resp,
+                                    &mut self.config.proxy.no_proxy,
+                                    true,
+                                );
+                                if np_resp.changed() || np_ctx {
+                                    changed = true;
+                                }
+                            });
+
+                            ui.add_space(6.0);
+                            ui.separator();
+                            changed |= theme::setting_toggle_row(
+                                ui,
+                                "Pass Proxy Env Vars to Shell Commands (@@RUN & Terminal)",
+                                "Exports HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY so cargo, git, npm, and pip use this proxy.",
+                                &mut self.config.proxy.apply_to_shell,
+                                p,
+                            );
+                        }
+
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Active: {}",
+                                    net::proxy_display_url(&self.config.proxy)
+                                ))
+                                .monospace()
+                                .size(11.5)
+                                .color(p.accent),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let btn_lbl = if self.testing_proxy {
+                                        "Testing..."
+                                    } else {
+                                        "Test Connection"
+                                    };
+                                    if ui
+                                        .add_enabled(!self.testing_proxy, egui::Button::new(btn_lbl))
+                                        .clicked()
+                                    {
+                                        self.spawn_test_proxy(ctx.clone());
+                                    }
+                                    if self.testing_proxy {
+                                        ui.spinner();
+                                    }
+                                },
+                            );
+                        });
+                        if let Some((msg, is_err)) = &self.proxy_test_status {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(msg)
+                                    .size(11.5)
+                                    .color(if *is_err { p.danger } else { p.success })
+                                    .strong(),
+                            );
+                        }
                     });
 
                     ui.add_space(12.0);

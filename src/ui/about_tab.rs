@@ -252,6 +252,14 @@ impl AiPatchApp {
                         "@@REGEX* / @@DEDUP / @@SORT / @@TRIM / @@WRAP / @@FMT / @@CASE",
                         "Zero-token bulk text transforms inside @@EDIT (optional line ranges supported)",
                     ),
+                    (
+                        "@@GET url -> dest [(extract)]",
+                        "Download files or safely extract .zip/.tar.gz archives with Pause/Resume/Cancel & Undo",
+                    ),
+                    (
+                        "@@RUN[:ps|:cmd][(dir)] cmd",
+                        "Run PowerShell/CMD commands in Terminal (opt-in in Settings, manual Apply required)",
+                    ),
                 ];
                 for (cmd, desc) in rows {
                     ui.horizontal(|ui| {
