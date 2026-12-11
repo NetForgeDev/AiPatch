@@ -19,6 +19,8 @@ pub fn is_likely_patch(input: &str) -> bool {
             || t.starts_with("@@RUN ")
             || t.starts_with("@@RUN:")
             || t.starts_with("@@RUN(")
+            || t.starts_with("@@ZIP ")
+            || t.starts_with("@@UNZIP ")
     });
     if !has_marker {
         return false;
@@ -500,6 +502,34 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                 shell,
                 cwd,
             });
+        }
+        else if let Some(rest) = line.strip_prefix("@@ZIP ") {
+            let parts: Vec<&str> = rest.split("->").collect();
+            if parts.len() != 2 {
+                return Err(ParseError {
+                    line: line_no,
+                    message:
+                        "Invalid @@ZIP syntax. Expected: @@ZIP src/path -> out/archive.zip|.tar.gz"
+                            .into(),
+                });
+            }
+            let from = clean_path(parts[0], line_no)?;
+            let to = clean_path(parts[1], line_no)?;
+            operations.push(PatchOp::Archive { from, to });
+            i += 1;
+        } else if let Some(rest) = line.strip_prefix("@@UNZIP ") {
+            let parts: Vec<&str> = rest.split("->").collect();
+            if parts.len() != 2 {
+                return Err(ParseError {
+                    line: line_no,
+                    message: "Invalid @@UNZIP syntax. Expected: @@UNZIP archive.zip -> dest/dir"
+                        .into(),
+                });
+            }
+            let from = clean_path(parts[0], line_no)?;
+            let to = clean_path(parts[1], line_no)?;
+            operations.push(PatchOp::Extract { from, to });
+            i += 1;
         } else {
             let trimmed = line.trim();
             if is_edit_sub_directive(trimmed) || trimmed == "@@WITH" || trimmed == "@@..." {
@@ -700,6 +730,8 @@ fn unescape_directive_line(line: &str) -> String {
             || after_slash.starts_with("RUN ")
             || after_slash.starts_with("RUN:")
             || after_slash.starts_with("RUN(")
+            || after_slash.starts_with("ZIP ")
+            || after_slash.starts_with("UNZIP ")
             || after_slash == "DEDUP"
             || after_slash.starts_with("DEDUP ")
             || after_slash == "SORT"
@@ -945,6 +977,8 @@ fn strip_outer_markdown_fence(input: &str) -> String {
             || s.starts_with("@@RUN ")
             || s.starts_with("@@RUN:")
             || s.starts_with("@@RUN(")
+            || s.starts_with("@@ZIP ")
+            || s.starts_with("@@UNZIP ")
     };
 
     let mut idx = 0;
@@ -1224,6 +1258,14 @@ pub fn serialize_patch(doc: &PatchDocument) -> String {
                 }
                 out.push(String::new());
             }
+            PatchOp::Archive { from, to } => {
+                out.push(format!("@@ZIP {from} -> {to}"));
+                out.push(String::new());
+            }
+            PatchOp::Extract { from, to } => {
+                out.push(format!("@@UNZIP {from} -> {to}"));
+                out.push(String::new());
+            }
         }
     }
     while out.last().is_some_and(|l| l.is_empty()) {
@@ -1253,6 +1295,8 @@ fn escape_directive_line(line: &str) -> String {
             || after_at.starts_with("RUN ")
             || after_at.starts_with("RUN:")
             || after_at.starts_with("RUN(")
+            || after_at.starts_with("ZIP ")
+            || after_at.starts_with("UNZIP ")
             || after_at == "DEDUP"
             || after_at.starts_with("DEDUP ")
             || after_at == "SORT"
@@ -1631,6 +1675,21 @@ bar();
             }
         );
 
+        let serialized = serialize_patch(&parsed);
+        let reparsed = parse_patch(&serialized, true).unwrap();
+        assert_eq!(parsed.operations, reparsed.operations);
+    }
+
+    #[test]
+    fn parses_and_serializes_zip_and_unzip_directives() {
+        let input = [
+            "@@ZIP src -> dist/src_backup.zip",
+            "@@UNZIP dist/src_backup.zip -> restored/",
+        ]
+        .join("\n");
+        assert!(is_likely_patch(&input));
+        let parsed = parse_patch(&input, true).unwrap();
+        assert_eq!(parsed.operations.len(), 2);
         let serialized = serialize_patch(&parsed);
         let reparsed = parse_patch(&serialized, true).unwrap();
         assert_eq!(parsed.operations, reparsed.operations);

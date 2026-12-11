@@ -117,6 +117,14 @@ pub enum PatchOp {
         /// Optional relative working directory inside the project root
         cwd: Option<String>,
     },
+    Archive {
+        from: String,
+        to: String,
+    },
+    Extract {
+        from: String,
+        to: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

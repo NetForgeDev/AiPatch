@@ -296,6 +296,30 @@ impl AiPatchApp {
                                 },
                             );
                         });
+                        if let Some(elapsed_secs) =
+                            self.terminal_timeout_warning.as_ref().map(|w| w.elapsed_secs)
+                        {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Running for {}s (exceeded {}s threshold) — click Stop if it appears stuck, or Open Terminal to send input.",
+                                        elapsed_secs, self.config.command_timeout_secs
+                                    ))
+                                    .color(p.warning)
+                                    .size(11.5)
+                                    .strong(),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button("Keep Waiting").clicked() {
+                                            self.terminal_timeout_warning = None;
+                                        }
+                                    },
+                                );
+                            });
+                        }
                     });
                 ui.add_space(8.0);
             }
@@ -391,6 +415,8 @@ impl AiPatchApp {
                             || t.starts_with("@@RUN ")
                             || t.starts_with("@@RUN:")
                             || t.starts_with("@@RUN(")
+                            || t.starts_with("@@ZIP ")
+                            || t.starts_with("@@UNZIP ")
                         {
                             if let Some(space_pos) = chunk.find(' ') {
                                 let (kw, rest) = chunk.split_at(space_pos);
@@ -706,7 +732,7 @@ impl AiPatchApp {
 
                                         let (fg, bg) = match item.badge {
                                             "NEW" => (p.success, p.success_bg),
-                                            "EDIT" | "GET" => (p.info, p.info_bg),
+                                            "EDIT" | "GET" | "ZIP" | "UNZIP" => (p.info, p.info_bg),
                                             "DEL" => (p.danger, p.danger_bg),
                                             _ => (p.warning, p.warning_bg),
                                         };

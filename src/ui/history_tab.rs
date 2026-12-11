@@ -485,7 +485,7 @@ impl AiPatchApp {
                                         for op in rec.manifest.operations.iter().take(6) {
                                             let (fg, bg) = match op.badge.as_str() {
                                                 "NEW" => (p.success, p.success_bg),
-                                                "EDIT" | "GET" => (p.info, p.info_bg),
+                                                "EDIT" | "GET" | "ZIP" | "UNZIP" => (p.info, p.info_bg),
                                                 "DEL" => (p.danger, p.danger_bg),
                                                 _ => (p.warning, p.warning_bg),
                                             };
@@ -513,11 +513,11 @@ impl AiPatchApp {
                                         let rest = parts.next().unwrap_or("");
                                         if matches!(
                                             first,
-                                            "NEW" | "EDIT" | "DEL" | "MOV" | "CPY" | "GET" | "RUN"
+                                            "NEW" | "EDIT" | "DEL" | "MOV" | "CPY" | "GET" | "RUN" | "ZIP" | "UNZIP"
                                         ) {
                                             let (fg, bg) = match first {
                                                 "NEW" => (p.success, p.success_bg),
-                                                "EDIT" | "GET" => (p.info, p.info_bg),
+                                                "EDIT" | "GET" | "ZIP" | "UNZIP" => (p.info, p.info_bg),
                                                 "DEL" => (p.danger, p.danger_bg),
                                                 _ => (p.warning, p.warning_bg),
                                             };
@@ -644,7 +644,7 @@ impl AiPatchApp {
                                                 ui.horizontal(|ui| {
                                                     let (fg, bg) = match op.badge.as_str() {
                                                         "NEW" => (p.success, p.success_bg),
-                                                        "EDIT" | "GET" => (p.info, p.info_bg),
+                                                        "EDIT" | "GET" | "ZIP" | "UNZIP" => (p.info, p.info_bg),
                                                         "DEL" => (p.danger, p.danger_bg),
                                                         _ => (p.warning, p.warning_bg),
                                                     };

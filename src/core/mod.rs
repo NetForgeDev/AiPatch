@@ -1,4 +1,5 @@
 pub mod applier;
+pub mod archive;
 pub mod backup;
 pub mod downloader;
 pub mod git;

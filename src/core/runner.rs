@@ -1,8 +1,8 @@
 use crate::config::{ProxyConfig, ShellKind};
 use crate::core::model::CommandShell;
 use crate::core::net;
-use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -23,6 +23,7 @@ pub struct CommandRunConfig {
     pub default_shell: ShellKind,
     pub cwd: PathBuf,
     pub timeout_secs: u64,
+    pub auto_kill_on_timeout: bool,
     pub proxy: ProxyConfig,
 }
 
@@ -83,21 +84,29 @@ pub fn detect_danger_warning(command: &str) -> Option<&'static str> {
     None
 }
 
-/// Executes a shell command with live line-by-line streaming, timeout, process-tree cancel, and optional proxy env vars.
-pub fn execute_command<F>(
+/// Executes a shell command with live stdout/stderr streaming, interactive stdin support,
+/// smart timeout handling (warn or auto-kill), process-tree cancel, and optional proxy env vars.
+pub fn execute_command<F, T>(
     cfg: &CommandRunConfig,
     cancel_flag: &AtomicBool,
+    stdin_rx: Option<mpsc::Receiver<String>>,
     mut on_output: F,
+    mut on_timeout_reached: T,
 ) -> Result<CommandRunResult, String>
 where
     F: FnMut(CommandOutputChunk),
+    T: FnMut(u64),
 {
     let started = Instant::now();
     let timeout = Duration::from_secs(cfg.timeout_secs.max(5));
 
     let mut cmd = build_shell_command(&cfg.command, cfg.shell, cfg.default_shell);
     cmd.current_dir(&cfg.cwd)
-        .stdin(Stdio::null())
+        .stdin(if stdin_rx.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -109,6 +118,16 @@ where
         .spawn()
         .map_err(|e| format!("Failed to start shell process: {e}"))?;
     let pid = child.id();
+
+    if let (Some(rx_in), Some(mut child_stdin)) = (stdin_rx, child.stdin.take()) {
+        std::thread::spawn(move || {
+            while let Ok(line) = rx_in.recv() {
+                if writeln!(child_stdin, "{line}").is_err() || child_stdin.flush().is_err() {
+                    break;
+                }
+            }
+        });
+    }
 
     let (tx, rx) = mpsc::channel::<CommandOutputChunk>();
 
@@ -126,6 +145,7 @@ where
     let mut truncated = false;
     let mut timed_out = false;
     let mut cancelled = false;
+    let mut timeout_notified = false;
 
     let drain_chunks = |on_output: &mut F, combined: &mut String, truncated: &mut bool| {
         while let Ok(chunk) = rx.try_recv() {
@@ -155,9 +175,14 @@ where
         }
 
         if started.elapsed() >= timeout {
-            timed_out = true;
-            kill_process_tree(pid, &mut child);
-            break None;
+            if cfg.auto_kill_on_timeout {
+                timed_out = true;
+                kill_process_tree(pid, &mut child);
+                break None;
+            } else if !timeout_notified {
+                timeout_notified = true;
+                on_timeout_reached(started.elapsed().as_secs());
+            }
         }
 
         match child.try_wait() {
@@ -286,6 +311,85 @@ fn kill_process_tree(pid: u32, child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
+/// Launches a command in an elevated Windows Administrator console using native Win32 ShellExecuteW ("runas").
+/// Requires explicit user action and shows the official Windows UAC confirmation dialog.
+pub fn run_command_as_admin(
+    command: &str,
+    shell: CommandShell,
+    default_shell: ShellKind,
+    cwd: &Path,
+) -> Result<String, String> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return Err("Command cannot be empty.".into());
+    }
+    #[cfg(windows)]
+    {
+        let use_cmd = matches!(
+            (shell, default_shell),
+            (CommandShell::Cmd, _) | (CommandShell::Default, ShellKind::Cmd)
+        );
+        let cwd_str = cwd.to_string_lossy();
+        let (exe, params) = if use_cmd {
+            let joined = trimmed.replace('\n', " && ");
+            let safe_cwd = cwd_str.replace('"', "\"\"");
+            ("cmd.exe", format!("/K cd /d \"{safe_cwd}\" & {joined}"))
+        } else {
+            let safe_cwd = cwd_str.replace('\'', "''");
+            (
+                "powershell.exe",
+                format!(
+                    "-NoExit -ExecutionPolicy Bypass -Command \"Set-Location -LiteralPath '{safe_cwd}'; {trimmed}\""
+                ),
+            )
+        };
+
+        let verb_w = to_wide_null("runas");
+        let exe_w = to_wide_null(exe);
+        let params_w = to_wide_null(&params);
+        let dir_w = to_wide_null(&cwd_str);
+
+        let res = unsafe {
+            ShellExecuteW(
+                0,
+                verb_w.as_ptr(),
+                exe_w.as_ptr(),
+                params_w.as_ptr(),
+                dir_w.as_ptr(),
+                1, // SW_SHOWNORMAL
+            )
+        };
+        if res > 32 {
+            Ok("Launched elevated Administrator window via Windows UAC.".into())
+        } else {
+            Err("Administrator elevation was cancelled or denied by UAC.".into())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (shell, default_shell, cwd);
+        Err("Run as Administrator (UAC) is only supported on Windows.".into())
+    }
+}
+
+#[cfg(windows)]
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+#[link(name = "shell32")]
+extern "system" {
+    fn ShellExecuteW(
+        hwnd: isize,
+        lp_operation: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show_cmd: i32,
+    ) -> isize;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,11 +411,19 @@ mod tests {
             default_shell: ShellKind::Auto,
             cwd: std::env::temp_dir(),
             timeout_secs: 15,
+            auto_kill_on_timeout: true,
             proxy: ProxyConfig::default(),
         };
         let cancel = AtomicBool::new(false);
         let mut streamed = String::new();
-        let res = execute_command(&cfg, &cancel, |chunk| streamed.push_str(&chunk.text)).unwrap();
+        let res = execute_command(
+            &cfg,
+            &cancel,
+            None,
+            |chunk| streamed.push_str(&chunk.text),
+            |_| {},
+        )
+        .unwrap();
         assert!(res.success, "Command failed: {:?}", res);
         assert!(res.combined_output.contains("aipatch_ok"));
         assert!(streamed.contains("aipatch_ok"));

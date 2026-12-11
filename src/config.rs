@@ -177,6 +177,7 @@ pub struct AppConfig {
     pub default_shell: ShellKind,
     pub command_timeout_secs: u64,
 
+    pub auto_kill_on_timeout: bool,
     // --- Network & Global Proxy (shared across all projects) ---
     pub proxy: ProxyConfig,
     pub default_to_exe_dir: bool,
@@ -238,6 +239,7 @@ pub struct ProjectProfile {
     pub allow_shell_commands: bool,
     pub default_shell: ShellKind,
     pub command_timeout_secs: u64,
+    pub auto_kill_on_timeout: bool,
     pub pack_include_line_numbers: bool,
     pub pack_outline_only: bool,
     pub pack_max_file_size_kb: usize,
@@ -280,6 +282,7 @@ impl ProjectProfile {
             allow_shell_commands: cfg.allow_shell_commands,
             default_shell: cfg.default_shell,
             command_timeout_secs: cfg.command_timeout_secs,
+            auto_kill_on_timeout: cfg.auto_kill_on_timeout,
             pack_include_tree: cfg.pack_include_tree,
             pack_include_line_numbers: cfg.pack_include_line_numbers,
             pack_outline_only: cfg.pack_outline_only,
@@ -315,6 +318,7 @@ impl ProjectProfile {
         cfg.allow_shell_commands = self.allow_shell_commands;
         cfg.default_shell = self.default_shell;
         cfg.command_timeout_secs = self.command_timeout_secs;
+        cfg.auto_kill_on_timeout = self.auto_kill_on_timeout;
         cfg.pack_include_tree = self.pack_include_tree;
         cfg.pack_include_line_numbers = self.pack_include_line_numbers;
         cfg.pack_outline_only = self.pack_outline_only;
@@ -353,6 +357,7 @@ impl Default for AppConfig {
             allow_shell_commands: false,
             default_shell: ShellKind::Auto,
             command_timeout_secs: 120,
+            auto_kill_on_timeout: false,
             proxy: ProxyConfig::default(),
 
             default_to_exe_dir: true,

@@ -36,7 +36,7 @@ PROTOCOL:
 
 5. Copy/move existing code without regenerating it: use @@CPY old/path[:start-end] -> new/path for files/slices, or place @@FROM path[:start-end] (or @@FROM :start-end for the same file) inside @@WITH / @@NEW to insert existing code at a specific spot (copy before deleting from source).
 
-6. Download file/archive (optional — only when user asks or agrees; never force): use @@GET https://url -> dest/path (append (extract) to unpack .zip/.tar.gz/.tgz into a folder; do not @@EDIT the downloaded target in the same patch).
+6. Download & archive (optional — only when user asks or agrees; never force): use @@GET https://url -> dest/path (append (extract) to unpack .zip/.tar.gz/.tgz into a folder; do not @@EDIT the downloaded target in the same patch), @@ZIP src/path -> out.zip|.tar.gz to compress, or @@UNZIP archive.zip|.tar.gz -> dest/dir to extract local archives (supports password-protected ZIPs).
 
 7. Run shell command (optional — only when user asks or agrees; never force; disabled by default and never auto-applied): use @@RUN[:ps|:cmd][(subdir)] command for one-liners, or @@RUN[:ps|:cmd][(subdir)] followed by lines and @@END for multi-line scripts.
 

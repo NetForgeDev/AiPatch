@@ -194,6 +194,10 @@ pub(super) enum BgEvent {
     ApplyLive(ApplyLiveEvent),
     ProxyTested(Result<String, String>),
     TerminalOutput(CommandOutputChunk),
+    TerminalTimeoutReached {
+        command: String,
+        elapsed_secs: u64,
+    },
     TerminalFinished {
         result: Result<CommandRunResult, String>,
     },
@@ -210,6 +214,27 @@ pub(super) struct Toast {
     pub(super) message: String,
     pub(super) is_error: bool,
     pub(super) created: Instant,
+}
+
+pub(super) struct OversizePromptState {
+    pub(super) url: String,
+    pub(super) size_bytes: u64,
+    pub(super) limit_bytes: u64,
+    pub(super) reply_tx: Sender<bool>,
+}
+
+pub(super) struct PasswordPromptState {
+    pub(super) archive_name: String,
+    pub(super) error_msg: Option<String>,
+    pub(super) draft: String,
+    pub(super) show_password: bool,
+    pub(super) reply_tx: Sender<Option<String>>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct TimeoutWarningState {
+    pub(super) command: String,
+    pub(super) elapsed_secs: u64,
 }
 
 pub struct AiPatchApp {
@@ -253,6 +278,13 @@ pub struct AiPatchApp {
     pub(super) terminal_cancel: Option<Arc<AtomicBool>>,
     pub(super) terminal_auto_scroll: bool,
     pub(super) terminal_active_cmd: Option<String>,
+    pub(super) terminal_stdin_tx: Option<Sender<String>>,
+    pub(super) terminal_stdin_input: String,
+    pub(super) terminal_timeout_warning: Option<TimeoutWarningState>,
+
+    // Interactive transfer modals (oversize download confirmation & encrypted ZIP password)
+    pub(super) oversize_prompt: Option<OversizePromptState>,
+    pub(super) archive_password_prompt: Option<PasswordPromptState>,
 
     // Context Pack tab state
     pub(super) project_files: Vec<ProjectFileItem>,
@@ -317,6 +349,7 @@ pub struct AiPatchApp {
     theme_applied: Option<(bool, AccentPreset)>,
     applied_always_on_top: Option<bool>,
     applied_ui_scale: f32,
+    pending_min_size_frames: u8,
 }
 
 impl AiPatchApp {
@@ -424,6 +457,11 @@ impl AiPatchApp {
             terminal_cancel: None,
             terminal_auto_scroll: true,
             terminal_active_cmd: None,
+            terminal_stdin_tx: None,
+            terminal_stdin_input: String::new(),
+            terminal_timeout_warning: None,
+            oversize_prompt: None,
+            archive_password_prompt: None,
             project_files: Vec::new(),
             file_filter: initial_filter,
             show_pack_rules: false,
@@ -467,6 +505,7 @@ impl AiPatchApp {
             theme_applied: Some(theme_key),
             applied_always_on_top: None,
             applied_ui_scale: initial_scale,
+            pending_min_size_frames: 2,
             scanning_files: false,
             scan_generation: 0,
             expanded_snapshot_id: None,
@@ -692,6 +731,10 @@ impl AiPatchApp {
                     self.active_download = None;
                     self.download_paused = false;
                     self.terminal_active_cmd = None;
+                    self.terminal_stdin_tx = None;
+                    self.terminal_timeout_warning = None;
+                    self.oversize_prompt = None;
+                    self.archive_password_prompt = None;
                     match result {
                         Ok(report) => {
                             if let Some(snap) = report.backup {
@@ -797,6 +840,8 @@ impl AiPatchApp {
                         duration_ms,
                     } => {
                         self.terminal_active_cmd = None;
+                        self.terminal_stdin_tx = None;
+                        self.terminal_timeout_warning = None;
                         let (msg, kind, _) = format_command_exit(
                             exit_code,
                             success,
@@ -805,6 +850,52 @@ impl AiPatchApp {
                             duration_ms,
                         );
                         self.push_terminal_line(msg, kind);
+                    }
+                    ApplyLiveEvent::CommandTimeoutReached {
+                        command,
+                        elapsed_secs,
+                    } => {
+                        self.terminal_timeout_warning = Some(TimeoutWarningState {
+                            command,
+                            elapsed_secs,
+                        });
+                        self.notify(
+                            format!(
+                                "Command has been running for {elapsed_secs}s — open Terminal to stop it if it appears stuck."
+                            ),
+                            false,
+                        );
+                    }
+                    ApplyLiveEvent::CommandStdinReady(tx) => {
+                        self.terminal_stdin_tx = Some(tx);
+                    }
+                    ApplyLiveEvent::OversizeDownloadPrompt {
+                        url,
+                        size_bytes,
+                        limit_bytes,
+                        reply_tx,
+                    } => {
+                        self.oversize_prompt = Some(OversizePromptState {
+                            url,
+                            size_bytes,
+                            limit_bytes,
+                            reply_tx,
+                        });
+                        focus_app_window(ctx, self.config.always_on_top);
+                    }
+                    ApplyLiveEvent::ArchivePasswordPrompt {
+                        archive_name,
+                        error_msg,
+                        reply_tx,
+                    } => {
+                        self.archive_password_prompt = Some(PasswordPromptState {
+                            archive_name,
+                            error_msg,
+                            draft: String::new(),
+                            show_password: false,
+                            reply_tx,
+                        });
+                        focus_app_window(ctx, self.config.always_on_top);
                     }
                 },
                 BgEvent::ProxyTested(res) => {
@@ -823,10 +914,27 @@ impl AiPatchApp {
                 BgEvent::TerminalOutput(chunk) => {
                     self.push_terminal_chunk(chunk);
                 }
+                BgEvent::TerminalTimeoutReached {
+                    command,
+                    elapsed_secs,
+                } => {
+                    self.terminal_timeout_warning = Some(TimeoutWarningState {
+                        command,
+                        elapsed_secs,
+                    });
+                    self.notify(
+                        format!(
+                            "Command has been running for {elapsed_secs}s — click Stop Process if it appears stuck."
+                        ),
+                        false,
+                    );
+                }
                 BgEvent::TerminalFinished { result } => {
                     self.terminal_running = false;
                     self.terminal_cancel = None;
                     self.terminal_active_cmd = None;
+                    self.terminal_stdin_tx = None;
+                    self.terminal_timeout_warning = None;
                     self.files_loaded = false;
                     match result {
                         Ok(res) => {
@@ -991,9 +1099,12 @@ impl AiPatchApp {
         self.push_terminal_line(format!("$ {command}"), TerminalLineKind::Command);
 
         let cancel = Arc::new(AtomicBool::new(false));
+        let (stdin_tx, stdin_rx) = mpsc::channel::<String>();
         self.terminal_running = true;
         self.terminal_cancel = Some(cancel.clone());
         self.terminal_active_cmd = Some(command.clone());
+        self.terminal_stdin_tx = Some(stdin_tx);
+        self.terminal_timeout_warning = None;
 
         let run_cfg = CommandRunConfig {
             command: command.clone(),
@@ -1001,19 +1112,76 @@ impl AiPatchApp {
             default_shell: self.config.default_shell,
             cwd: self.project_root.clone(),
             timeout_secs: self.config.command_timeout_secs,
+            auto_kill_on_timeout: self.config.auto_kill_on_timeout,
             proxy: self.config.proxy.clone(),
         };
         let tx = self.bg_tx.clone();
         std::thread::spawn(move || {
             let tx_out = tx.clone();
             let ctx_out = ctx.clone();
-            let res = runner::execute_command(&run_cfg, &cancel, move |chunk| {
-                let _ = tx_out.send(BgEvent::TerminalOutput(chunk));
-                ctx_out.request_repaint();
-            });
+            let tx_to = tx.clone();
+            let ctx_to = ctx.clone();
+            let cmd_for_to = command.clone();
+            let res = runner::execute_command(
+                &run_cfg,
+                &cancel,
+                Some(stdin_rx),
+                move |chunk| {
+                    let _ = tx_out.send(BgEvent::TerminalOutput(chunk));
+                    ctx_out.request_repaint();
+                },
+                move |elapsed_secs| {
+                    let _ = tx_to.send(BgEvent::TerminalTimeoutReached {
+                        command: cmd_for_to.clone(),
+                        elapsed_secs,
+                    });
+                    ctx_to.request_repaint();
+                },
+            );
             let _ = tx.send(BgEvent::TerminalFinished { result: res });
             ctx.request_repaint();
         });
+    }
+
+    pub(super) fn send_terminal_stdin_line(&mut self, line: String) {
+        if let Some(tx) = &self.terminal_stdin_tx {
+            if tx.send(line.clone()).is_ok() {
+                self.push_terminal_line(format!("> {line}"), TerminalLineKind::Command);
+            } else {
+                self.notify("Running process is not accepting stdin input.", true);
+            }
+        }
+    }
+
+    pub(super) fn run_terminal_command_as_admin(&mut self, command: String) {
+        let shell = match self.terminal_shell {
+            ShellKind::Cmd => CommandShell::Cmd,
+            ShellKind::PowerShell | ShellKind::Auto => CommandShell::PowerShell,
+        };
+        let sh_label = runner::resolve_shell_label(shell, self.config.default_shell);
+        if !self.terminal_lines.is_empty() {
+            self.push_terminal_line(String::new(), TerminalLineKind::System);
+        }
+        self.push_terminal_line(
+            format!("── [{sh_label} ADMIN (UAC)] {} ──", self.project_root.display()),
+            TerminalLineKind::System,
+        );
+        self.push_terminal_line(format!("$ {command}"), TerminalLineKind::Command);
+        match runner::run_command_as_admin(
+            &command,
+            shell,
+            self.config.default_shell,
+            &self.project_root,
+        ) {
+            Ok(msg) => {
+                self.push_terminal_line(format!("[OK] {msg}"), TerminalLineKind::Success);
+                self.notify(msg, false);
+            }
+            Err(e) => {
+                self.push_terminal_line(format!("[ERROR] {e}"), TerminalLineKind::Error);
+                self.notify(e, true);
+            }
+        }
     }
 
     pub(super) fn cancel_active_execution(&mut self) {
@@ -1248,7 +1416,9 @@ impl AiPatchApp {
                             | PatchOp::Delete { path } => path.clone(),
                             PatchOp::Move { to, .. }
                             | PatchOp::Copy { to, .. }
-                            | PatchOp::Download { to, .. } => to.clone(),
+                            | PatchOp::Download { to, .. }
+                            | PatchOp::Archive { to, .. }
+                            | PatchOp::Extract { to, .. } => to.clone(),
                             PatchOp::RunCommand { command, .. } => {
                                 command.lines().next().unwrap_or("").trim().to_string()
                             }
@@ -1884,12 +2054,14 @@ impl AiPatchApp {
                                 .truncate()
                                 .sense(egui::Sense::click()),
                             )
-                            .on_hover_text(format!("{path_str}\n(Click to open Recent Projects)"));
+                            .on_hover_text(format!("{path_str}\n(Click to open folder in File Explorer)"));
                         if path_resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         if path_resp.clicked() {
-                            self.show_recent_projects = !self.show_recent_projects;
+                            if let Err(e) = open_folder_in_explorer(&self.project_root) {
+                                self.notify(e, true);
+                            }
                         }
                     });
                 });
@@ -2470,6 +2642,219 @@ impl AiPatchApp {
     }
 }
 
+impl AiPatchApp {
+    fn render_interactive_modals(&mut self, ctx: &egui::Context, p: &FluentPalette) {
+        if let Some(prompt) = self.oversize_prompt.take() {
+            let mut decision: Option<bool> = None;
+            let actual_mb = prompt.size_bytes as f64 / 1_048_576.0;
+            let limit_mb = prompt.limit_bytes as f64 / 1_048_576.0;
+
+            egui::Window::new("Download Size Limit Exceeded")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .fixed_size([470.0, 195.0])
+                .frame(
+                    egui::Frame::new()
+                        .fill(p.card_bg)
+                        .stroke(Stroke::new(1.5_f32, p.warning))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(18)),
+                )
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "This file is {:.1} MB, which exceeds your configured limit of {:.0} MB.",
+                            actual_mb, limit_mb
+                        ))
+                        .strong()
+                        .size(13.5),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(&prompt.url)
+                            .monospace()
+                            .size(11.5)
+                            .color(p.text_secondary),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Do you want to continue downloading this file anyway?")
+                            .color(p.text_secondary)
+                            .size(12.5),
+                    );
+                    ui.add_space(14.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(theme::primary_button("Continue Download", p))
+                                .clicked()
+                            {
+                                decision = Some(true);
+                            }
+                            let cancel_btn = egui::Button::new(
+                                RichText::new("Cancel Download").color(p.danger).strong(),
+                            )
+                            .fill(p.danger_bg)
+                            .stroke(Stroke::new(1.0_f32, p.danger))
+                            .corner_radius(CornerRadius::same(6));
+                            if ui.add(cancel_btn).clicked() {
+                                decision = Some(false);
+                            }
+                        });
+                    });
+                });
+
+            if let Some(allow) = decision {
+                let _ = prompt.reply_tx.send(allow);
+            } else {
+                self.oversize_prompt = Some(prompt);
+            }
+            return;
+        }
+
+        if let Some(mut prompt) = self.archive_password_prompt.take() {
+            let mut submit: Option<Option<String>> = None;
+
+            egui::Window::new("Encrypted ZIP Password Required")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .fixed_size([450.0, 210.0])
+                .frame(
+                    egui::Frame::new()
+                        .fill(p.card_bg)
+                        .stroke(Stroke::new(1.5_f32, p.accent))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(18)),
+                )
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Archive '{}' is password-protected.",
+                            prompt.archive_name
+                        ))
+                        .strong()
+                        .size(13.5),
+                    );
+                    if let Some(err) = &prompt.error_msg {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(err).color(p.danger).strong().size(12.0));
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut prompt.draft)
+                                .password(!prompt.show_password)
+                                .hint_text("Enter ZIP password...")
+                                .margin(Margin::symmetric(10, 6))
+                                .desired_width((ui.available_width() - 62.0).max(160.0)),
+                        );
+                        if resp.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            && !prompt.draft.is_empty()
+                        {
+                            submit = Some(Some(prompt.draft.clone()));
+                        }
+                        let eye = if prompt.show_password { "Hide" } else { "Show" };
+                        if ui.button(eye).clicked() {
+                            prompt.show_password = !prompt.show_password;
+                        }
+                    });
+                    ui.add_space(14.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    !prompt.draft.is_empty(),
+                                    theme::primary_button("Unlock & Extract", p),
+                                )
+                                .clicked()
+                            {
+                                submit = Some(Some(prompt.draft.clone()));
+                            }
+                            if ui.button("Cancel").clicked() {
+                                submit = Some(None);
+                            }
+                        });
+                    });
+                });
+
+            if let Some(choice) = submit {
+                let _ = prompt.reply_tx.send(choice);
+            } else {
+                self.archive_password_prompt = Some(prompt);
+            }
+        }
+    }
+}
+
+fn open_folder_in_explorer(dir: &std::path::Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Err(format!("Folder does not exist: {}", dir.display()));
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(dir)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open File Explorer: {e}"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(dir)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open Finder: {e}"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to open file manager: {e}"))
+    }
+}
+
+/// Dynamically updates the OS window minimum size once `ctx.zoom_factor()` takes effect
+/// (egui-winit multiplies egui points by `pixels_per_point`, which already includes `ui_scale`).
+fn apply_dynamic_min_window_size(ctx: &egui::Context) {
+    let mut min_w = 940.0_f32;
+    let mut min_h = 600.0_f32;
+
+    let (monitor_size, cur_inner, maximized) = ctx.input(|i| {
+        (
+            i.viewport().monitor_size,
+            i.viewport().inner_rect.map(|r| r.size()),
+            i.viewport().maximized.unwrap_or(false),
+        )
+    });
+    if let Some(mon) = monitor_size {
+        min_w = min_w.min((mon.x * 0.92).max(600.0));
+        min_h = min_h.min((mon.y * 0.88).max(420.0));
+    }
+
+    ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(min_w, min_h)));
+
+    if !maximized {
+        if let Some(sz) = cur_inner {
+            if sz.x + 2.0 < min_w || sz.y + 2.0 < min_h {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
+                    sz.x.max(min_w),
+                    sz.y.max(min_h),
+                )));
+            }
+        }
+    }
+}
+
 fn format_command_exit(
     exit_code: Option<i32>,
     success: bool,
@@ -2654,11 +3039,21 @@ impl eframe::App for AiPatchApp {
             self.applied_always_on_top = Some(self.config.always_on_top);
         }
 
-        // Apply zoom factor only after pointer release so dragging the UI Scale slider stays smooth
+        // Apply zoom factor after pointer release, then wait 2 frames so egui updates
+        // `pixels_per_point` and `inner_rect` before updating `MinInnerSize` / expanding if needed.
         let pointer_down = ctx.input(|i| i.pointer.any_down());
         if !pointer_down && (self.applied_ui_scale - self.config.ui_scale).abs() > 0.001 {
             ctx.set_zoom_factor(self.config.ui_scale);
             self.applied_ui_scale = self.config.ui_scale;
+            self.pending_min_size_frames = 2;
+            ctx.request_repaint();
+        } else if !pointer_down && self.pending_min_size_frames > 0 {
+            self.pending_min_size_frames -= 1;
+            if self.pending_min_size_frames == 0 {
+                apply_dynamic_min_window_size(ctx);
+            } else {
+                ctx.request_repaint();
+            }
         }
         self.poll_clipboard_if_enabled(ctx);
 
@@ -2729,6 +3124,7 @@ impl eframe::App for AiPatchApp {
         self.render_recent_projects_popover(ctx, &p);
         self.render_clone_dialog(ctx, &p);
         self.render_confirm_modal(ctx, &p);
+        self.render_interactive_modals(ctx, &p);
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.canvas_bg).inner_margin(Margin::same(18)))

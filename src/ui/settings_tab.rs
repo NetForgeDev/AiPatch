@@ -279,7 +279,7 @@ impl AiPatchApp {
                             ui,
                             "max_dl_mb",
                             "Max Download Size",
-                            "Safety limit per @@GET download (archive extraction capped at 5x this limit).",
+                            "Soft limit per @@GET download — asks for your confirmation if a file is larger.",
                             &mut self.config.max_download_mb,
                             5..=1024,
                             Some(5.0),
@@ -336,12 +336,20 @@ impl AiPatchApp {
                         changed |= theme::setting_u64_slider_row(
                             ui,
                             "cmd_timeout",
-                            "Command Timeout",
-                            "Automatically terminate @@RUN or Terminal commands that hang longer than this duration.",
+                            "Command Timeout Threshold",
+                            "Notify you (or auto-stop if enabled below) when a @@RUN or Terminal command runs longer than this.",
                             &mut self.config.command_timeout_secs,
                             10..=600,
                             Some(10.0),
                             "sec",
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Auto-Kill Command on Timeout",
+                            "When OFF (recommended), AiPatch notifies you with Stop / Keep Waiting buttons instead of killing long builds or logins.",
+                            &mut self.config.auto_kill_on_timeout,
                             p,
                         );
                     });

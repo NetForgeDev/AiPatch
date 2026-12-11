@@ -257,6 +257,10 @@ impl AiPatchApp {
                         "Download files or safely extract .zip/.tar.gz archives with Pause/Resume/Cancel & Undo",
                     ),
                     (
+                        "@@ZIP / @@UNZIP a -> b",
+                        "Compress or extract local .zip/.tar.gz archives (supports encrypted ZIP password prompt & Undo)",
+                    ),
+                    (
                         "@@RUN[:ps|:cmd][(dir)] cmd",
                         "Run PowerShell/CMD commands in Terminal (opt-in in Settings, manual Apply required)",
                     ),

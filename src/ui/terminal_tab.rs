@@ -86,55 +86,128 @@ impl AiPatchApp {
 
         ui.add_space(8.0);
 
-        // Quick manual command input bar
+        // Command input bar (switches to live interactive stdin mode while a process is running)
         theme::fluent_card(p).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("terminal_shell_combo")
-                    .selected_text(match self.terminal_shell {
-                        ShellKind::Auto => "PowerShell",
-                        ShellKind::PowerShell => "PowerShell",
-                        ShellKind::Cmd => "CMD",
-                    })
-                    .width(105.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.terminal_shell,
-                            ShellKind::PowerShell,
-                            "PowerShell",
-                        );
-                        ui.selectable_value(&mut self.terminal_shell, ShellKind::Cmd, "CMD");
-                    });
+            if is_running && self.terminal_stdin_tx.is_some() {
+                ui.horizontal(|ui| {
+                    theme::badge(ui, "STDIN", p.accent_text, p.accent);
+                    let send_w = 104.0;
+                    let input_w = (ui.available_width() - send_w - 10.0).max(160.0);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.terminal_stdin_input)
+                            .hint_text("Process is running — type input (e.g. y) and press Enter to send...")
+                            .font(egui::TextStyle::Monospace)
+                            .margin(Margin::symmetric(10, 6))
+                            .desired_width(input_w),
+                    );
+                    theme::attach_text_context_menu(&resp, &mut self.terminal_stdin_input, true);
 
-                let run_btn_w = 88.0;
-                let input_w = (ui.available_width() - run_btn_w - 10.0).max(160.0);
-                let resp = ui.add_enabled(
-                    !is_running,
-                    egui::TextEdit::singleline(&mut self.terminal_input)
-                        .hint_text("Run a command in project folder (e.g. cargo test, git status, npm run build)...")
-                        .font(egui::TextStyle::Monospace)
-                        .margin(Margin::symmetric(10, 6))
-                        .desired_width(input_w),
-                );
-                theme::attach_text_context_menu(&resp, &mut self.terminal_input, !is_running);
+                    let enter_send =
+                        resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let send_clicked = ui.add(theme::primary_button("Send Input", p)).clicked();
+                    if send_clicked || enter_send {
+                        let line = std::mem::take(&mut self.terminal_stdin_input);
+                        self.send_terminal_stdin_line(line);
+                        resp.request_focus();
+                    }
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("terminal_shell_combo")
+                        .selected_text(match self.terminal_shell {
+                            ShellKind::Auto | ShellKind::PowerShell => "PowerShell",
+                            ShellKind::Cmd => "CMD",
+                        })
+                        .width(105.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.terminal_shell,
+                                ShellKind::PowerShell,
+                                "PowerShell",
+                            );
+                            ui.selectable_value(&mut self.terminal_shell, ShellKind::Cmd, "CMD");
+                        });
 
-                let enter_submit = !is_running
-                    && resp.lost_focus()
-                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    && !self.terminal_input.trim().is_empty();
+                    let btns_w = 190.0;
+                    let input_w = (ui.available_width() - btns_w - 12.0).max(150.0);
+                    let resp = ui.add_enabled(
+                        !is_running,
+                        egui::TextEdit::singleline(&mut self.terminal_input)
+                            .hint_text("Run a command in project folder (e.g. cargo test, git status, npm run build)...")
+                            .font(egui::TextStyle::Monospace)
+                            .margin(Margin::symmetric(10, 6))
+                            .desired_width(input_w),
+                    );
+                    theme::attach_text_context_menu(&resp, &mut self.terminal_input, !is_running);
 
-                let can_run = !is_running && !self.terminal_input.trim().is_empty();
-                let run_clicked = ui
-                    .add_enabled(can_run, theme::primary_button("Run", p))
-                    .clicked();
+                    let enter_submit = !is_running
+                        && resp.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        && !self.terminal_input.trim().is_empty();
 
-                if run_clicked || enter_submit {
-                    let cmd = self.terminal_input.trim().to_string();
-                    self.terminal_input.clear();
-                    self.spawn_manual_terminal_command(cmd, ctx.clone());
-                }
-            });
+                    let can_run = !is_running && !self.terminal_input.trim().is_empty();
+                    let run_clicked = ui
+                        .add_enabled(can_run, theme::primary_button("Run", p))
+                        .clicked();
+                    let admin_clicked = ui
+                        .add_enabled(can_run, egui::Button::new("Run as Admin"))
+                        .on_hover_text(
+                            "Launch this command in an elevated Windows Administrator console (shows UAC prompt)",
+                        )
+                        .clicked();
+
+                    if run_clicked || enter_submit {
+                        let cmd = self.terminal_input.trim().to_string();
+                        self.terminal_input.clear();
+                        self.spawn_manual_terminal_command(cmd, ctx.clone());
+                    } else if admin_clicked {
+                        let cmd = self.terminal_input.trim().to_string();
+                        self.terminal_input.clear();
+                        self.run_terminal_command_as_admin(cmd);
+                    }
+                });
+            }
         });
+
+        if let Some(warn) = self.terminal_timeout_warning.clone() {
+            ui.add_space(6.0);
+            egui::Frame::new()
+                .fill(p.warning_bg)
+                .stroke(Stroke::new(1.0_f32, p.warning))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        theme::badge(ui, "LONG RUNNING", p.warning, p.card_bg);
+                        ui.label(
+                            RichText::new(format!(
+                                "'{}' exceeded {}s ({}s elapsed). If it appears stuck or waiting for input, stop it or send input above.",
+                                warn.command.lines().next().unwrap_or(&warn.command),
+                                self.config.command_timeout_secs,
+                                warn.elapsed_secs
+                            ))
+                            .color(p.text_primary)
+                            .size(12.0)
+                            .strong(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Keep Waiting").clicked() {
+                                self.terminal_timeout_warning = None;
+                            }
+                            let stop_btn = egui::Button::new(
+                                RichText::new("Stop Process").color(p.danger).strong(),
+                            )
+                            .fill(p.danger_bg)
+                            .stroke(Stroke::new(1.0_f32, p.danger))
+                            .corner_radius(CornerRadius::same(6));
+                            if ui.add(stop_btn).clicked() {
+                                self.cancel_active_execution();
+                            }
+                        });
+                    });
+                });
+        }
 
         if let Some(active) = &self.terminal_active_cmd {
             ui.add_space(6.0);

@@ -1,5 +1,6 @@
 use crate::config::AppConfig;
 use crate::core::backup::{self, BackupRecord, OperationRecord};
+use crate::core::archive;
 use crate::core::downloader::{self, DownloadProgress, TransferControl};
 use crate::core::model::{
     CommandShell, EditBlock, EditTarget, FindPattern, FormatMode, PatchDocument, PatchOp, TrimMode,
@@ -10,6 +11,7 @@ use crate::core::transforms;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::mpsc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffLine {
@@ -59,6 +61,18 @@ pub enum PlannedAction {
         cwd_rel: Option<String>,
         cwd_abs: PathBuf,
     },
+    ArchivePath {
+        from_rel: String,
+        to_rel: String,
+        from_abs: PathBuf,
+        to_abs: PathBuf,
+    },
+    ExtractPath {
+        from_rel: String,
+        to_rel: String,
+        from_abs: PathBuf,
+        to_abs: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +102,22 @@ pub enum ApplyLiveEvent {
         timed_out: bool,
         cancelled: bool,
         duration_ms: u64,
+    },
+    CommandTimeoutReached {
+        command: String,
+        elapsed_secs: u64,
+    },
+    CommandStdinReady(mpsc::Sender<String>),
+    OversizeDownloadPrompt {
+        url: String,
+        size_bytes: u64,
+        limit_bytes: u64,
+        reply_tx: mpsc::Sender<bool>,
+    },
+    ArchivePasswordPrompt {
+        archive_name: String,
+        error_msg: Option<String>,
+        reply_tx: mpsc::Sender<Option<String>>,
     },
 }
 
@@ -146,6 +176,12 @@ pub fn build_plan(doc: &PatchDocument, project_root: &Path, cfg: &AppConfig) -> 
                 shell,
                 cwd,
             } => preview_run(command, *shell, cwd.as_deref(), project_root, cfg),
+            PatchOp::Archive { from, to } => {
+                preview_archive(from, to, project_root, cfg, &mut virtual_files)
+            }
+            PatchOp::Extract { from, to } => {
+                preview_extract(from, to, project_root, cfg, &mut virtual_files)
+            }
         };
         if matches!(preview.status, OpStatus::Error(_)) {
             has_errors = true;
@@ -194,10 +230,10 @@ pub fn apply_plan_with_callbacks<F>(
     project_root: &Path,
     cfg: &AppConfig,
     control: &TransferControl,
-    mut on_event: F,
+    on_event: F,
 ) -> Result<ApplyReport, String>
 where
-    F: FnMut(ApplyLiveEvent),
+    F: Fn(ApplyLiveEvent),
 {
     if plan.has_errors {
         return Err("Cannot apply patch: one or more operations have errors.".into());
@@ -342,6 +378,39 @@ where
                         after_preview: Some("Pending execution...".into()),
                     });
                 }
+                PlannedAction::ArchivePath {
+                    from_rel, to_rel, ..
+                } => {
+                    touched.push(to_rel.clone());
+                    summary_parts.push(format!("ZIP {from_rel} -> {to_rel}"));
+                    op_records.push(OperationRecord {
+                        badge: "ZIP".into(),
+                        target: p.title.clone(),
+                        added_lines: 0,
+                        removed_lines: 0,
+                        before_preview: Some(format!("Source: {from_rel}")),
+                        after_preview: Some("Pending compression...".into()),
+                    });
+                }
+                PlannedAction::ExtractPath {
+                    from_rel,
+                    to_rel,
+                    to_abs,
+                    ..
+                } => {
+                    if !to_abs.exists() {
+                        touched.push(to_rel.clone());
+                    }
+                    summary_parts.push(format!("UNZIP {from_rel} -> {to_rel}"));
+                    op_records.push(OperationRecord {
+                        badge: "UNZIP".into(),
+                        target: p.title.clone(),
+                        added_lines: 0,
+                        removed_lines: 0,
+                        before_preview: Some(format!("Archive: {from_rel}")),
+                        after_preview: Some("Pending extraction...".into()),
+                    });
+                }
             }
         }
     }
@@ -408,6 +477,25 @@ where
                             Ok(())
                         }
                     },
+                    |dl_url, size_bytes, limit_bytes| {
+                        let (reply_tx, reply_rx) = mpsc::channel();
+                        on_event(ApplyLiveEvent::OversizeDownloadPrompt {
+                            url: dl_url.to_string(),
+                            size_bytes,
+                            limit_bytes,
+                            reply_tx,
+                        });
+                        wait_for_ui_reply(&reply_rx, control, false)
+                    },
+                    |arch_name, err_msg| {
+                        let (reply_tx, reply_rx) = mpsc::channel();
+                        on_event(ApplyLiveEvent::ArchivePasswordPrompt {
+                            archive_name: arch_name.to_string(),
+                            error_msg: err_msg.map(String::from),
+                            reply_tx,
+                        });
+                        wait_for_ui_reply(&reply_rx, control, None)
+                    },
                 );
                 match res {
                     Ok(outcome) => {
@@ -453,18 +541,32 @@ where
                     cwd: cwd_abs.to_string_lossy().to_string(),
                 });
 
+                let (stdin_tx, stdin_rx) = mpsc::channel::<String>();
+                on_event(ApplyLiveEvent::CommandStdinReady(stdin_tx));
+
                 let run_cfg = CommandRunConfig {
                     command: command.clone(),
                     shell: *shell,
                     default_shell: cfg.default_shell,
                     cwd: cwd_abs.clone(),
                     timeout_secs: cfg.command_timeout_secs,
+                    auto_kill_on_timeout: cfg.auto_kill_on_timeout,
                     proxy: cfg.proxy.clone(),
                 };
 
-                match runner::execute_command(&run_cfg, control.cancel_flag(), |chunk| {
-                    on_event(ApplyLiveEvent::CommandOutput(chunk));
-                }) {
+                let cmd_for_timeout = command.clone();
+                match runner::execute_command(
+                    &run_cfg,
+                    control.cancel_flag(),
+                    Some(stdin_rx),
+                    |chunk| on_event(ApplyLiveEvent::CommandOutput(chunk)),
+                    |elapsed_secs| {
+                        on_event(ApplyLiveEvent::CommandTimeoutReached {
+                            command: cmd_for_timeout.clone(),
+                            elapsed_secs,
+                        });
+                    },
+                ) {
                     Ok(res) => {
                         on_event(ApplyLiveEvent::CommandFinished {
                             exit_code: res.exit_code,
@@ -512,6 +614,86 @@ where
                         }
                         errors.push(format!("{}: {e}", p.title));
                         break;
+                    }
+                }
+            }
+            PlannedAction::ArchivePath {
+                from_abs,
+                to_abs,
+                to_rel,
+                ..
+            } => {
+                records_updated = true;
+                match archive::compress_to_archive(from_abs, to_abs, to_rel, cfg) {
+                    Ok(outcome) => {
+                        applied_count += 1;
+                        if let Some(idx) = rec_idx {
+                            op_records[idx].after_preview = Some(outcome.summary_note);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(idx) = rec_idx {
+                            op_records[idx].after_preview = Some(format!("Error: {e}"));
+                        }
+                        errors.push(format!("{}: {e}", p.title));
+                    }
+                }
+            }
+            PlannedAction::ExtractPath {
+                from_rel,
+                to_rel,
+                from_abs,
+                to_abs,
+            } => {
+                records_updated = true;
+                let max_extract_bytes = cfg
+                    .max_download_mb
+                    .max(100)
+                    .saturating_mul(5)
+                    .saturating_mul(1024 * 1024);
+                let dest_existed = to_abs.exists();
+                let res = archive::extract_archive_safe(
+                    from_abs,
+                    from_rel,
+                    to_rel,
+                    to_abs,
+                    dest_existed,
+                    project_root,
+                    cfg,
+                    max_extract_bytes,
+                    control,
+                    &mut |paths| {
+                        if let Some(ref mut snap) = backup {
+                            backup::append_paths_to_snapshot(snap, paths)
+                        } else {
+                            Ok(())
+                        }
+                    },
+                    &mut |_, _| {},
+                    &mut |arch_name, err_msg| {
+                        let (reply_tx, reply_rx) = mpsc::channel();
+                        on_event(ApplyLiveEvent::ArchivePasswordPrompt {
+                            archive_name: arch_name.to_string(),
+                            error_msg: err_msg.map(String::from),
+                            reply_tx,
+                        });
+                        wait_for_ui_reply(&reply_rx, control, None)
+                    },
+                );
+                match res {
+                    Ok(count) => {
+                        applied_count += 1;
+                        if let Some(idx) = rec_idx {
+                            op_records[idx].after_preview = Some(format!(
+                                "Extracted {count} file(s) from '{from_rel}' into '{to_rel}'"
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(idx) = rec_idx {
+                            op_records[idx].after_preview = Some(format!("Error: {e}"));
+                        }
+                        errors.push(format!("{}: {e}", p.title));
                     }
                 }
             }
@@ -586,8 +768,11 @@ fn execute_planned_action(action: &PlannedAction) -> Result<(), String> {
                     .map_err(|e| format!("Failed to copy file: {e}"))
             }
         }
-        PlannedAction::DownloadFile { .. } | PlannedAction::RunCommand { .. } => {
-            Err("Internal: network and shell actions require streaming execution.".into())
+        PlannedAction::DownloadFile { .. }
+        | PlannedAction::RunCommand { .. }
+        | PlannedAction::ArchivePath { .. }
+        | PlannedAction::ExtractPath { .. } => {
+            Err("Internal: network, archive, and shell actions require streaming execution.".into())
         }
     }
 }
@@ -665,6 +850,46 @@ pub fn reapply_snapshot(record: &BackupRecord, cfg: &AppConfig) -> Result<usize,
                     &ctrl,
                     |_| {},
                     |paths| backup::append_paths_to_snapshot(&mut updated, paths),
+                    |_, _, _| true,
+                    |_, _| None,
+                ) {
+                    Ok(_) => applied_count += 1,
+                    Err(e) => errors.push(format!("{}: {e}", p.title)),
+                }
+            }
+            PlannedAction::ArchivePath {
+                from_abs,
+                to_abs,
+                to_rel,
+                ..
+            } => match archive::compress_to_archive(from_abs, to_abs, to_rel, cfg) {
+                Ok(_) => applied_count += 1,
+                Err(e) => errors.push(format!("{}: {e}", p.title)),
+            },
+            PlannedAction::ExtractPath {
+                from_rel,
+                to_rel,
+                from_abs,
+                to_abs,
+            } => {
+                let max_extract_bytes = cfg
+                    .max_download_mb
+                    .max(100)
+                    .saturating_mul(5)
+                    .saturating_mul(1024 * 1024);
+                match archive::extract_archive_safe(
+                    from_abs,
+                    from_rel,
+                    to_rel,
+                    to_abs,
+                    to_abs.exists(),
+                    &project_root,
+                    cfg,
+                    max_extract_bytes,
+                    &ctrl,
+                    &mut |paths| backup::append_paths_to_snapshot(&mut updated, paths),
+                    &mut |_, _| {},
+                    &mut |_, _| None,
                 ) {
                     Ok(_) => applied_count += 1,
                     Err(e) => errors.push(format!("{}: {e}", p.title)),
@@ -682,9 +907,10 @@ pub fn reapply_snapshot(record: &BackupRecord, cfg: &AppConfig) -> Result<usize,
                     default_shell: cfg.default_shell,
                     cwd: cwd_abs.clone(),
                     timeout_secs: cfg.command_timeout_secs,
+                    auto_kill_on_timeout: cfg.auto_kill_on_timeout,
                     proxy: cfg.proxy.clone(),
                 };
-                match runner::execute_command(&run_cfg, ctrl.cancel_flag(), |_| {}) {
+                match runner::execute_command(&run_cfg, ctrl.cancel_flag(), None, |_| {}, |_| {}) {
                     Ok(res) if res.success => applied_count += 1,
                     Ok(res) => {
                         errors.push(format!(
@@ -1529,9 +1755,13 @@ fn preview_run(
     };
 
     let danger_warning = runner::detect_danger_warning(command).map(String::from);
+    let timeout_desc = if cfg.auto_kill_on_timeout {
+        format!("auto-stop after {}s", cfg.command_timeout_secs)
+    } else {
+        format!("warn after {}s", cfg.command_timeout_secs)
+    };
     let note = format!(
-        "[{sh_label}] Runs in Terminal (timeout {}s) — manual review required; shell side effects cannot be auto-undone",
-        cfg.command_timeout_secs
+        "[{sh_label}] Runs in Terminal ({timeout_desc}) — manual review required; shell side effects cannot be auto-undone"
     );
 
     OpPreview {
@@ -1551,6 +1781,223 @@ fn preview_run(
             cwd_rel: cwd.map(String::from),
             cwd_abs,
         }),
+    }
+}
+
+fn preview_archive(
+    from: &str,
+    to: &str,
+    project_root: &Path,
+    cfg: &AppConfig,
+    virtual_files: &mut HashMap<PathBuf, Option<String>>,
+) -> OpPreview {
+    let title = format!("{from} -> {to}");
+    if let Err(e) = archive::detect_kind_by_name(to) {
+        return OpPreview {
+            badge: "ZIP",
+            title,
+            status: OpStatus::Error(e),
+            danger_warning: None,
+            added_lines: 0,
+            removed_lines: 0,
+            diff_lines: vec![],
+            action: None,
+        };
+    }
+
+    let from_abs = match resolve_safe_path(project_root, from, cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            return OpPreview {
+                badge: "ZIP",
+                title,
+                status: OpStatus::Error(e),
+                danger_warning: None,
+                added_lines: 0,
+                removed_lines: 0,
+                diff_lines: vec![],
+                action: None,
+            }
+        }
+    };
+    let to_abs = match resolve_safe_path(project_root, to, cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            return OpPreview {
+                badge: "ZIP",
+                title,
+                status: OpStatus::Error(e),
+                danger_warning: None,
+                added_lines: 0,
+                removed_lines: 0,
+                diff_lines: vec![],
+                action: None,
+            }
+        }
+    };
+
+    let exists = match virtual_files.get(&from_abs) {
+        Some(Some(_)) => true,
+        Some(None) => false,
+        None => from_abs.exists(),
+    };
+    if !exists {
+        return OpPreview {
+            badge: "ZIP",
+            title,
+            status: OpStatus::Error(format!("Source '{from}' does not exist.")),
+            danger_warning: None,
+            added_lines: 0,
+            removed_lines: 0,
+            diff_lines: vec![],
+            action: None,
+        };
+    }
+
+    let note = if to_abs.exists() {
+        format!("Will compress '{from}' into '{to}' (overwrites existing archive)")
+    } else {
+        format!("Will compress '{from}' into '{to}'")
+    };
+
+    OpPreview {
+        badge: "ZIP",
+        title,
+        status: OpStatus::Ready { note },
+        danger_warning: None,
+        added_lines: 0,
+        removed_lines: 0,
+        diff_lines: vec![],
+        action: Some(PlannedAction::ArchivePath {
+            from_rel: from.to_string(),
+            to_rel: to.to_string(),
+            from_abs,
+            to_abs,
+        }),
+    }
+}
+
+fn preview_extract(
+    from: &str,
+    to: &str,
+    project_root: &Path,
+    cfg: &AppConfig,
+    virtual_files: &mut HashMap<PathBuf, Option<String>>,
+) -> OpPreview {
+    let clean_to = to.trim_end_matches('/');
+    let title = format!("{from} -> {clean_to}/");
+
+    let from_abs = match resolve_safe_path(project_root, from, cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            return OpPreview {
+                badge: "UNZIP",
+                title,
+                status: OpStatus::Error(e),
+                danger_warning: None,
+                added_lines: 0,
+                removed_lines: 0,
+                diff_lines: vec![],
+                action: None,
+            }
+        }
+    };
+    if clean_to.is_empty() {
+        return OpPreview {
+            badge: "UNZIP",
+            title,
+            status: OpStatus::Error("Destination folder cannot be empty.".into()),
+            danger_warning: None,
+            added_lines: 0,
+            removed_lines: 0,
+            diff_lines: vec![],
+            action: None,
+        };
+    }
+    let to_abs = match resolve_safe_path(project_root, clean_to, cfg) {
+        Ok(p) => p,
+        Err(e) => {
+            return OpPreview {
+                badge: "UNZIP",
+                title,
+                status: OpStatus::Error(e),
+                danger_warning: None,
+                added_lines: 0,
+                removed_lines: 0,
+                diff_lines: vec![],
+                action: None,
+            }
+        }
+    };
+
+    let exists = match virtual_files.get(&from_abs) {
+        Some(Some(_)) => true,
+        Some(None) => false,
+        None => from_abs.is_file(),
+    };
+    if !exists {
+        return OpPreview {
+            badge: "UNZIP",
+            title,
+            status: OpStatus::Error(format!("Archive file '{from}' does not exist.")),
+            danger_warning: None,
+            added_lines: 0,
+            removed_lines: 0,
+            diff_lines: vec![],
+            action: None,
+        };
+    }
+
+    if let Err(e) = archive::detect_archive_kind(&from_abs, from) {
+        return OpPreview {
+            badge: "UNZIP",
+            title,
+            status: OpStatus::Error(e),
+            danger_warning: None,
+            added_lines: 0,
+            removed_lines: 0,
+            diff_lines: vec![],
+            action: None,
+        };
+    }
+
+    let note = if to_abs.exists() {
+        format!("Will extract '{from}' into existing folder '{clean_to}' (pre-existing files stay protected on Undo)")
+    } else {
+        format!("Will extract '{from}' into new folder '{clean_to}'")
+    };
+
+    OpPreview {
+        badge: "UNZIP",
+        title,
+        status: OpStatus::Ready { note },
+        danger_warning: None,
+        added_lines: 0,
+        removed_lines: 0,
+        diff_lines: vec![],
+        action: Some(PlannedAction::ExtractPath {
+            from_rel: from.to_string(),
+            to_rel: clean_to.to_string(),
+            from_abs,
+            to_abs,
+        }),
+    }
+}
+
+fn wait_for_ui_reply<T>(
+    rx: &mpsc::Receiver<T>,
+    control: &TransferControl,
+    default_on_cancel: T,
+) -> T {
+    loop {
+        if control.is_cancelled() {
+            return default_on_cancel;
+        }
+        match rx.recv_timeout(std::time::Duration::from_millis(80)) {
+            Ok(val) => return val,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return default_on_cancel,
+        }
     }
 }
 
@@ -1757,7 +2204,9 @@ fn op_primary_path(op: &PatchOp) -> String {
         | PatchOp::Delete { path } => path.replace('\\', "/").to_lowercase(),
         PatchOp::Move { to, .. }
         | PatchOp::Copy { to, .. }
-        | PatchOp::Download { to, .. } => to.replace('\\', "/").to_lowercase(),
+        | PatchOp::Download { to, .. }
+        | PatchOp::Archive { to, .. }
+        | PatchOp::Extract { to, .. } => to.replace('\\', "/").to_lowercase(),
         PatchOp::RunCommand { command, .. } => command.trim().to_lowercase(),
     }
 }
@@ -3571,18 +4020,64 @@ brand new
         assert!(!plan.has_errors);
         assert!(plan_has_shell_commands(&plan));
 
-        let mut streamed = String::new();
+        let streamed = std::cell::RefCell::new(String::new());
         let ctrl = TransferControl::default();
         let report = apply_plan_with_callbacks(&plan, patch, &dir, &cfg, &ctrl, |ev| {
             if let ApplyLiveEvent::CommandOutput(c) = ev {
-                streamed.push_str(&c.text);
+                streamed.borrow_mut().push_str(&c.text);
             }
         })
         .unwrap();
         assert_eq!(report.applied_count, 1);
         assert!(report.errors.is_empty());
-        assert!(streamed.contains("hello_aipatch"));
+        assert!(streamed.borrow().contains("hello_aipatch"));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zip_and_unzip_ops_work_with_undo_preserving_existing_files() {
+        let dir = temp_test_dir("zip_unzip_undo");
+        fs::create_dir_all(dir.join("data/sub")).unwrap();
+        fs::write(dir.join("data/sub/hello.txt"), "packed_ok").unwrap();
+        fs::create_dir_all(dir.join("mix")).unwrap();
+        fs::write(dir.join("mix/keep_me.txt"), "safe_forever").unwrap();
+
+        let mut cfg = AppConfig::default();
+        cfg.storage_location = crate::config::StorageLocation::SystemAppData;
+
+        // 1. Compress data/ -> bundle.zip
+        let zip_patch = "@@ZIP data -> bundle.zip";
+        let doc1 = parse_patch(zip_patch, true).unwrap();
+        let plan1 = build_plan(&doc1, &dir, &cfg);
+        assert!(!plan1.has_errors, "Errors: {:?}", plan1.previews);
+        let rep1 = apply_plan(&plan1, zip_patch, &dir, &cfg).unwrap();
+        assert!(dir.join("bundle.zip").is_file());
+
+        // 2. Extract bundle.zip into existing mix/ folder
+        let unzip_patch = "@@UNZIP bundle.zip -> mix/";
+        let doc2 = parse_patch(unzip_patch, true).unwrap();
+        let plan2 = build_plan(&doc2, &dir, &cfg);
+        assert!(!plan2.has_errors, "Errors: {:?}", plan2.previews);
+        let rep2 = apply_plan(&plan2, unzip_patch, &dir, &cfg).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("mix/sub/hello.txt")).unwrap(),
+            "packed_ok"
+        );
+
+        // 3. Undo extraction: sub/ disappears completely while keep_me.txt stays untouched
+        let snap2 = rep2.backup.expect("extract into existing dir must create backup");
+        backup::restore_snapshot(&snap2).unwrap();
+        assert!(!dir.join("mix/sub").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("mix/keep_me.txt")).unwrap(),
+            "safe_forever"
+        );
+
+        if let Some(s1) = rep1.backup {
+            let _ = fs::remove_dir_all(&s1.dir);
+        }
+        let _ = fs::remove_dir_all(&snap2.dir);
         let _ = fs::remove_dir_all(&dir);
     }
 }

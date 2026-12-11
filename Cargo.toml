@@ -1,6 +1,6 @@
 [package]
 name = "aipatch"
-version = "1.6.1"
+version = "1.7.0"
 edition = "2021"
 license = "GPL-3.0-only"
 repository = "https://github.com/NetForgeDev/AiPatch"
@@ -15,7 +15,7 @@ eframe = "0.33"
 arboard = "3"
 rfd = "0.15"
 ureq = { version = "3", features = ["socks-proxy"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "2", default-features = false, features = ["deflate", "aes-crypto"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = "0.4"
 regex = "1"
