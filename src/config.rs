@@ -149,6 +149,17 @@ impl ShellKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum PromptSplitMode {
+    /// Let AI output everything in one reply when safe, splitting only if output risks truncation
+    #[default]
+    Auto,
+    /// Instruct AI to output all changes in a single reply without splitting
+    SingleReply,
+    /// Split changes exceeding user-configured line/file thresholds
+    Custom,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -193,6 +204,9 @@ pub struct AppConfig {
     pub synced_default_prompt: Option<String>,
     pub custom_prompt: Option<String>,
     pub last_seen_builtin_prompt_hash: Option<u64>,
+    pub prompt_split_mode: PromptSplitMode,
+    pub prompt_split_max_lines: usize,
+    pub prompt_split_max_files: usize,
 
     // --- Context Packer (Send to AI) ---
     pub pack_include_tree: bool,
@@ -372,6 +386,9 @@ impl Default for AppConfig {
             synced_default_prompt: None,
             custom_prompt: None,
             last_seen_builtin_prompt_hash: None,
+            prompt_split_mode: PromptSplitMode::Auto,
+            prompt_split_max_lines: 250,
+            prompt_split_max_files: 5,
 
             pack_include_tree: true,
             pack_include_line_numbers: true,
@@ -421,6 +438,20 @@ impl AppConfig {
         self.custom_prompt
             .as_deref()
             .unwrap_or_else(|| self.default_prompt())
+    }
+
+    /// Returns the prompt ready to display or copy, applying the selected `PromptSplitMode`
+    /// dynamically when using the default prompt (preserves hand-edited custom prompts verbatim).
+    pub fn effective_prompt(&self) -> String {
+        if let Some(custom) = &self.custom_prompt {
+            return custom.clone();
+        }
+        apply_split_rule_to_prompt(
+            self.default_prompt(),
+            self.prompt_split_mode,
+            self.prompt_split_max_lines,
+            self.prompt_split_max_files,
+        )
     }
 
     pub fn exe_dir() -> PathBuf {
@@ -759,6 +790,48 @@ fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Applies the chosen patch-splitting preset cleanly to the split-rule bullet in the Magic Prompt.
+pub fn apply_split_rule_to_prompt(
+    base: &str,
+    mode: PromptSplitMode,
+    max_lines: usize,
+    max_files: usize,
+) -> String {
+    let replacement = match mode {
+        PromptSplitMode::Auto => {
+            "- Large changes: output everything in one reply when safe; split into parts (\"Part 1/N — reply 'next' to continue.\" outside the code block) ONLY if a single reply risks output truncation or spans many large files, and always follow the user's preference if they request single-reply or specific chunk sizes.".to_string()
+        }
+        PromptSplitMode::SingleReply => {
+            "- Large changes: output ALL changes in a single reply without splitting into parts unless the user explicitly asks to split.".to_string()
+        }
+        PromptSplitMode::Custom => {
+            let lines = max_lines.max(50);
+            let files = max_files.max(1);
+            format!(
+                "- Large changes: for changes >{lines} lines or >{files} files, split into parts (output Part 1 now and write \"Part 1/N — reply 'next' to continue.\" outside the code block) unless the user asks for a single reply."
+            )
+        }
+    };
+
+    let mut replaced = false;
+    let out: Vec<String> = base
+        .lines()
+        .map(|line| {
+            let t = line.trim_start();
+            if !replaced
+                && (t.starts_with("- Large changes:") || t.starts_with("- For large changes ("))
+            {
+                replaced = true;
+                replacement.clone()
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+
+    out.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -811,5 +884,19 @@ mod tests {
 
         let _ = fs::remove_file(AppConfig::pointer_file_path());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn dynamic_prompt_split_modes_rewrite_only_split_rule() {
+        let auto_out = apply_split_rule_to_prompt(MAGIC_PROMPT, PromptSplitMode::Auto, 250, 5);
+        assert!(auto_out.contains("ONLY if a single reply risks output truncation"));
+
+        let single_out =
+            apply_split_rule_to_prompt(MAGIC_PROMPT, PromptSplitMode::SingleReply, 250, 5);
+        assert!(single_out.contains("output ALL changes in a single reply without splitting"));
+
+        let custom_out =
+            apply_split_rule_to_prompt(MAGIC_PROMPT, PromptSplitMode::Custom, 400, 8);
+        assert!(custom_out.contains(">400 lines or >8 files"));
     }
 }

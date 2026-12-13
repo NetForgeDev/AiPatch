@@ -1,3 +1,4 @@
+use crate::config::PromptSplitMode;
 use crate::ui::app::AiPatchApp;
 use crate::ui::theme::{self, FluentPalette};
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
@@ -33,7 +34,7 @@ impl AiPatchApp {
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(theme::primary_button("Copy Prompt", p)).clicked() {
-                        let text = self.config.active_prompt().to_string();
+                        let text = self.config.effective_prompt();
                         if self.set_clipboard_text(&text) {
                             self.notify("Magic Prompt copied to clipboard!", false);
                         }
@@ -41,7 +42,7 @@ impl AiPatchApp {
                     if ui.button(edit_label).clicked() {
                         self.prompt_edit_mode = !self.prompt_edit_mode;
                         if self.prompt_edit_mode {
-                            self.prompt_draft = self.config.active_prompt().to_string();
+                            self.prompt_draft = self.config.effective_prompt();
                         }
                     }
                     if ui
@@ -49,7 +50,7 @@ impl AiPatchApp {
                         .clicked()
                     {
                         self.config.custom_prompt = None;
-                        self.prompt_draft = self.config.default_prompt().to_string();
+                        self.prompt_draft = self.config.effective_prompt();
                         self.save_config();
                         self.notify("Prompt reset to default.", false);
                     }
@@ -83,18 +84,18 @@ impl AiPatchApp {
                     .clicked()
                 {
                     self.config.custom_prompt = None;
-                    self.prompt_draft = self.config.default_prompt().to_string();
+                    self.prompt_draft = self.config.effective_prompt();
                     self.save_config();
                     self.notify("Prompt reset to default.", false);
                 }
                 if ui.button(edit_label).clicked() {
                     self.prompt_edit_mode = !self.prompt_edit_mode;
                     if self.prompt_edit_mode {
-                        self.prompt_draft = self.config.active_prompt().to_string();
+                        self.prompt_draft = self.config.effective_prompt();
                     }
                 }
                 if ui.add(theme::primary_button("Copy Prompt", p)).clicked() {
-                    let text = self.config.active_prompt().to_string();
+                    let text = self.config.effective_prompt();
                     if self.set_clipboard_text(&text) {
                         self.notify("Magic Prompt copied to clipboard!", false);
                     }
@@ -145,6 +146,126 @@ impl AiPatchApp {
         }
 
         theme::fluent_card(p).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let mut split_changed = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Large Patch Splitting:")
+                        .strong()
+                        .size(12.5)
+                        .color(p.text_primary),
+                );
+                if ui
+                    .add_enabled(
+                        !is_customized,
+                        egui::RadioButton::new(
+                            self.config.prompt_split_mode == PromptSplitMode::Auto,
+                            "Auto (AI Decides)",
+                        ),
+                    )
+                    .on_hover_text(
+                        "AI outputs one reply when safe and splits only if output risks truncation",
+                    )
+                    .clicked()
+                {
+                    self.config.prompt_split_mode = PromptSplitMode::Auto;
+                    split_changed = true;
+                }
+                if ui
+                    .add_enabled(
+                        !is_customized,
+                        egui::RadioButton::new(
+                            self.config.prompt_split_mode == PromptSplitMode::SingleReply,
+                            "Single Reply (No Split)",
+                        ),
+                    )
+                    .on_hover_text(
+                        "Instructs AI to output all changes in one reply without splitting into parts",
+                    )
+                    .clicked()
+                {
+                    self.config.prompt_split_mode = PromptSplitMode::SingleReply;
+                    split_changed = true;
+                }
+                if ui
+                    .add_enabled(
+                        !is_customized,
+                        egui::RadioButton::new(
+                            self.config.prompt_split_mode == PromptSplitMode::Custom,
+                            "Custom Limit",
+                        ),
+                    )
+                    .on_hover_text(
+                        "Set your own max lines and max files thresholds before splitting",
+                    )
+                    .clicked()
+                {
+                    self.config.prompt_split_mode = PromptSplitMode::Custom;
+                    split_changed = true;
+                }
+
+                if is_customized {
+                    ui.label(
+                        RichText::new("(Custom prompt active — Reset to Default to use presets)")
+                            .size(11.5)
+                            .color(p.text_secondary),
+                    );
+                }
+            });
+
+            if !is_customized && self.config.prompt_split_mode == PromptSplitMode::Custom {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Max Lines:").size(12.0).color(p.text_secondary));
+                    let mut lines_u64 = self.config.prompt_split_max_lines as u64;
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut lines_u64, 50..=2000)
+                                .step_by(25.0)
+                                .show_value(false),
+                        )
+                        .changed()
+                    {
+                        self.config.prompt_split_max_lines = lines_u64 as usize;
+                        split_changed = true;
+                    }
+                    ui.label(
+                        RichText::new(format!("{lines_u64} lines"))
+                            .monospace()
+                            .size(11.5)
+                            .strong(),
+                    );
+
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("Max Files:").size(12.0).color(p.text_secondary));
+                    let mut files_u64 = self.config.prompt_split_max_files as u64;
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut files_u64, 1..=30)
+                                .step_by(1.0)
+                                .show_value(false),
+                        )
+                        .changed()
+                    {
+                        self.config.prompt_split_max_files = files_u64 as usize;
+                        split_changed = true;
+                    }
+                    ui.label(
+                        RichText::new(format!("{files_u64} files"))
+                            .monospace()
+                            .size(11.5)
+                            .strong(),
+                    );
+                });
+            }
+
+            if split_changed {
+                self.save_config();
+            }
+        });
+        ui.add_space(8.0);
+
+        theme::fluent_card(p).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if self.prompt_edit_mode {
                     let resp = ui.add(
@@ -171,7 +292,7 @@ impl AiPatchApp {
                         .inner_margin(Margin::same(14))
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
-                            let prompt_text = self.config.active_prompt().to_string();
+                            let prompt_text = self.config.effective_prompt();
                             for line in prompt_text.lines() {
                                 let trimmed = line.trim();
                                 let rich = if trimmed.starts_with("@@") {

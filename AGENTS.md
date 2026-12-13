@@ -10,7 +10,7 @@ Guidance for AI coding agents working in `NetForgeDev/AiPatch` (portable Windows
 
 ## Module Map
 - `src/main.rs` — Entry point (`centered: true`, custom icon, startup `.old` exe cleanup).
-- `src/config.rs` — `AppConfig`, `ProjectProfile` (`{data_dir}/projects/<hash>.json`), `ProxyConfig` (global), `ShellKind`, `StorageLocation` (`PortableNextToExe` / `SystemAppData` / `CustomFolder` + `pointer.json` bootstrap), safe 2-phase `migrate_storage`, `reset_all_storage`.
+- `src/config.rs` — `AppConfig`, `ProjectProfile` (`{data_dir}/projects/<hash>.json`), `ProxyConfig` (global), `ShellKind`, `PromptSplitMode` (`effective_prompt()` vs raw `active_prompt()`), `StorageLocation` (`PortableNextToExe` / `SystemAppData` / `CustomFolder` + `pointer.json` bootstrap), safe 2-phase `migrate_storage`, `reset_all_storage`.
 - `src/prompt.rs` & `PROMPT.md` — Canonical Magic System Prompt (**always keep both files strictly in sync**).
 - `src/updater.rs` — GitHub Releases self-updater (zero-`.bat` in-place `.exe` rename-swap) + `PROMPT.md` updater (routed through `core::net`).
 - `src/icon.rs` & `build.rs` — Procedural 4×4 supersampled `< ✦ >` Fluent icon + Windows PE resource embedding.

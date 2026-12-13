@@ -1998,7 +1998,7 @@ impl AiPatchApp {
                 // Place right-side action buttons first so the project path truncates cleanly instead of overlapping
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(theme::primary_button("Copy Magic Prompt", p)).clicked() {
-                        let active = self.config.active_prompt().to_string();
+                        let active = self.config.effective_prompt();
                         if self.set_clipboard_text(&active) {
                             self.notify("Magic Prompt copied! Paste into any AI chat.", false);
                         }

@@ -71,17 +71,32 @@ impl AiPatchApp {
                     .color(p.text_secondary),
             );
             ui.label(RichText::new("|").color(p.card_border));
-            let status_txt = if self.config.allow_shell_commands {
-                "@@RUN: Enabled"
-            } else {
-                "@@RUN: Disabled in Settings"
-            };
-            let status_col = if self.config.allow_shell_commands {
+            let run_col = if self.config.allow_shell_commands {
                 p.success
             } else {
                 p.warning
             };
-            ui.label(RichText::new(status_txt).size(11.5).color(status_col).strong());
+            ui.label(
+                RichText::new("Allow @@RUN:")
+                    .size(11.5)
+                    .color(run_col)
+                    .strong(),
+            );
+            if theme::fluent_toggle(ui, &mut self.config.allow_shell_commands, p)
+                .on_hover_text(
+                    "Allow AI patches to run shell commands (@@RUN). Always requires manual Apply (never Zero-Click). Synced with Settings.",
+                )
+                .changed()
+            {
+                self.save_config();
+                self.refresh_preview();
+                let msg = if self.config.allow_shell_commands {
+                    "Shell commands (@@RUN) enabled (manual Apply still required)."
+                } else {
+                    "Shell commands (@@RUN) disabled."
+                };
+                self.notify(msg, false);
+            }
         });
 
         ui.add_space(8.0);
