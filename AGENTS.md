@@ -9,10 +9,11 @@ Guidance for AI coding agents working in `NetForgeDev/AiPatch` (portable Windows
 - Release tagging (SemVer — `1.x.0` features, `1.x.y` bugfixes): update `Cargo.toml`, run `cargo test`, commit, push, then `git tag -a vX.Y.Z -m "..." && git push origin vX.Y.Z` (triggers `.github/workflows/release.yml`).
 
 ## Module Map
-- `src/main.rs` — Entry point (`centered: true`, custom icon, startup `.old` exe cleanup).
-- `src/config.rs` — `AppConfig`, `ProjectProfile` (`{data_dir}/projects/<hash>.json`), `ProxyConfig` (global), `ShellKind`, `PromptSplitMode` (`effective_prompt()` vs raw `active_prompt()`), `StorageLocation` (`PortableNextToExe` / `SystemAppData` / `CustomFolder` + `pointer.json` bootstrap), safe 2-phase `migrate_storage`, `reset_all_storage`.
+- `src/main.rs` — Entry point (`centered: true`, dynamic min size baseline, custom icon, startup `.old` exe cleanup, and `Local\NetForgeDev_AiPatch_Instance` mutex for installer running-instance detection).
+- `src/config.rs` — `AppConfig`, `ProjectProfile` (`{data_dir}/projects/<hash>.json`), `ProxyConfig` (global), `ShellKind`, `PromptSplitMode` (`effective_prompt()` vs raw `active_prompt()`), `StorageLocation` (`PortableNextToExe` / `SystemAppData` / `CustomFolder` + `pointer.json` bootstrap), installed-mode detection (`.installed` / `is_exe_dir_writable` / `default_for_environment`), safe 2-phase `migrate_storage`, `reset_all_storage`.
 - `src/prompt.rs` & `PROMPT.md` — Canonical Magic System Prompt (**always keep both files strictly in sync**).
-- `src/updater.rs` — GitHub Releases self-updater (zero-`.bat` in-place `.exe` rename-swap) + `PROMPT.md` updater (routed through `core::net`).
+- `src/updater.rs` — GitHub Releases self-updater supporting both zero-`.bat` in-place `.exe` swap (`AiPatch-Portable.exe` for writable portable/per-user installs) and silent installer upgrade (`AiPatch-Setup.exe /SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /relaunch=1` for protected folders) + `PROMPT.md` updater (routed through `core::net`).
+- `installer/AiPatch.iss` — Inno Setup 6 Windows Installer script (Per-User default with optional All-Users dialog, `.installed` marker, `AppMutex`, and `/relaunch=1` support; built automatically alongside `AiPatch-Portable.exe` in `.github/workflows/release.yml`).
 - `src/icon.rs` & `build.rs` — Procedural 4×4 supersampled `< ✦ >` Fluent icon + Windows PE resource embedding.
 - `src/core/net.rs` — Global proxy engine (`Direct` / `System` / `Custom` for HTTP/HTTPS/SOCKS4/SOCKS5/SOCKS5h), `ureq` agent factory, tool env propagation, credential sanitization, and connectivity tester.
 - `src/core/model.rs` — `PatchOp` (`NewFile`, `EditFile`, `Delete`, `Move`, `Copy`, `Download`, `RunCommand`, `Archive`, `Extract`), `CommandShell`, and `EditTarget` (`Find`, `InsertAfter`, `InsertBefore`, `Sub`, `Regex`, `Dedup`, `Sort`, `Trim`, `Wrap`, `Format`, `Case`, `LineRange`).
@@ -39,6 +40,7 @@ Guidance for AI coding agents working in `NetForgeDev/AiPatch` (portable Windows
 - **Patch Execution Safety:** Never run disk I/O or network/process calls (`apply_plan_with_callbacks`, `scan_project_files`, `clone_repository`, `test_proxy_connection`, History restore/reapply/delete, `execute_command`) on the UI thread; keep `apply_plan_with_callbacks` strictly sequential on its background worker thread.
 - **Shell & Download Safety:** `allow_shell_commands` and `auto_kill_on_timeout` default to `false`; patches containing `@@RUN` must NEVER auto-apply in Zero-Click mode; UAC elevation (`run_command_as_admin`) is manual-only via Terminal button (never callable from AI patches); `@@GET` only allows `http://`/`https://`, asks confirmation when exceeding `max_download_mb`, and enforces `resolve_safe_path` + Zip Slip/Zip Bomb limits; always sanitize proxy passwords via `net::sanitize_error_text`.
 - **Responsive Window Minimum:** Dynamically update `ViewportCommand::MinInnerSize` proportionally to `ui_scale` (`apply_dynamic_min_window_size`) so layout never clips at any zoom level (85%–135%).
+- **Release Asset Naming Compatibility:** Always keep the portable asset named `AiPatch-Portable.exe` and installer named `AiPatch-Setup.exe` (`P` sorts before `S` alphabetically, preserving backwards compatibility with `<= v1.8.0` self-updaters that pick the first `.exe` asset).
 
 ## Boundaries
 - **Always:** Run `cargo test` with 0 warnings; keep `src/prompt.rs` and `PROMPT.md` identical; update `AGENTS.md` whenever modules, commands, or invariants change.

@@ -31,6 +31,7 @@ pub struct ReleaseInfo {
     pub notes: String,
     pub html_url: String,
     pub exe_download_url: Option<String>,
+    pub installer_download_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -112,10 +113,29 @@ pub fn check_app_update(proxy: &ProxyConfig) -> Result<Option<ReleaseInfo>, Stri
         return Ok(None);
     }
 
+    let is_installer = |name: &str| {
+        let lc = name.to_lowercase();
+        lc.ends_with(".exe") && (lc.contains("setup") || lc.contains("installer"))
+    };
+
     let exe_download_url = rel
         .assets
         .iter()
-        .find(|a| a.name.to_lowercase().ends_with(".exe"))
+        .find(|a| {
+            let lc = a.name.to_lowercase();
+            lc.ends_with(".exe") && lc.contains("portable")
+        })
+        .or_else(|| {
+            rel.assets
+                .iter()
+                .find(|a| a.name.to_lowercase().ends_with(".exe") && !is_installer(&a.name))
+        })
+        .map(|a| a.browser_download_url.clone());
+
+    let installer_download_url = rel
+        .assets
+        .iter()
+        .find(|a| is_installer(&a.name))
         .map(|a| a.browser_download_url.clone());
 
     Ok(Some(ReleaseInfo {
@@ -123,23 +143,19 @@ pub fn check_app_update(proxy: &ProxyConfig) -> Result<Option<ReleaseInfo>, Stri
         notes: rel.body.unwrap_or_else(|| "No release notes provided.".into()),
         html_url: rel.html_url,
         exe_download_url,
+        installer_download_url,
     }))
 }
 
-/// Downloads with live progress callback, verifies PE magic bytes, performs a zero-.bat in-place EXE swap, and relaunches
-pub fn download_and_replace_exe<F>(
+fn download_verified_pe<F>(
     download_url: &str,
+    dest_path: &std::path::Path,
     proxy: &ProxyConfig,
-    mut on_progress: F,
+    on_progress: &mut F,
 ) -> Result<(), String>
 where
     F: FnMut(u64, Option<u64>),
 {
-    let current_exe =
-        std::env::current_exe().map_err(|e| format!("Cannot locate current executable: {e}"))?;
-    let new_exe = with_appended_ext(&current_exe, "new");
-    let old_exe = with_appended_ext(&current_exe, "old");
-
     let agent = net::build_http_agent(proxy, 180)?;
     let resp = agent
         .get(download_url)
@@ -155,7 +171,7 @@ where
 
     {
         let mut reader = resp.into_body().into_reader();
-        let mut out_file = fs::File::create(&new_exe)
+        let mut out_file = fs::File::create(dest_path)
             .map_err(|e| format!("Cannot create temporary update file: {e}"))?;
         let mut buf = [0u8; 32 * 1024];
         let mut downloaded: u64 = 0;
@@ -184,12 +200,32 @@ where
     }
 
     // Verify the downloaded payload is a valid Windows PE executable (MZ header)
-    let meta = fs::metadata(&new_exe).map_err(|e| format!("Cannot verify update file: {e}"))?;
-    let header = fs::read(&new_exe).map_err(|e| format!("Cannot read downloaded file: {e}"))?;
-    if meta.len() < 100_000 || !header.starts_with(b"MZ") {
-        let _ = fs::remove_file(&new_exe);
+    let meta = fs::metadata(dest_path).map_err(|e| format!("Cannot verify update file: {e}"))?;
+    let mut magic = [0u8; 2];
+    let mut f = fs::File::open(dest_path).map_err(|e| format!("Cannot read downloaded file: {e}"))?;
+    let n = f.read(&mut magic).unwrap_or(0);
+    if meta.len() < 100_000 || n < 2 || &magic != b"MZ" {
+        let _ = fs::remove_file(dest_path);
         return Err("Downloaded file is not a valid Windows executable (aborted safely).".into());
     }
+    Ok(())
+}
+
+/// Downloads with live progress callback, verifies PE magic bytes, performs a zero-.bat in-place EXE swap, and relaunches
+pub fn download_and_replace_exe<F>(
+    download_url: &str,
+    proxy: &ProxyConfig,
+    mut on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    let current_exe =
+        std::env::current_exe().map_err(|e| format!("Cannot locate current executable: {e}"))?;
+    let new_exe = with_appended_ext(&current_exe, "new");
+    let old_exe = with_appended_ext(&current_exe, "old");
+
+    download_verified_pe(download_url, &new_exe, proxy, &mut on_progress)?;
 
     // Clean up any stale .old executable before swapping
     let _ = fs::remove_file(&old_exe);
@@ -214,6 +250,69 @@ where
         .map_err(|e| format!("Updated successfully, but failed to relaunch automatically: {e}"))?;
 
     Ok(())
+}
+
+/// Downloads `AiPatch-Setup.exe` into `%TEMP%` and launches a silent upgrade that relaunches AiPatch afterward.
+/// Used automatically when AiPatch is installed in a protected folder (e.g. `C:\Program Files\AiPatch`).
+pub fn download_and_run_installer<F>(
+    download_url: &str,
+    proxy: &ProxyConfig,
+    mut on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    let temp_setup = std::env::temp_dir().join(format!(
+        "AiPatch-Setup-{}.exe",
+        std::process::id()
+    ));
+    download_verified_pe(download_url, &temp_setup, proxy, &mut on_progress)?;
+
+    #[cfg(windows)]
+    {
+        let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+        let file: Vec<u16> = temp_setup
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let params: Vec<u16> = "/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /relaunch=1"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let res = unsafe {
+            ShellExecuteW(
+                0,
+                verb.as_ptr(),
+                file.as_ptr(),
+                params.as_ptr(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if res <= 32 {
+            return Err("Installer launch was cancelled or blocked by Windows UAC.".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = temp_setup;
+        Err("Windows installer updates are only supported on Windows.".into())
+    }
+}
+
+#[cfg(windows)]
+#[link(name = "shell32")]
+extern "system" {
+    fn ShellExecuteW(
+        hwnd: isize,
+        lp_operation: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show_cmd: i32,
+    ) -> isize;
 }
 
 /// Checks GitHub (PROMPT.md on main) for an updated Magic System Prompt

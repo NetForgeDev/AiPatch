@@ -300,25 +300,32 @@ impl AiPatchApp {
                             self.terminal_timeout_warning.as_ref().map(|w| w.elapsed_secs)
                         {
                             ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Running for {}s (exceeded {}s threshold) — click Stop if it appears stuck, or Open Terminal to send input.",
-                                        elapsed_secs, self.config.command_timeout_secs
-                                    ))
-                                    .color(p.warning)
-                                    .size(11.5)
-                                    .strong(),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.button("Keep Waiting").clicked() {
-                                            self.terminal_timeout_warning = None;
-                                        }
-                                    },
-                                );
-                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.button("Keep Waiting").clicked() {
+                                        self.terminal_timeout_warning = None;
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!(
+                                                        "Running for {}s (exceeded {}s threshold) — click Stop if stuck, or Open Terminal to send input.",
+                                                        elapsed_secs, self.config.command_timeout_secs
+                                                    ))
+                                                    .color(p.warning)
+                                                    .size(11.5)
+                                                    .strong(),
+                                                )
+                                                .wrap(),
+                                            );
+                                        },
+                                    );
+                                },
+                            );
                         }
                     });
                 ui.add_space(8.0);

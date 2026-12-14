@@ -461,6 +461,32 @@ impl AppConfig {
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
     }
 
+    /// Returns true when running from a Windows Installer installation (`.installed` marker present next to EXE).
+    pub fn is_installed_mode() -> bool {
+        Self::exe_dir().join(".installed").is_file()
+    }
+
+    /// Checks whether the directory containing the running executable is writable by the current user.
+    pub fn is_exe_dir_writable() -> bool {
+        let probe = Self::exe_dir().join(format!(".aipatch_perm_probe_{}", std::process::id()));
+        if fs::write(&probe, b"ok").is_ok() {
+            let _ = fs::remove_file(&probe);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns defaults tuned for the current runtime mode (Installed uses AppData; Portable uses `.aipatch` next to EXE).
+    pub fn default_for_environment() -> Self {
+        let mut cfg = Self::default();
+        if Self::is_installed_mode() || !Self::is_exe_dir_writable() {
+            cfg.storage_location = StorageLocation::SystemAppData;
+            cfg.default_to_exe_dir = false;
+        }
+        cfg
+    }
+
     pub fn system_appdata_dir() -> PathBuf {
         if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
             PathBuf::from(local_app_data).join("aipatch")
@@ -592,7 +618,7 @@ impl AppConfig {
             }
         }
 
-        Self::default()
+        Self::default_for_environment()
     }
 
     pub fn save(&self) -> Result<(), String> {

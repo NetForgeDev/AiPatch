@@ -1,6 +1,6 @@
 use crate::config::ShellKind;
 use crate::core::net;
-use crate::ui::app::{AiPatchApp, TerminalLineKind};
+use crate::ui::app::{AiPatchApp, AnsiColor, TerminalLineKind, TerminalSpan};
 use crate::ui::theme::{self, FluentPalette};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 
@@ -146,15 +146,69 @@ impl AiPatchApp {
 
                     let btns_w = 190.0;
                     let input_w = (ui.available_width() - btns_w - 12.0).max(150.0);
+                    let input_id = egui::Id::new("terminal_cmd_input");
                     let resp = ui.add_enabled(
                         !is_running,
                         egui::TextEdit::singleline(&mut self.terminal_input)
-                            .hint_text("Run a command in project folder (e.g. cargo test, git status, npm run build)...")
+                            .id(input_id)
+                            .hint_text("Run a command (↑/↓ for history — e.g. cargo test, git status)...")
                             .font(egui::TextStyle::Monospace)
                             .margin(Margin::symmetric(10, 6))
                             .desired_width(input_w),
                     );
                     theme::attach_text_context_menu(&resp, &mut self.terminal_input, !is_running);
+
+                    if resp.changed() {
+                        self.terminal_history_cursor = None;
+                    }
+
+                    // Standard Up/Down arrow navigation through previous Terminal commands
+                    if !is_running && resp.has_focus() && !self.terminal_cmd_history.is_empty() {
+                        let up = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
+                        let down = ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
+                        let mut navigated = false;
+
+                        if up {
+                            match self.terminal_history_cursor {
+                                None => {
+                                    self.terminal_history_draft = self.terminal_input.clone();
+                                    let idx = self.terminal_cmd_history.len() - 1;
+                                    self.terminal_history_cursor = Some(idx);
+                                    self.terminal_input = self.terminal_cmd_history[idx].clone();
+                                    navigated = true;
+                                }
+                                Some(idx) if idx > 0 => {
+                                    let next = idx - 1;
+                                    self.terminal_history_cursor = Some(next);
+                                    self.terminal_input = self.terminal_cmd_history[next].clone();
+                                    navigated = true;
+                                }
+                                _ => {}
+                            }
+                        } else if down {
+                            if let Some(idx) = self.terminal_history_cursor {
+                                if idx + 1 < self.terminal_cmd_history.len() {
+                                    let next = idx + 1;
+                                    self.terminal_history_cursor = Some(next);
+                                    self.terminal_input = self.terminal_cmd_history[next].clone();
+                                } else {
+                                    self.terminal_history_cursor = None;
+                                    self.terminal_input = self.terminal_history_draft.clone();
+                                }
+                                navigated = true;
+                            }
+                        }
+
+                        if navigated {
+                            let end_c = self.terminal_input.chars().count();
+                            let mut st = egui::text_edit::TextEditState::load(ui.ctx(), input_id)
+                                .unwrap_or_default();
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                                egui::text::CCursor::new(end_c),
+                            )));
+                            st.store(ui.ctx(), input_id);
+                        }
+                    }
 
                     let enter_submit = !is_running
                         && resp.lost_focus()
@@ -187,38 +241,45 @@ impl AiPatchApp {
 
         if let Some(warn) = self.terminal_timeout_warning.clone() {
             ui.add_space(6.0);
+            let warn_msg = format!(
+                "'{}' exceeded {}s ({}s elapsed). If it appears stuck or waiting for input, stop it or send input above.",
+                warn.command.lines().next().unwrap_or(&warn.command),
+                self.config.command_timeout_secs,
+                warn.elapsed_secs
+            );
             egui::Frame::new()
                 .fill(p.warning_bg)
                 .stroke(Stroke::new(1.0_f32, p.warning))
                 .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::symmetric(10, 7))
+                .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        theme::badge(ui, "LONG RUNNING", p.warning, p.card_bg);
-                        ui.label(
-                            RichText::new(format!(
-                                "'{}' exceeded {}s ({}s elapsed). If it appears stuck or waiting for input, stop it or send input above.",
-                                warn.command.lines().next().unwrap_or(&warn.command),
-                                self.config.command_timeout_secs,
-                                warn.elapsed_secs
-                            ))
-                            .color(p.text_primary)
-                            .size(12.0)
-                            .strong(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Keep Waiting").clicked() {
-                                self.terminal_timeout_warning = None;
-                            }
-                            let stop_btn = egui::Button::new(
-                                RichText::new("Stop Process").color(p.danger).strong(),
-                            )
-                            .fill(p.danger_bg)
-                            .stroke(Stroke::new(1.0_f32, p.danger))
-                            .corner_radius(CornerRadius::same(6));
-                            if ui.add(stop_btn).clicked() {
-                                self.cancel_active_execution();
-                            }
+                    ui.set_min_width(ui.available_width());
+                    // Render action buttons on the right first so the wrapped text can never overlap them
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Keep Waiting").clicked() {
+                            self.terminal_timeout_warning = None;
+                        }
+                        let stop_btn = egui::Button::new(
+                            RichText::new("Stop Process").color(p.danger).strong(),
+                        )
+                        .fill(p.danger_bg)
+                        .stroke(Stroke::new(1.0_f32, p.danger))
+                        .corner_radius(CornerRadius::same(6));
+                        if ui.add(stop_btn).clicked() {
+                            self.cancel_active_execution();
+                        }
+                        ui.add_space(6.0);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            theme::badge(ui, "LONG RUNNING", p.warning, p.card_bg);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&warn_msg)
+                                        .color(p.text_primary)
+                                        .size(12.0)
+                                        .strong(),
+                                )
+                                .wrap(),
+                            );
                         });
                     });
                 });
@@ -272,8 +333,12 @@ impl AiPatchApp {
                     Color32::from_rgb(248, 249, 251)
                 };
                 let full_text = self.collect_terminal_text();
-                let kinds: Vec<TerminalLineKind> =
-                    self.terminal_lines.iter().map(|l| l.kind).collect();
+                let line_meta: Vec<(TerminalLineKind, Vec<TerminalSpan>)> = self
+                    .terminal_lines
+                    .iter()
+                    .map(|l| (l.kind, l.spans.clone()))
+                    .collect();
+                let dark_mode = self.config.dark_mode;
                 let p_copy = *p;
                 let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
                     let mut job = egui::text::LayoutJob::default();
@@ -282,10 +347,40 @@ impl AiPatchApp {
                     let raw = buf.as_str();
 
                     for (line_idx, chunk) in raw.split_inclusive('\n').enumerate() {
-                        let kind = kinds
+                        let (kind, spans) = line_meta
                             .get(line_idx)
-                            .copied()
-                            .unwrap_or(TerminalLineKind::Stdout);
+                            .map(|(k, s)| (*k, s.as_slice()))
+                            .unwrap_or((TerminalLineKind::Stdout, &[]));
+
+                        if !spans.is_empty()
+                            && matches!(kind, TerminalLineKind::Stdout | TerminalLineKind::Stderr)
+                        {
+                            let mut pos = 0usize;
+                            for sp in spans {
+                                let end = (pos + sp.len).min(chunk.len());
+                                if pos < end
+                                    && chunk.is_char_boundary(pos)
+                                    && chunk.is_char_boundary(end)
+                                {
+                                    let col = ansi_to_color(sp.color, dark_mode, &p_copy);
+                                    job.append(
+                                        &chunk[pos..end],
+                                        0.0,
+                                        egui::TextFormat::simple(font_id.clone(), col),
+                                    );
+                                    pos = end;
+                                }
+                            }
+                            if pos < chunk.len() && chunk.is_char_boundary(pos) {
+                                job.append(
+                                    &chunk[pos..],
+                                    0.0,
+                                    egui::TextFormat::simple(font_id.clone(), p_copy.text_primary),
+                                );
+                            }
+                            continue;
+                        }
+
                         let fmt = match kind {
                             TerminalLineKind::Command => {
                                 let mut f =
@@ -293,11 +388,9 @@ impl AiPatchApp {
                                 f.background = p_copy.accent_soft;
                                 f
                             }
-                            TerminalLineKind::Stdout => {
-                                egui::TextFormat::simple(font_id.clone(), p_copy.text_primary)
-                            }
-                            TerminalLineKind::Stderr => {
-                                egui::TextFormat::simple(font_id.clone(), p_copy.danger)
+                            TerminalLineKind::Stdout | TerminalLineKind::Stderr => {
+                                let col = classify_terminal_line_color(chunk, &p_copy);
+                                egui::TextFormat::simple(font_id.clone(), col)
                             }
                             TerminalLineKind::Success => {
                                 let mut f =
@@ -405,4 +498,67 @@ impl AiPatchApp {
             }
         });
     }
+}
+
+fn ansi_to_color(color: AnsiColor, dark: bool, p: &FluentPalette) -> Color32 {
+    match color {
+        AnsiColor::Default => p.text_primary,
+        AnsiColor::Muted => p.text_secondary,
+        AnsiColor::Red => p.danger,
+        AnsiColor::Green => p.success,
+        AnsiColor::Yellow => p.warning,
+        AnsiColor::Blue => {
+            if dark {
+                Color32::from_rgb(108, 182, 255)
+            } else {
+                Color32::from_rgb(0, 102, 204)
+            }
+        }
+        AnsiColor::Magenta => {
+            if dark {
+                Color32::from_rgb(210, 158, 255)
+            } else {
+                Color32::from_rgb(136, 46, 186)
+            }
+        }
+        AnsiColor::Cyan => {
+            if dark {
+                Color32::from_rgb(86, 212, 221)
+            } else {
+                Color32::from_rgb(0, 128, 128)
+            }
+        }
+    }
+}
+
+/// Standard terminal color classification for plain lines (both stdout and stderr):
+/// keeps normal progress output (like `git push` / `cargo`) crisp default text,
+/// and highlights real errors, warnings, and key build/test milestones.
+fn classify_terminal_line_color(line: &str, p: &FluentPalette) -> Color32 {
+    let t = line.trim_start();
+    let lc = t.to_lowercase();
+    if lc.starts_with("error:")
+        || lc.starts_with("error[")
+        || lc.starts_with("fatal:")
+        || lc.starts_with("thread '") && lc.contains("panicked at")
+        || lc.contains("test result: failed")
+        || lc.starts_with("err!")
+    {
+        return p.danger;
+    }
+    if lc.starts_with("warning:")
+        || lc.starts_with("warning[")
+        || lc.starts_with("warn:")
+        || lc.starts_with("hint:")
+    {
+        return p.warning;
+    }
+    if lc.starts_with("finished ")
+        || lc.contains("test result: ok.")
+        || lc.starts_with("compiling ")
+        || lc.starts_with("running ")
+    {
+        return p.success;
+    }
+    p.text_primary
 }

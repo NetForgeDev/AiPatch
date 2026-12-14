@@ -157,10 +157,29 @@ pub(super) enum TerminalLineKind {
     System,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AnsiColor {
+    Default,
+    Muted,
+    Red,
+    Green,
+    Yellow,
+    Blue,
+    Magenta,
+    Cyan,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct TerminalSpan {
+    pub(super) len: usize,
+    pub(super) color: AnsiColor,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct TerminalLogLine {
     pub(super) text: String,
     pub(super) kind: TerminalLineKind,
+    pub(super) spans: Vec<TerminalSpan>,
 }
 
 pub(super) enum BgEvent {
@@ -281,6 +300,9 @@ pub struct AiPatchApp {
     pub(super) terminal_stdin_tx: Option<Sender<String>>,
     pub(super) terminal_stdin_input: String,
     pub(super) terminal_timeout_warning: Option<TimeoutWarningState>,
+    pub(super) terminal_cmd_history: Vec<String>,
+    pub(super) terminal_history_cursor: Option<usize>,
+    pub(super) terminal_history_draft: String,
 
     // Interactive transfer modals (oversize download confirmation & encrypted ZIP password)
     pub(super) oversize_prompt: Option<OversizePromptState>,
@@ -367,7 +389,20 @@ impl AiPatchApp {
                 if config.default_to_exe_dir {
                     AppConfig::exe_dir()
                 } else {
-                    std::env::current_dir().unwrap_or_else(|_| AppConfig::exe_dir())
+                    let cwd = std::env::current_dir().unwrap_or_else(|_| AppConfig::exe_dir());
+                    if AppConfig::is_installed_mode()
+                        && crate::config::normalize_project_key(&cwd)
+                            == crate::config::normalize_project_key(&AppConfig::exe_dir())
+                    {
+                        std::env::var("USERPROFILE")
+                            .or_else(|_| std::env::var("HOME"))
+                            .ok()
+                            .map(PathBuf::from)
+                            .filter(|p| p.is_dir())
+                            .unwrap_or(cwd)
+                    } else {
+                        cwd
+                    }
                 }
             });
 
@@ -460,6 +495,9 @@ impl AiPatchApp {
             terminal_stdin_tx: None,
             terminal_stdin_input: String::new(),
             terminal_timeout_warning: None,
+            terminal_cmd_history: Vec::new(),
+            terminal_history_cursor: None,
+            terminal_history_draft: String::new(),
             oversize_prompt: None,
             archive_password_prompt: None,
             project_files: Vec::new(),
@@ -545,23 +583,58 @@ impl AiPatchApp {
         });
     }
 
-    pub(super) fn spawn_install_app_update(&mut self, url: String, ctx: egui::Context) {
+    pub(super) fn spawn_install_app_update(
+        &mut self,
+        exe_url: Option<String>,
+        installer_url: Option<String>,
+        ctx: egui::Context,
+    ) {
         if self.installing_app_update {
             return;
         }
+        let can_swap_in_place = AppConfig::is_exe_dir_writable();
+        let (use_installer, target_url) = if can_swap_in_place {
+            if let Some(u) = exe_url {
+                (false, u)
+            } else if let Some(u) = installer_url {
+                (true, u)
+            } else {
+                self.notify("No downloadable update asset found for this release.", true);
+                return;
+            }
+        } else if let Some(u) = installer_url {
+            (true, u)
+        } else if let Some(u) = exe_url {
+            (false, u)
+        } else {
+            self.notify("No downloadable update asset found for this release.", true);
+            return;
+        };
+
         self.installing_app_update = true;
         self.update_downloaded_bytes = 0;
         self.update_total_bytes = None;
-        self.last_update_status = "Starting download...".into();
+        self.last_update_status = if use_installer {
+            "Downloading Windows Installer...".into()
+        } else {
+            "Starting download...".into()
+        };
         let tx = self.bg_tx.clone();
         let proxy = self.config.proxy.clone();
         std::thread::spawn(move || {
             let tx_prog = tx.clone();
             let ctx_prog = ctx.clone();
-            let result = updater::download_and_replace_exe(&url, &proxy, move |downloaded, total| {
-                let _ = tx_prog.send(BgEvent::AppUpdateProgress { downloaded, total });
-                ctx_prog.request_repaint();
-            });
+            let result = if use_installer {
+                updater::download_and_run_installer(&target_url, &proxy, move |downloaded, total| {
+                    let _ = tx_prog.send(BgEvent::AppUpdateProgress { downloaded, total });
+                    ctx_prog.request_repaint();
+                })
+            } else {
+                updater::download_and_replace_exe(&target_url, &proxy, move |downloaded, total| {
+                    let _ = tx_prog.send(BgEvent::AppUpdateProgress { downloaded, total });
+                    ctx_prog.request_repaint();
+                })
+            };
             let _ = tx.send(BgEvent::AppUpdateInstallFinished(result));
             ctx.request_repaint();
         });
@@ -1084,6 +1157,7 @@ impl AiPatchApp {
         if self.terminal_running || self.applying_patch || command.trim().is_empty() {
             return;
         }
+        self.record_terminal_history(&command);
         let shell = match self.terminal_shell {
             ShellKind::Cmd => CommandShell::Cmd,
             ShellKind::PowerShell | ShellKind::Auto => CommandShell::PowerShell,
@@ -1154,6 +1228,7 @@ impl AiPatchApp {
     }
 
     pub(super) fn run_terminal_command_as_admin(&mut self, command: String) {
+        self.record_terminal_history(&command);
         let shell = match self.terminal_shell {
             ShellKind::Cmd => CommandShell::Cmd,
             ShellKind::PowerShell | ShellKind::Auto => CommandShell::PowerShell,
@@ -1235,9 +1310,35 @@ impl AiPatchApp {
         });
     }
 
+    pub(super) fn record_terminal_history(&mut self, cmd: &str) {
+        let trimmed = cmd.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.terminal_cmd_history.last().map(|s| s.as_str()) != Some(trimmed) {
+            self.terminal_cmd_history.push(trimmed.to_string());
+            if self.terminal_cmd_history.len() > 100 {
+                let drop_n = self.terminal_cmd_history.len() - 100;
+                self.terminal_cmd_history.drain(0..drop_n);
+            }
+        }
+        self.terminal_history_cursor = None;
+        self.terminal_history_draft.clear();
+    }
+
     fn push_terminal_line(&mut self, text: String, kind: TerminalLineKind) {
+        self.push_terminal_line_with_spans(text, kind, Vec::new());
+    }
+
+    fn push_terminal_line_with_spans(
+        &mut self,
+        text: String,
+        kind: TerminalLineKind,
+        spans: Vec<TerminalSpan>,
+    ) {
         const MAX_TERMINAL_LINES: usize = 4_000;
-        self.terminal_lines.push(TerminalLogLine { text, kind });
+        self.terminal_lines
+            .push(TerminalLogLine { text, kind, spans });
         if self.terminal_lines.len() > MAX_TERMINAL_LINES {
             let drop_n = self.terminal_lines.len() - MAX_TERMINAL_LINES;
             self.terminal_lines.drain(0..drop_n);
@@ -1251,8 +1352,14 @@ impl AiPatchApp {
             TerminalLineKind::Stdout
         };
         let trimmed = chunk.text.strip_suffix('\n').unwrap_or(&chunk.text);
-        for line in trimmed.split('\n') {
-            self.push_terminal_line(line.to_string(), kind);
+        for raw_line in trimmed.split('\n') {
+            // Keep final segment after carriage-return progress updates (e.g. git/cargo progress bars)
+            let effective = raw_line
+                .rsplit('\r')
+                .find(|seg| !seg.is_empty())
+                .unwrap_or("");
+            let (clean, spans) = parse_ansi_line(effective);
+            self.push_terminal_line_with_spans(clean, kind, spans);
         }
     }
 
@@ -2853,6 +2960,77 @@ fn apply_dynamic_min_window_size(ctx: &egui::Context) {
             }
         }
     }
+}
+
+/// Strips ANSI CSI escape sequences so copied text is always clean while preserving color spans.
+fn parse_ansi_line(input: &str) -> (String, Vec<TerminalSpan>) {
+    if !input.contains('\x1b') {
+        return (input.to_string(), Vec::new());
+    }
+
+    let mut clean = String::with_capacity(input.len());
+    let mut spans: Vec<TerminalSpan> = Vec::new();
+    let mut cur_color = AnsiColor::Default;
+    let mut saw_color = false;
+
+    let push_seg = |seg: &str, col: AnsiColor, clean: &mut String, spans: &mut Vec<TerminalSpan>| {
+        if seg.is_empty() {
+            return;
+        }
+        clean.push_str(seg);
+        if let Some(last) = spans.last_mut() {
+            if last.color == col {
+                last.len += seg.len();
+                return;
+            }
+        }
+        spans.push(TerminalSpan {
+            len: seg.len(),
+            color: col,
+        });
+    };
+
+    let mut parts = input.split('\x1b');
+    if let Some(first) = parts.next() {
+        push_seg(first, cur_color, &mut clean, &mut spans);
+    }
+
+    for part in parts {
+        if let Some(csi) = part.strip_prefix('[') {
+            if let Some(end_idx) = csi.bytes().position(|b| (0x40..=0x7E).contains(&b)) {
+                let final_byte = csi.as_bytes()[end_idx];
+                if final_byte == b'm' {
+                    saw_color = true;
+                    let params = &csi[..end_idx];
+                    if params.is_empty() {
+                        cur_color = AnsiColor::Default;
+                    } else {
+                        for code_str in params.split(';') {
+                            match code_str.parse::<u16>().unwrap_or(0) {
+                                0 | 39 | 37 | 97 => cur_color = AnsiColor::Default,
+                                2 | 30 | 90 => cur_color = AnsiColor::Muted,
+                                31 | 91 => cur_color = AnsiColor::Red,
+                                32 | 92 => cur_color = AnsiColor::Green,
+                                33 | 93 => cur_color = AnsiColor::Yellow,
+                                34 | 94 => cur_color = AnsiColor::Blue,
+                                35 | 95 => cur_color = AnsiColor::Magenta,
+                                36 | 96 => cur_color = AnsiColor::Cyan,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                push_seg(&csi[end_idx + 1..], cur_color, &mut clean, &mut spans);
+                continue;
+            }
+        }
+        push_seg(part, cur_color, &mut clean, &mut spans);
+    }
+
+    if !saw_color {
+        spans.clear();
+    }
+    (clean, spans)
 }
 
 fn format_command_exit(

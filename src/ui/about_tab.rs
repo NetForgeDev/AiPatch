@@ -1,3 +1,4 @@
+use crate::config::AppConfig;
 use crate::ui::app::AiPatchApp;
 use crate::ui::theme::{self, FluentPalette};
 use crate::updater::{self, APP_VERSION};
@@ -21,6 +22,12 @@ impl AiPatchApp {
                     theme::badge(ui, "AI", p.accent_text, p.accent);
                     ui.label(RichText::new("AiPatch").size(22.0).strong());
                     theme::badge(ui, &format!("v{APP_VERSION}"), p.accent, p.accent_soft);
+                    let mode_lbl = if AppConfig::is_installed_mode() {
+                        "INSTALLED"
+                    } else {
+                        "PORTABLE"
+                    };
+                    theme::badge(ui, mode_lbl, p.success, p.success_bg);
                 });
                 ui.add_space(6.0);
                 ui.label(
@@ -175,7 +182,9 @@ impl AiPatchApp {
 
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        if let Some(dl_url) = rel.exe_download_url {
+                        let has_update_asset = rel.exe_download_url.is_some()
+                            || rel.installer_download_url.is_some();
+                        if has_update_asset {
                             let label = if self.installing_app_update {
                                 "Downloading & Updating..."
                             } else {
@@ -188,7 +197,11 @@ impl AiPatchApp {
                                 )
                                 .clicked()
                             {
-                                self.spawn_install_app_update(dl_url, ctx.clone());
+                                self.spawn_install_app_update(
+                                    rel.exe_download_url.clone(),
+                                    rel.installer_download_url.clone(),
+                                    ctx.clone(),
+                                );
                             }
                         } else {
                             ui.label(
@@ -202,13 +215,12 @@ impl AiPatchApp {
                         }
                     });
                     ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(
-                            "Clean In-Place Update: replaces only the executable in its current folder without creating .bat files or touching your config/backups.",
-                        )
-                        .size(11.0)
-                        .color(p.text_secondary),
-                    );
+                    let upd_note = if AppConfig::is_exe_dir_writable() {
+                        "Clean In-Place Update: swaps only the executable in its current folder and relaunches automatically without touching your config or backups."
+                    } else {
+                        "Protected Install Folder Detected: downloads AiPatch-Setup.exe and runs a clean silent upgrade with automatic relaunch."
+                    };
+                    ui.label(RichText::new(upd_note).size(11.0).color(p.text_secondary));
                 }
             });
 

@@ -48,13 +48,13 @@ When coding with web AI chats (ChatGPT, Claude, Gemini, DeepSeek), the biggest w
 ## Key Features
 
 - **100% Language & File-Format Agnostic:** Works with Rust, Python, JavaScript/TypeScript, C++, Go, HTML/CSS, JSON, SQL, Markdown, and any text file.
-- **Portable Single `.exe`:** No installer, no Electron, no WebView2 bloat. Drop `AiPatch.exe` directly into any existing or empty project folder.
+- **Installer & Portable Builds:** Choose **`AiPatch-Setup.exe`** (standard Windows Installer with Start Menu shortcut, clean uninstall, and automatic AppData storage) or **`AiPatch-Portable.exe`** (single zero-install binary you can drop directly into any project folder) — zero Electron or WebView2 bloat.
 - **Smart Clipboard Auto-Watch:** Automatically detects valid `@@` patch blocks the instant you hit Copy in your browser (with optional **Zero-Click Auto-Apply** mode).
 - **Selective Patch Applier & AI Error Recovery:** Search operations, include/skip individual changes before applying, inspect multi-hunk colored diffs, edit patches in a syntax-highlighted **Raw Editor**, or click **`Copy File & Error for AI`** on any conflict to get an instant fix.
 - **Zero-Repeat Large Edits:** Supports `@@...` start/end anchor wildcards, bottom-to-top `@@LINE` edits, and literal `\@@` escaping so the AI never wastes tokens repeating old code.
 - **Zero-Token Bulk Text Transform Directives:** Let AI run professional text operations directly inside `@@EDIT` without regenerating lines — **`@@REGEX` / `@@REGEX*`** (`$1/$2` groups), **`@@DEDUP`**, **`@@SORT`** (`asc|desc|num|len|rev`), **`@@TRIM`** (`both|empty`), **`@@WRAP`** (prefix/suffix), **`@@FMT`** (`json|json-min|lf|crlf`), and **`@@CASE`** (`upper|lower|title|snake|camel|pascal`), all with live Diff Preview and Undo.
 - **Safe Downloads & Local Archiving (`@@GET`, `@@ZIP`, `@@UNZIP`):** Download files or compress/extract `.zip` and `.tar.gz`/`.tgz` archives inside the project sandbox with live progress, **Pause / Resume / Cancel**, interactive confirmation when a file exceeds your size limit, **password-protected ZIP** prompt, Zip Slip & Zip Bomb protection, and accurate Undo backups.
-- **Built-in Terminal & Opt-in Shell Runner (`@@RUN`):** Dedicated **Terminal** tab with live streaming stdout/stderr, interactive **`stdin`** input for running processes, non-destructive long-running **Timeout** alerts (**Stop Process** / **Keep Waiting**), optional manual **Run as Admin (UAC)**, dangerous-command highlighting, right-click selection copy, 1-click **Copy Output for AI**, and a strict Zero-Click safety guard (with a quick `Allow @@RUN` toggle right inside the Terminal tab).
+- **Built-in Terminal & Opt-in Shell Runner (`@@RUN`):** Dedicated **Terminal** tab with live streaming stdout/stderr, interactive **`stdin`** input for running processes, non-destructive long-running **Timeout** alerts (**Stop Process** / **Keep Waiting**), optional manual **Run as Admin (UAC)**, dangerous-command highlighting, `↑`/`↓` command history, standard ANSI terminal colors, right-click selection copy, 1-click **Copy Output for AI**, and a strict Zero-Click safety guard (with a quick `Allow @@RUN` toggle right inside the Terminal tab).
 - **Global Proxy Support (`HTTP` / `HTTPS` / `SOCKS4` / `SOCKS5` / `SOCKS5h`):** Configure a single global proxy (or System/Direct) with built-in **Test Connection** — seamlessly applied across App Updates, Prompt Updates, Git Clone, `@@GET` downloads, and (optionally) `@@RUN` / Terminal commands.
 - **Smart Context Packer:** Collapsible folder tree with **1-click tri-state folder selection**, per-row 1-click exclude icons, compact **Pack Rules** panel, advanced filter syntax (`*.ts`, `.rs$`, `^src/`, `!exclude`, `a,b` OR), **Outline Only** mode (~85–95% fewer tokens), project directory tree export, compact line numbers (`1| code...`), and **Save as `.txt`** for large contexts.
 - **Reversible History & Batch Undo / Re-apply:** Path-traversal sandbox, self-executable protection, Anti-Lazy AI guard, CRLF/LF preservation, smart fuzzy fallback, **Side-by-Side Before/After Inspector**, and chronological **Restore & Re-apply** (single or batch) with confirmation dialogs.
@@ -65,7 +65,7 @@ When coding with web AI chats (ChatGPT, Claude, Gemini, DeepSeek), the biggest w
 
 ## Quick Start (3 Steps)
 
-1. **Download & Run:** Grab `AiPatch.exe` from the [Latest Release](https://github.com/NetForgeDev/AiPatch/releases/latest), drop it into your project folder (or anywhere you like), and open it.
+1. **Download & Run:** Grab **`AiPatch-Setup.exe`** (Windows Installer) or **`AiPatch-Portable.exe`** (single portable binary) from the [Latest Release](https://github.com/NetForgeDev/AiPatch/releases/latest) and launch AiPatch.
 2. **Send the Magic Prompt once:** Click **`Copy Magic Prompt`** in the top bar and paste it into any AI chat (ChatGPT, Claude, Gemini, DeepSeek). After the AI replies `Ready.`, you can chat with it in **any language**.
 3. **Copy & Apply:** Ask the AI to create, edit, move, or delete files. Hit **Copy** on the AI's code block — AiPatch detects it automatically, shows a colored Diff preview, and applies all changes across your project with full Undo protection.
 
@@ -115,7 +115,8 @@ fn old_function() {
 Every GitHub Release is automatically built via GitHub Actions and includes `SHA256SUMS.txt`. To verify your download on Windows PowerShell:
 
 ```powershell
-Get-FileHash .\AiPatch.exe -Algorithm SHA256
+Get-FileHash .\AiPatch-Setup.exe -Algorithm SHA256
+Get-FileHash .\AiPatch-Portable.exe -Algorithm SHA256
 ```
 
 ---

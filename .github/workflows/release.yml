@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   release-windows:
-    name: Build Windows x64 Portable EXE
+    name: Build Windows x64 Portable & Installer
     runs-on: windows-latest
 
     steps:
@@ -34,13 +34,34 @@ jobs:
       - name: Build optimized portable release binary
         run: cargo build --release
 
+      - name: Build Windows Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+          $ver = (Select-String -Path "Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $candidate = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DMyAppVersion=$ver" "installer\AiPatch.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Prepare release artifacts & SHA256SUMS.txt
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release | Out-Null
-          Copy-Item "target\release\AiPatch.exe" "release\AiPatch.exe"
-          $hash = (Get-FileHash -Algorithm SHA256 "release\AiPatch.exe").Hash.ToLower()
-          "$hash  AiPatch.exe" | Set-Content -Path "release\SHA256SUMS.txt" -Encoding ascii
+          Copy-Item "target\release\AiPatch.exe" "release\AiPatch-Portable.exe"
+          $hPortable = (Get-FileHash -Algorithm SHA256 "release\AiPatch-Portable.exe").Hash.ToLower()
+          $hSetup    = (Get-FileHash -Algorithm SHA256 "release\AiPatch-Setup.exe").Hash.ToLower()
+          @(
+            "$hPortable  AiPatch-Portable.exe"
+            "$hSetup  AiPatch-Setup.exe"
+          ) | Set-Content -Path "release\SHA256SUMS.txt" -Encoding ascii
           Write-Host "SHA256:"
           Get-Content "release\SHA256SUMS.txt"
 
@@ -66,7 +87,9 @@ jobs:
             }
           }
 
-          $sha = ((Get-Content "release\SHA256SUMS.txt" -Raw) -split "\s+")[0]
+          $shaLines = Get-Content "release\SHA256SUMS.txt"
+          $shaPortable = ($shaLines[0] -split "\s+")[0]
+          $shaSetup    = ($shaLines[1] -split "\s+")[0]
           $sections = @()
           $sections += "## What's Changed in $tag"
           if ($highlights) { $sections += $highlights }
@@ -81,14 +104,17 @@ jobs:
           $footer = @'
           ---
 
-          ### Portable Binary Verification
-          - **File:** `AiPatch.exe` (Windows x64, portable single-file — no installer required)
-          - **SHA-256:** `__SHA__`
+          ### Downloads & SHA-256 Verification
+          - **Installer (Recommended):** `AiPatch-Setup.exe` — Windows x64 installer (Start Menu shortcut, clean uninstall, automatic AppData storage)
+            - **SHA-256:** `__SHA_SETUP__`
+          - **Portable (Single File):** `AiPatch-Portable.exe` — Drop directly into any project folder, zero installation required
+            - **SHA-256:** `__SHA_PORTABLE__`
 
           ```powershell
-          Get-FileHash .\AiPatch.exe -Algorithm SHA256
+          Get-FileHash .\AiPatch-Setup.exe -Algorithm SHA256
+          Get-FileHash .\AiPatch-Portable.exe -Algorithm SHA256
           ```
-          '@.Replace('__SHA__', $sha)
+          '@.Replace('__SHA_SETUP__', $shaSetup).Replace('__SHA_PORTABLE__', $shaPortable)
           $sections += $footer
 
           ($sections -join "`n`n") | Set-Content -Path "release\NOTES.md" -Encoding utf8
@@ -99,5 +125,6 @@ jobs:
         with:
           body_path: release/NOTES.md
           files: |
-            release/AiPatch.exe
+            release/AiPatch-Portable.exe
+            release/AiPatch-Setup.exe
             release/SHA256SUMS.txt
