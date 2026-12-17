@@ -62,6 +62,12 @@ pub fn sanitize_archive_entry_path(raw: &str) -> Result<String, String> {
         return Err("Security: archive entry contains NUL byte.".into());
     }
     let normalized = raw.replace('\\', "/");
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(format!(
+            "Security: blocked Zip Slip drive path '{raw}' inside archive."
+        ));
+    }
     let mut segs = Vec::new();
     for comp in Path::new(&normalized).components() {
         match comp {

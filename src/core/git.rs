@@ -19,12 +19,16 @@ pub struct CloneRequest {
 }
 
 fn git_command() -> Command {
-    let mut cmd = Command::new("git");
     #[cfg(windows)]
     {
+        let mut cmd = Command::new("git");
         cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
     }
-    cmd
+    #[cfg(not(windows))]
+    {
+        Command::new("git")
+    }
 }
 
 /// Checks whether `git` is installed and accessible in PATH (without flashing a console window)
