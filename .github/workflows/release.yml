@@ -54,7 +54,7 @@ jobs:
           Copy-Item "target\release\AiPatch.exe" "release\AiPatch-Windows-x64-Portable.exe" -Force
 
       - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: artifacts-windows
           path: |
@@ -103,7 +103,7 @@ jobs:
           tar -czf release/AiPatch-Linux-x64.tar.gz -C target/x86_64-unknown-linux-gnu/release AiPatch
 
       - name: Upload Linux artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: artifacts-linux
           path: release/AiPatch-Linux-x64.tar.gz
@@ -141,7 +141,7 @@ jobs:
           tar -czf release/AiPatch-macOS-x64.tar.gz -C target/x86_64-apple-darwin/release AiPatch
 
       - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: artifacts-macos
           path: |
@@ -160,7 +160,7 @@ jobs:
           fetch-depth: 0
 
       - name: Download all platform artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release
           merge-multiple: true
