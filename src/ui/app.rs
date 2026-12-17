@@ -1526,6 +1526,9 @@ impl AiPatchApp {
             total_blocks,
             other_valid_ops,
             current_op,
+            self.current_doc.as_ref(),
+            op_idx,
+            &self.config,
         );
         let est_tokens = payload.len() / 4;
 
@@ -1610,7 +1613,7 @@ impl AiPatchApp {
                         path: target_path.clone(),
                         failing_block_idx: applier::extract_failing_block_idx(err),
                     });
-                    failed_items.push((target_path, err.clone(), total_blocks, op_clone));
+                    failed_items.push((idx, target_path, err.clone(), total_blocks, op_clone));
                 }
                 OpStatus::Ready { .. } => {
                     valid_count += 1;
@@ -1623,8 +1626,13 @@ impl AiPatchApp {
             return;
         }
 
-        let payload =
-            applier::build_multi_error_context_for_fix(&self.project_root, &failed_items, valid_count);
+        let payload = applier::build_multi_error_context_for_fix(
+            &self.project_root,
+            &failed_items,
+            valid_count,
+            self.current_doc.as_ref(),
+            &self.config,
+        );
         let est_tokens = payload.len() / 4;
         let count = targets.len();
         self.active_fix_targets = targets;

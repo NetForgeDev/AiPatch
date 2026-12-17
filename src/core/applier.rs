@@ -163,6 +163,14 @@ pub struct ApplyReport {
 /// Builds a full in-memory dry-run preview without modifying any files on disk.
 /// Maintains a virtual file overlay so multiple @@EDIT / @@NEW / @@MOV ops targeting the same file stack cleanly.
 pub fn build_plan(doc: &PatchDocument, project_root: &Path, cfg: &AppConfig) -> PatchPlan {
+    build_plan_with_overlay(doc, project_root, cfg).0
+}
+
+fn build_plan_with_overlay(
+    doc: &PatchDocument,
+    project_root: &Path,
+    cfg: &AppConfig,
+) -> (PatchPlan, HashMap<PathBuf, Option<String>>) {
     let mut previews = Vec::new();
     let mut has_errors = false;
     let mut virtual_files: HashMap<PathBuf, Option<String>> = HashMap::new();
@@ -220,11 +228,14 @@ pub fn build_plan(doc: &PatchDocument, project_root: &Path, cfg: &AppConfig) -> 
         previews.push(preview);
     }
 
-    PatchPlan {
-        previews,
-        warnings: doc.warnings.clone(),
-        has_errors,
-    }
+    (
+        PatchPlan {
+            previews,
+            warnings: doc.warnings.clone(),
+            has_errors,
+        },
+        virtual_files,
+    )
 }
 
 fn truncate_preview(text: String) -> String {
@@ -2611,21 +2622,31 @@ fn summarize_op_blocks(op: Option<&PatchOp>, failing_block_idx: Option<usize>) -
 /// Builds one compact combined error report for multiple failing operations in a patch
 pub fn build_multi_error_context_for_fix(
     project_root: &Path,
-    failed_items: &[(String, String, usize, Option<PatchOp>)],
+    failed_items: &[(usize, String, String, usize, Option<PatchOp>)],
     other_valid_ops: usize,
+    doc: Option<&PatchDocument>,
+    cfg: &AppConfig,
 ) -> String {
     let total_failed = failed_items.len();
     let mut out = format!(
         "{total_failed} operation(s) failed in the patch ({other_valid_ops} other operation(s) are already valid — do NOT repeat them):\n\n"
     );
 
-    for (idx, (rel_path, err_msg, total_blocks, op)) in failed_items.iter().enumerate() {
+    for (idx, (op_idx, rel_path, err_msg, total_blocks, op)) in failed_items.iter().enumerate() {
         out.push_str(&format!(
             "--- ERROR {}/{total_failed}: `{rel_path}` ---\n",
             idx + 1
         ));
-        out.push_str(&build_smart_error_context(project_root, rel_path, err_msg));
         let failing_b = extract_failing_block_idx(err_msg);
+        out.push_str(&build_context_with_staged_state(
+            project_root,
+            rel_path,
+            err_msg,
+            doc,
+            *op_idx,
+            failing_b,
+            cfg,
+        ));
         out.push_str(&summarize_op_blocks(op.as_ref(), failing_b));
         if *total_blocks > 1 {
             if let Some(bi) = failing_b {
@@ -2646,6 +2667,7 @@ pub fn build_multi_error_context_for_fix(
 }
 
 /// Builds a compact, Fix-Mode-aware error context instructing AI to return ONLY the failing block/file
+#[allow(clippy::too_many_arguments)]
 pub fn build_smart_error_context_for_fix(
     project_root: &Path,
     rel_path: &str,
@@ -2653,9 +2675,20 @@ pub fn build_smart_error_context_for_fix(
     total_blocks_in_op: usize,
     other_valid_ops: usize,
     current_op: Option<&PatchOp>,
+    doc: Option<&PatchDocument>,
+    op_idx: usize,
+    cfg: &AppConfig,
 ) -> String {
-    let mut base = build_smart_error_context(project_root, rel_path, err_msg);
     let failing_b = extract_failing_block_idx(err_msg);
+    let mut base = build_context_with_staged_state(
+        project_root,
+        rel_path,
+        err_msg,
+        doc,
+        op_idx,
+        failing_b,
+        cfg,
+    );
     base.push_str(&summarize_op_blocks(current_op, failing_b));
 
     let scope_note = if total_blocks_in_op > 1 {
@@ -2691,12 +2724,170 @@ pub fn build_smart_error_context_for_fix(
     base
 }
 
+fn build_context_with_staged_state(
+    project_root: &Path,
+    rel_path: &str,
+    err_msg: &str,
+    doc: Option<&PatchDocument>,
+    op_idx: usize,
+    failing_block_idx: Option<usize>,
+    cfg: &AppConfig,
+) -> String {
+    let abs = project_root.join(rel_path);
+    let disk_content = fs::read_to_string(&abs)
+        .ok()
+        .map(|s| s.replace("\r\n", "\n"));
+
+    let (effective_content, staged_changed, has_prior_non_line_blocks) = match doc {
+        Some(d) => resolve_staged_content_before_failure(
+            d,
+            op_idx,
+            failing_block_idx,
+            rel_path,
+            &abs,
+            disk_content.clone(),
+            project_root,
+            cfg,
+        ),
+        None => (disk_content, false, false),
+    };
+
+    let staged_note = if staged_changed {
+        if has_prior_non_line_blocks {
+            Some("Note: Excerpt reflects in-memory state AFTER earlier valid block(s)/op(s) in this patch (do NOT revert them). Match @@FIND/@@AFTER/@@SUB against this excerpt; avoid @@LINE (@@LINE runs before @@FIND).\n")
+        } else {
+            Some("Note: Excerpt reflects in-memory state AFTER earlier valid op(s) in this patch (do NOT revert them).\n")
+        }
+    } else {
+        None
+    };
+
+    build_smart_error_context_from_text(rel_path, err_msg, effective_content, staged_note)
+}
+
+/// Simulates earlier valid operations (`0..op_idx`) and earlier blocks in the failing `@@EDIT`
+/// so error excerpts and line numbers match `Closest line ~L` 100% consistently.
+#[allow(clippy::too_many_arguments)]
+fn resolve_staged_content_before_failure(
+    doc: &PatchDocument,
+    op_idx: usize,
+    failing_block_idx: Option<usize>,
+    rel_path: &str,
+    abs_path: &Path,
+    disk_content: Option<String>,
+    project_root: &Path,
+    cfg: &AppConfig,
+) -> (Option<String>, bool, bool) {
+    let mut virtual_files = HashMap::new();
+    let mut base_content = disk_content.clone();
+    let mut staged_changed = false;
+
+    if op_idx > 0 && op_idx <= doc.operations.len() {
+        let prefix_doc = PatchDocument {
+            operations: doc.operations[..op_idx].to_vec(),
+            warnings: Vec::new(),
+        };
+        let (_, vfiles) = build_plan_with_overlay(&prefix_doc, project_root, cfg);
+        if let Some(overlay_entry) = vfiles.get(abs_path) {
+            base_content = overlay_entry.as_ref().map(|s| s.replace("\r\n", "\n"));
+            staged_changed = base_content != disk_content;
+        }
+        virtual_files = vfiles;
+    }
+
+    let Some(snapshot_lf) = base_content.clone() else {
+        return (None, staged_changed, false);
+    };
+
+    let Some(PatchOp::EditFile { blocks, .. }) = doc.operations.get(op_idx) else {
+        return (Some(snapshot_lf), staged_changed, false);
+    };
+    let Some(bi) = failing_block_idx.filter(|&i| i < blocks.len()) else {
+        return (Some(snapshot_lf), staged_changed, false);
+    };
+
+    // Determine which blocks ran before `bi` according to `apply_blocks_in_memory` order
+    let mut pre_blocks = Vec::new();
+    let mut has_prior_non_line = false;
+    match &blocks[bi].target {
+        EditTarget::LineRange { start, .. } => {
+            for (idx, b) in blocks.iter().enumerate() {
+                if idx == bi {
+                    continue;
+                }
+                if let EditTarget::LineRange { start: s, end: e } = b.target {
+                    // Only earlier LineRange blocks with strictly higher non-overlapping start ran before `bi`
+                    if s > *start && e >= s && *start > 0 {
+                        pre_blocks.push(b);
+                    }
+                }
+            }
+        }
+        _ => {
+            for (idx, b) in blocks.iter().enumerate() {
+                if matches!(b.target, EditTarget::LineRange { .. }) || idx < bi {
+                    if !matches!(b.target, EditTarget::LineRange { .. }) {
+                        has_prior_non_line = true;
+                    }
+                    pre_blocks.push(b);
+                }
+            }
+        }
+    }
+
+    if pre_blocks.is_empty() {
+        return (Some(snapshot_lf), staged_changed, false);
+    }
+
+    let mut resolved_pre = Vec::with_capacity(pre_blocks.len());
+    for b in pre_blocks {
+        let Ok(expanded) = expand_from_directives(
+            &b.replacement,
+            rel_path,
+            Some(&snapshot_lf),
+            project_root,
+            cfg,
+            &virtual_files,
+        ) else {
+            return (Some(snapshot_lf), staged_changed, false);
+        };
+        resolved_pre.push(EditBlock {
+            target: b.target.clone(),
+            replacement: expanded,
+        });
+    }
+
+    match apply_blocks_in_memory(&snapshot_lf, &resolved_pre, cfg.enable_fuzzy_matching) {
+        Ok((staged_lf, _)) => {
+            let changed = staged_lf != snapshot_lf || staged_changed;
+            (Some(staged_lf), changed, has_prior_non_line)
+        }
+        Err(_) => (Some(snapshot_lf), staged_changed, false),
+    }
+}
+
 /// Builds a token-efficient error context for AI (sends only ±25 lines around the conflict instead of whole huge files)
 pub fn build_smart_error_context(project_root: &Path, rel_path: &str, err_msg: &str) -> String {
     let abs = project_root.join(rel_path);
-    let mut payload = format!("Patch failed on `{rel_path}`:\n{err_msg}\n\n");
+    let disk_content = fs::read_to_string(&abs)
+        .ok()
+        .map(|s| s.replace("\r\n", "\n"));
+    build_smart_error_context_from_text(rel_path, err_msg, disk_content, None)
+}
 
-    let Ok(content) = fs::read_to_string(&abs) else {
+fn build_smart_error_context_from_text(
+    rel_path: &str,
+    err_msg: &str,
+    file_content: Option<String>,
+    staged_note: Option<&str>,
+) -> String {
+    let mut payload = format!("Patch failed on `{rel_path}`:\n{err_msg}\n\n");
+    if let Some(note) = staged_note {
+        payload.push_str(note);
+        payload.push('\n');
+    }
+
+    let Some(content) = file_content else {
         payload.push_str(
             "Note: this file does not exist on disk at that relative path. Please check the path or use @@NEW.\n",
         );
@@ -4196,6 +4387,9 @@ brand new
             2,
             0,
             doc.operations.first(),
+            Some(&doc),
+            0,
+            &cfg,
         );
         assert!(ctx.contains("Current blocks in `@@EDIT README.md`:"));
         assert!(ctx.contains("Block #1: @@LINE 15-16"));
@@ -4308,6 +4502,75 @@ brand new
         let evil_doc = parse_patch("@@PACK ../../etc/passwd:1-2", true).unwrap();
         let evil_plan = build_plan(&evil_doc, &dir, &cfg);
         assert!(evil_plan.has_errors);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn error_context_reflects_earlier_valid_block_edits_and_shifted_lines() {
+        let dir = temp_test_dir("staged_err_ctx");
+        let mut orig = String::new();
+        for i in 1..=95 {
+            if i == 40 {
+                orig.push_str("createSkyDome(40, this.oldTex, false);\n");
+            } else {
+                orig.push_str(&format!("const line_{i} = {i};\n"));
+            }
+        }
+        fs::write(dir.join("SkyAtmosphere.ts"), &orig).unwrap();
+
+        let patch = [
+            "@@EDIT SkyAtmosphere.ts",
+            "@@FIND",
+            "const line_5 = 5;",
+            "@@WITH",
+            "const line_5 = 5;",
+            "const extra_a = 1;",
+            "const extra_b = 2;",
+            "const extra_c = 3;",
+            "const extra_d = 4;",
+            "const extra_e = 5;",
+            "@@FIND",
+            "createSkyDome(40, this.oldTex, false);",
+            "@@WITH",
+            "createSkyDome(80, this.cloudTex, true);",
+            "@@FIND",
+            "createSkyDome(80, this.cloudTex, MISSING);",
+            "@@WITH",
+            "// unreachable",
+            "@@END",
+        ]
+        .join("\n");
+
+        let doc = parse_patch(&patch, true).unwrap();
+        let cfg = AppConfig::default();
+        let plan = build_plan(&doc, &dir, &cfg);
+        assert!(plan.has_errors);
+
+        let err = match &plan.previews[0].status {
+            OpStatus::Error(e) => e.clone(),
+            _ => panic!("Expected Block #3 failure"),
+        };
+        assert!(err.contains("Block #3"), "Err: {err}");
+        assert!(err.contains("~L45"), "Expected shifted ~L45 in err: {err}");
+
+        let ctx = build_smart_error_context_for_fix(
+            &dir,
+            "SkyAtmosphere.ts",
+            &err,
+            3,
+            0,
+            doc.operations.first(),
+            Some(&doc),
+            0,
+            &cfg,
+        );
+        // Excerpt must show the staged line 45 matching Closest line ~L45, NOT the unedited disk state
+        assert!(
+            ctx.contains("45| createSkyDome(80, this.cloudTex, true);"),
+            "Ctx:\n{ctx}"
+        );
+        assert!(ctx.contains("avoid @@LINE"), "Ctx:\n{ctx}");
 
         let _ = fs::remove_dir_all(&dir);
     }
