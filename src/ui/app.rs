@@ -829,6 +829,7 @@ impl AiPatchApp {
                                 self.patch_filter.clear();
                                 self.files_loaded = false;
 
+                                let had_packed = packed_res.is_some();
                                 if let Some((packed_text, packed_paths)) = packed_res {
                                     self.select_and_copy_packed_context(
                                         ctx,
@@ -849,15 +850,20 @@ impl AiPatchApp {
                                     self.current_doc = Some(rem_doc);
                                     self.current_plan = Some(rem_plan);
                                     self.active_fix_targets = remapped_fix_targets;
+                                    let pack_suffix = if had_packed {
+                                        " Requested context copied to clipboard."
+                                    } else {
+                                        ""
+                                    };
                                     self.notify(
                                         format!(
-                                            "Applied {} operation(s)! {rem_count} skipped operation(s) kept in queue.",
+                                            "Applied {} operation(s)! {rem_count} skipped operation(s) kept in queue.{pack_suffix}",
                                             report.applied_count
                                         ),
                                         false,
                                     );
                                 } else {
-                                    if report.packed_context.is_none() {
+                                    if !had_packed {
                                         self.notify(
                                             format!(
                                                 "Applied {} operation(s) successfully!",

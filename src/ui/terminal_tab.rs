@@ -270,21 +270,32 @@ impl AiPatchApp {
 
         if let Some(active) = &self.terminal_active_cmd {
             ui.add_space(6.0);
+            let avail_w = ui.available_width().max(140.0);
             egui::Frame::new()
                 .fill(p.accent_soft)
                 .stroke(Stroke::new(1.0_f32, p.accent))
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
+                    let inner_w = (avail_w - 20.0).max(110.0);
+                    ui.set_width(inner_w);
+                    ui.set_max_width(inner_w);
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(
-                            RichText::new(format!("Executing: {active}"))
-                                .monospace()
-                                .size(12.0)
-                                .strong()
-                                .color(p.text_primary),
-                        );
+                        let text_w = ui.available_width().max(60.0);
+                        ui.vertical(|ui| {
+                            ui.set_max_width(text_w);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("Executing: {active}"))
+                                        .monospace()
+                                        .size(12.0)
+                                        .strong()
+                                        .color(p.text_primary),
+                                )
+                                .wrap(),
+                            );
+                        });
                     });
                 });
         }

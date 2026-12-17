@@ -145,6 +145,13 @@ pub fn plan_is_pack_only(plan: &PatchPlan) -> bool {
             .all(|p| matches!(p.action, Some(PlannedAction::PackContext { .. })))
 }
 
+/// Returns true when the plan contains at least one `@@PACK` context request alongside other operations.
+pub fn plan_has_pack_requests(plan: &PatchPlan) -> bool {
+    plan.previews
+        .iter()
+        .any(|p| matches!(p.action, Some(PlannedAction::PackContext { .. })))
+}
+
 #[derive(Debug, Clone)]
 pub struct PatchPlan {
     pub previews: Vec<OpPreview>,
@@ -220,6 +227,7 @@ fn build_plan_with_overlay(
                 *outline_only,
                 project_root,
                 cfg,
+                &virtual_files,
             ),
         };
         if matches!(preview.status, OpStatus::Error(_)) {
@@ -2076,6 +2084,7 @@ fn preview_pack_request(
     outline_only: bool,
     project_root: &Path,
     cfg: &AppConfig,
+    virtual_files: &HashMap<PathBuf, Option<String>>,
 ) -> OpPreview {
     let title = if items.len() == 1 {
         match items[0].line_range {
@@ -2106,14 +2115,14 @@ fn preview_pack_request(
             }
         };
 
-        let content = match fs::read_to_string(&abs) {
-            Ok(s) => s,
-            Err(e) => {
+        let content = match virtual_files.get(&abs) {
+            Some(Some(cached)) => cached.clone(),
+            Some(None) => {
                 return OpPreview {
                     badge: "PACK",
                     title,
                     status: OpStatus::Error(format!(
-                        "Cannot read requested file '{}': {e}",
+                        "Requested file '{}' was deleted by an earlier operation in this patch.",
                         item.path
                     )),
                     danger_warning: None,
@@ -2123,6 +2132,24 @@ fn preview_pack_request(
                     action: None,
                 }
             }
+            None => match fs::read_to_string(&abs) {
+                Ok(s) => s,
+                Err(e) => {
+                    return OpPreview {
+                        badge: "PACK",
+                        title,
+                        status: OpStatus::Error(format!(
+                            "Cannot read requested file '{}': {e}",
+                            item.path
+                        )),
+                        danger_warning: None,
+                        added_lines: 0,
+                        removed_lines: 0,
+                        diff_lines: vec![],
+                        action: None,
+                    }
+                }
+            },
         };
 
         let total_lines = content.lines().count();
@@ -2867,6 +2894,7 @@ fn resolve_staged_content_before_failure(
 }
 
 /// Builds a token-efficient error context for AI (sends only ±25 lines around the conflict instead of whole huge files)
+#[cfg(test)]
 pub fn build_smart_error_context(project_root: &Path, rel_path: &str, err_msg: &str) -> String {
     let abs = project_root.join(rel_path);
     let disk_content = fs::read_to_string(&abs)

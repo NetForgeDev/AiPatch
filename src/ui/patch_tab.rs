@@ -42,6 +42,10 @@ impl AiPatchApp {
             .current_plan
             .as_ref()
             .is_some_and(applier::plan_is_pack_only);
+        let has_pack = self
+            .current_plan
+            .as_ref()
+            .is_some_and(applier::plan_has_pack_requests);
         let apply_lbl = if self.applying_patch {
             "Applying...".into()
         } else if is_pack_only {
@@ -49,6 +53,12 @@ impl AiPatchApp {
                 format!("Select & Copy ({selected_ops}/{total_ops})")
             } else {
                 "Select & Copy Context".into()
+            }
+        } else if has_pack {
+            if total_ops > 0 && selected_ops != total_ops {
+                format!("Apply & Copy ({selected_ops}/{total_ops})")
+            } else {
+                "Apply & Copy Context".into()
             }
         } else if total_ops > 0 && selected_ops != total_ops {
             format!("Apply Selected ({selected_ops}/{total_ops})")
@@ -169,62 +179,68 @@ impl AiPatchApp {
         // Live execution monitor for active downloads (Pause/Resume/Cancel) or shell commands (Stop/Terminal)
         if self.applying_patch {
             if let Some(dl) = self.active_download.clone() {
+                let avail_w = ui.available_width().max(160.0);
                 egui::Frame::new()
                     .fill(p.card_bg)
                     .stroke(Stroke::new(1.0_f32, p.accent))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let phase_txt = match dl.phase {
-                                DownloadPhase::Connecting => "CONNECTING",
-                                DownloadPhase::Downloading => "DOWNLOADING",
-                                DownloadPhase::Paused => "PAUSED",
-                                DownloadPhase::Extracting => "EXTRACTING",
-                                DownloadPhase::Done => "DONE",
-                            };
-                            let (fg, bg) = if dl.phase == DownloadPhase::Paused {
-                                (p.warning, p.warning_bg)
+                        let inner_w = (avail_w - 24.0).max(130.0);
+                        ui.set_width(inner_w);
+                        ui.set_max_width(inner_w);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let cancel_btn = egui::Button::new(
+                                RichText::new("Cancel").color(p.danger).strong(),
+                            )
+                            .fill(p.danger_bg)
+                            .stroke(Stroke::new(1.0_f32, p.danger))
+                            .corner_radius(CornerRadius::same(6));
+                            if ui.add(cancel_btn).clicked() {
+                                self.cancel_active_execution();
+                            }
+                            let pause_lbl = if self.download_paused {
+                                "Resume"
                             } else {
-                                (p.accent, p.accent_soft)
+                                "Pause"
                             };
-                            theme::badge(ui, phase_txt, fg, bg);
-                            ui.label(
-                                RichText::new(&dl.op_label)
-                                    .monospace()
-                                    .strong()
-                                    .size(12.5),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let cancel_btn = egui::Button::new(
-                                        RichText::new("Cancel").color(p.danger).strong(),
+                            if ui.button(pause_lbl).clicked() {
+                                self.toggle_download_pause();
+                            }
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                let phase_txt = match dl.phase {
+                                    DownloadPhase::Connecting => "CONNECTING",
+                                    DownloadPhase::Downloading => "DOWNLOADING",
+                                    DownloadPhase::Paused => "PAUSED",
+                                    DownloadPhase::Extracting => "EXTRACTING",
+                                    DownloadPhase::Done => "DONE",
+                                };
+                                let (fg, bg) = if dl.phase == DownloadPhase::Paused {
+                                    (p.warning, p.warning_bg)
+                                } else {
+                                    (p.accent, p.accent_soft)
+                                };
+                                theme::badge(ui, phase_txt, fg, bg);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&dl.op_label)
+                                            .monospace()
+                                            .strong()
+                                            .size(12.5),
                                     )
-                                    .fill(p.danger_bg)
-                                    .stroke(Stroke::new(1.0_f32, p.danger))
-                                    .corner_radius(CornerRadius::same(6));
-                                    if ui.add(cancel_btn).clicked() {
-                                        self.cancel_active_execution();
-                                    }
-                                    let pause_lbl = if self.download_paused {
-                                        "Resume"
-                                    } else {
-                                        "Pause"
-                                    };
-                                    if ui.button(pause_lbl).clicked() {
-                                        self.toggle_download_pause();
-                                    }
-                                },
-                            );
+                                    .truncate(),
+                                );
+                            });
                         });
                         ui.add_space(4.0);
-                        ui.label(
-                            RichText::new(&dl.url)
-                                .monospace()
-                                .size(11.0)
-                                .color(p.text_secondary),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&dl.url)
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(p.text_secondary),
+                            )
+                            .wrap(),
                         );
                         ui.add_space(6.0);
                         let (frac, animate, detail) = if dl.phase == DownloadPhase::Extracting {
@@ -277,67 +293,52 @@ impl AiPatchApp {
                     });
                 ui.add_space(8.0);
             } else if let Some(cmd) = self.terminal_active_cmd.clone() {
-                egui::Frame::new()
-                    .fill(p.card_bg)
-                    .stroke(Stroke::new(1.0_f32, p.warning))
-                    .corner_radius(CornerRadius::same(8))
-                    .inner_margin(Margin::same(12))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            theme::badge(ui, "RUNNING", p.warning, p.warning_bg);
-                            ui.label(RichText::new(&cmd).monospace().strong().size(12.5));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let stop_btn = egui::Button::new(
-                                        RichText::new("Stop").color(p.danger).strong(),
-                                    )
-                                    .fill(p.danger_bg)
-                                    .stroke(Stroke::new(1.0_f32, p.danger))
-                                    .corner_radius(CornerRadius::same(6));
-                                    if ui.add(stop_btn).clicked() {
-                                        self.cancel_active_execution();
-                                    }
-                                    if ui.button("Open Terminal").clicked() {
-                                        self.active_tab = ActiveTab::Terminal;
-                                    }
-                                },
-                            );
-                        });
-                        if let Some(elapsed_secs) =
-                            self.terminal_timeout_warning.as_ref().map(|w| w.elapsed_secs)
-                        {
-                            ui.add_space(6.0);
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.button("Keep Waiting").clicked() {
-                                        self.terminal_timeout_warning = None;
-                                    }
-                                    ui.add_space(6.0);
-                                    ui.with_layout(
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(format!(
-                                                        "Running for {}s (exceeded {}s threshold) — click Stop if stuck, or Open Terminal to send input.",
-                                                        elapsed_secs, self.config.command_timeout_secs
-                                                    ))
-                                                    .color(p.warning)
-                                                    .size(11.5)
-                                                    .strong(),
-                                                )
-                                                .wrap(),
-                                            );
-                                        },
-                                    );
-                                },
-                            );
+                if let Some(elapsed_secs) =
+                    self.terminal_timeout_warning.as_ref().map(|w| w.elapsed_secs)
+                {
+                    let msg = format!(
+                        "{cmd}\nRunning for {elapsed_secs}s (exceeded {}s threshold) — click Stop if stuck, or Open Terminal to send input.",
+                        self.config.command_timeout_secs
+                    );
+                    if let Some(clicked) = theme::fluent_action_banner(
+                        ui,
+                        p.card_bg,
+                        p.warning,
+                        Some(("LONG RUNNING", p.warning, p.warning_bg)),
+                        &msg,
+                        p.text_primary,
+                        &[
+                            theme::BannerAction::normal("Open Terminal"),
+                            theme::BannerAction::normal("Keep Waiting"),
+                            theme::BannerAction::danger("Stop"),
+                        ],
+                        p,
+                    ) {
+                        match clicked {
+                            0 => self.active_tab = ActiveTab::Terminal,
+                            1 => self.terminal_timeout_warning = None,
+                            _ => self.cancel_active_execution(),
                         }
-                    });
+                    }
+                } else if let Some(clicked) = theme::fluent_action_banner(
+                    ui,
+                    p.card_bg,
+                    p.warning,
+                    Some(("RUNNING", p.warning, p.warning_bg)),
+                    &cmd,
+                    p.text_primary,
+                    &[
+                        theme::BannerAction::normal("Open Terminal"),
+                        theme::BannerAction::danger("Stop"),
+                    ],
+                    p,
+                ) {
+                    if clicked == 0 {
+                        self.active_tab = ActiveTab::Terminal;
+                    } else {
+                        self.cancel_active_execution();
+                    }
+                }
                 ui.add_space(8.0);
             }
         } else if !self.last_apply_errors.is_empty() {

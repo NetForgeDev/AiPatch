@@ -1,0 +1,79 @@
+name: Auto-Retry Unacquired CI Jobs
+
+on:
+  workflow_run:
+    workflows: ["Build & Release Multi-Platform Binaries"]
+    types: [completed]
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  retry-unacquired:
+    name: Retry Jobs Cancelled Due to Runner Capacity
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'success' }}
+    steps:
+      - name: Check recent release runs and rerun capacity-cancelled jobs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $repo = $env:GITHUB_REPOSITORY
+          $runsJson = gh api "repos/$repo/actions/workflows/release.yml/runs?per_page=5" | ConvertFrom-Json
+
+          foreach ($run in $runsJson.workflow_runs) {
+            if ($run.status -ne "completed") { continue }
+            if ($run.conclusion -notin @("failure", "cancelled")) { continue }
+
+            $attempt = [int]$run.run_attempt
+            if ($attempt -ge 6) {
+              Write-Host "Run $($run.id) reached max auto-retry attempts ($attempt). Skipping."
+              continue
+            }
+
+            $ageHours = ((Get-Date).ToUniversalTime() - [DateTimeOffset]::Parse($run.created_at).UtcDateTime).TotalHours
+            if ($ageHours -gt 6) { continue }
+
+            $jobsJson = gh api "repos/$repo/actions/runs/$($run.id)/jobs?filter=latest&per_page=50" | ConvertFrom-Json
+            $jobs = @($jobsJson.jobs)
+            if ($jobs.Count -eq 0) { continue }
+
+            # Never auto-retry on real build/test failures or if any running job was manually cancelled mid-execution
+            $hasRealFailure = @($jobs | Where-Object { $_.conclusion -in @("failure", "timed_out") }).Count -gt 0
+            $hasManualCancel = @($jobs | Where-Object { $_.conclusion -eq "cancelled" -and @($_.steps).Count -gt 0 }).Count -gt 0
+            if ($hasRealFailure -or $hasManualCancel) {
+              Write-Host "Run $($run.id) had real failure or manual cancellation — skipping auto-retry."
+              continue
+            }
+
+            $unacquired = $false
+            foreach ($job in $jobs) {
+              if ($job.conclusion -ne "cancelled") { continue }
+              $stepsCount = @($job.steps).Count
+              $runnerId = if ($null -eq $job.runner_id) { 0 } else { [int64]$job.runner_id }
+              if ($stepsCount -eq 0 -and $runnerId -eq 0) {
+                $annRaw = gh api "repos/$repo/check-runs/$($job.id)/annotations" 2>$null
+                $annText = if ($annRaw) { $annRaw | Out-String } else { "" }
+                if ($annText -match "not acquired|capacity constraints|hosted even after multiple attempts") {
+                  Write-Host "Job '$($job.name)' ($($job.id)) was cancelled by GitHub runner capacity constraints."
+                  $unacquired = $true
+                  break
+                }
+              }
+            }
+
+            if ($unacquired) {
+              if ($env:GITHUB_EVENT_NAME -eq "workflow_run") {
+                Write-Host "Waiting 45s before re-running failed jobs for run $($run.id)..."
+                Start-Sleep -Seconds 45
+              }
+              Write-Host "Triggering rerun of failed/cancelled jobs for run $($run.id) (attempt $attempt -> $($attempt + 1))..."
+              gh run rerun "$($run.id)" --repo "$repo" --failed
+            }
+          }
