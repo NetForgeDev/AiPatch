@@ -318,6 +318,7 @@ pub struct AiPatchApp {
     pub(super) files_loaded: bool,
     pub(super) scanning_files: bool,
     scan_generation: u64,
+    pub(super) pending_pack_select_paths: Vec<String>,
 
     // Magic Prompt tab state
     pub(super) prompt_edit_mode: bool,
@@ -507,6 +508,7 @@ impl AiPatchApp {
             new_ignore_file_pattern: String::new(),
             collapsed_pack_folders: HashSet::new(),
             files_loaded: false,
+            pending_pack_select_paths: Vec::new(),
             prompt_edit_mode: false,
             prompt_draft,
             checking_prompt_update: false,
@@ -768,6 +770,7 @@ impl AiPatchApp {
                         self.project_files = files;
                         self.files_loaded = true;
                         self.scanning_files = false;
+                        self.apply_pending_pack_selection();
                     }
                 }
                 BgEvent::GitChecked(available) => {
@@ -810,10 +813,14 @@ impl AiPatchApp {
                     self.archive_password_prompt = None;
                     match result {
                         Ok(report) => {
+                            let packed_res = report.packed_context.clone();
                             if let Some(snap) = report.backup {
                                 self.last_backup = Some(snap);
                             }
-                            if self.config.clear_clipboard_after_apply && remaining_doc.is_none() {
+                            if self.config.clear_clipboard_after_apply
+                                && remaining_doc.is_none()
+                                && packed_res.is_none()
+                            {
                                 let _ = self.set_clipboard_text("");
                             }
                             self.last_apply_errors = report.errors.clone();
@@ -821,6 +828,14 @@ impl AiPatchApp {
                                 self.excluded_patch_indices.clear();
                                 self.patch_filter.clear();
                                 self.files_loaded = false;
+
+                                if let Some((packed_text, packed_paths)) = packed_res {
+                                    self.select_and_copy_packed_context(
+                                        ctx,
+                                        packed_text,
+                                        packed_paths,
+                                    );
+                                }
 
                                 if let Some(rem_doc) = remaining_doc.filter(|d| !d.operations.is_empty()) {
                                     let rem_count = rem_doc.operations.len();
@@ -842,13 +857,15 @@ impl AiPatchApp {
                                         false,
                                     );
                                 } else {
-                                    self.notify(
-                                        format!(
-                                            "Applied {} operation(s) successfully!",
-                                            report.applied_count
-                                        ),
-                                        false,
-                                    );
+                                    if report.packed_context.is_none() {
+                                        self.notify(
+                                            format!(
+                                                "Applied {} operation(s) successfully!",
+                                                report.applied_count
+                                            ),
+                                            false,
+                                        );
+                                    }
                                     self.raw_input.clear();
                                     self.current_doc = None;
                                     self.active_fix_targets.clear();
@@ -1371,6 +1388,47 @@ impl AiPatchApp {
             .join("\n")
     }
 
+    fn apply_pending_pack_selection(&mut self) {
+        if self.pending_pack_select_paths.is_empty() {
+            return;
+        }
+        let wanted: HashSet<String> = self
+            .pending_pack_select_paths
+            .iter()
+            .map(|s| s.replace('\\', "/").to_lowercase())
+            .collect();
+        for f in &mut self.project_files {
+            if wanted.contains(&f.rel_path.replace('\\', "/").to_lowercase()) {
+                f.selected = true;
+            }
+        }
+        self.pending_pack_select_paths.clear();
+    }
+
+    fn select_and_copy_packed_context(
+        &mut self,
+        ctx: &egui::Context,
+        text: String,
+        paths: Vec<String>,
+    ) {
+        let count = paths.len();
+        let est_tokens = text.len() / 4;
+        self.pending_pack_select_paths = paths;
+        if self.files_loaded {
+            self.apply_pending_pack_selection();
+        } else if !self.scanning_files {
+            self.spawn_scan_project_files(ctx.clone());
+        }
+        if self.set_clipboard_text(&text) {
+            self.notify(
+                format!(
+                    "Selected {count} file(s) in Context Pack & copied (~{est_tokens} tokens) for AI!"
+                ),
+                false,
+            );
+        }
+    }
+
     fn switch_project_root(&mut self, new_root: PathBuf, is_exe_dir: bool) {
         if self.applying_patch {
             self.notify("Please wait for the current patch to finish applying.", true);
@@ -1529,6 +1587,7 @@ impl AiPatchApp {
                             PatchOp::RunCommand { command, .. } => {
                                 command.lines().next().unwrap_or("").trim().to_string()
                             }
+                            PatchOp::PackRequest { .. } => "@@pack".into(),
                         })
                         .unwrap_or_else(|| item.title.clone());
                     let total_blocks = self
@@ -1808,7 +1867,12 @@ impl AiPatchApp {
                 .current_plan
                 .as_ref()
                 .is_some_and(applier::plan_has_shell_commands);
-            let can_auto_apply = self.config.auto_apply_on_detect
+            let is_pack_only = self
+                .current_plan
+                .as_ref()
+                .is_some_and(applier::plan_is_pack_only);
+            let auto_exec_pack = is_pack_only && self.config.pack_auto_copy_requests;
+            let can_auto_apply = (self.config.auto_apply_on_detect || auto_exec_pack)
                 && load_res.is_ok()
                 && !has_shell
                 && self
@@ -1817,7 +1881,7 @@ impl AiPatchApp {
                     .is_some_and(|p| !p.has_errors && !p.previews.is_empty());
 
             if can_auto_apply {
-                let silent = self.config.focus_only_on_error_when_auto_apply;
+                let silent = self.config.focus_only_on_error_when_auto_apply && !auto_exec_pack;
                 if !silent && self.config.focus_window_on_detect {
                     focus_app_window(ctx, self.config.always_on_top);
                 }

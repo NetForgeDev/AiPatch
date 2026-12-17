@@ -1,6 +1,6 @@
 # AGENTS.md — AiPatch
 
-Guidance for AI coding agents working in `NetForgeDev/AiPatch` (portable Windows x64 Rust/egui utility implementing a minimal-token `@@` patch protocol).
+Guidance for AI coding agents working in `NetForgeDev/AiPatch` (cross-platform Windows / Linux / macOS Rust/egui utility implementing a minimal-token `@@` patch protocol).
 
 ## Commands
 - Run all tests: `cargo test`
@@ -10,23 +10,23 @@ Guidance for AI coding agents working in `NetForgeDev/AiPatch` (portable Windows
 
 ## Module Map
 - `src/main.rs` — Entry point (`centered: true`, dynamic min size baseline, custom icon, startup `.old` exe cleanup, and `Local\NetForgeDev_AiPatch_Instance` mutex for installer running-instance detection).
-- `src/config.rs` — `AppConfig`, `ProjectProfile` (`{data_dir}/projects/<hash>.json`), `ProxyConfig` (global), `ShellKind`, `PromptSplitMode` (`effective_prompt()` vs raw `active_prompt()`), `StorageLocation` (`PortableNextToExe` / `SystemAppData` / `CustomFolder` + `pointer.json` bootstrap), installed-mode detection (`.installed` / `is_exe_dir_writable` / `default_for_environment`), safe 2-phase `migrate_storage`, `reset_all_storage`.
+- `src/config.rs` — `AppConfig`, `ProjectProfile` (`{data_dir}/projects/<hash>.json`), `ProxyConfig` (global), `ShellKind`, `PromptSplitMode` + `build_prompt_from_config` / `effective_prompt()` (Prompt Builder toggles & extra note), `StorageLocation` (`PortableNextToExe` / `SystemAppData` / `CustomFolder` + `pointer.json` bootstrap), installed-mode detection (`.installed` / `is_exe_dir_writable` / `default_for_environment`), safe 2-phase `migrate_storage`, `reset_all_storage`.
 - `src/prompt.rs` & `PROMPT.md` — Canonical Magic System Prompt (**always keep both files strictly in sync**).
-- `src/updater.rs` — GitHub Releases self-updater supporting both zero-`.bat` in-place `.exe` swap (`AiPatch-Portable.exe` for writable portable/per-user installs) and silent installer upgrade (`AiPatch-Setup.exe /SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /relaunch=1` for protected folders) + `PROMPT.md` updater (routed through `core::net`).
-- `installer/AiPatch.iss` — Inno Setup 6 Windows Installer script (Per-User default with optional All-Users dialog, `.installed` marker, `AppMutex`, and `/relaunch=1` support; built automatically alongside `AiPatch-Portable.exe` in `.github/workflows/release.yml`).
+- `src/updater.rs` — Cross-platform GitHub Releases self-updater (`AiPatch-Windows-x64-Portable.exe` in-place swap, `AiPatch-Windows-x64-Setup.exe` silent upgrade for protected folders, `AiPatch-Linux-x64.tar.gz` ELF swap, `AiPatch-macOS-*.tar.gz` Mach-O swap) + `PROMPT.md` updater (routed through `core::net`).
+- `installer/AiPatch.iss` — Inno Setup 6 Windows Installer script (Per-User default with optional All-Users dialog, `.installed` marker, `AppMutex`, and `/relaunch=1` support; built alongside Windows Portable, Linux, and macOS artifacts in `.github/workflows/release.yml`).
 - `src/icon.rs` & `build.rs` — Procedural 4×4 supersampled `< ✦ >` Fluent icon + Windows PE resource embedding.
 - `src/core/net.rs` — Global proxy engine (`Direct` / `System` / `Custom` for HTTP/HTTPS/SOCKS4/SOCKS5/SOCKS5h), `ureq` agent factory, tool env propagation, credential sanitization, and connectivity tester.
-- `src/core/model.rs` — `PatchOp` (`NewFile`, `EditFile`, `Delete`, `Move`, `Copy`, `Download`, `RunCommand`, `Archive`, `Extract`), `CommandShell`, and `EditTarget` (`Find`, `InsertAfter`, `InsertBefore`, `Sub`, `Regex`, `Dedup`, `Sort`, `Trim`, `Wrap`, `Format`, `Case`, `LineRange`).
-- `src/core/parser.rs` — Fault-tolerant `@@` parser (supports `@@GET`, `@@RUN`, `@@ZIP`, `@@UNZIP`, inner `@@END` recovery, `\@@` escaping, Anti-Lazy AI guard, and lossless `serialize_patch`).
+- `src/core/model.rs` — `PatchOp` (`NewFile`, `EditFile`, `Delete`, `Move`, `Copy`, `Download`, `RunCommand`, `Archive`, `Extract`, `PackRequest`), `PackRequestItem`, `CommandShell`, and `EditTarget` (`Find`, `InsertAfter`, `InsertBefore`, `Sub`, `Regex`, `Dedup`, `Sort`, `Trim`, `Wrap`, `Format`, `Case`, `LineRange`).
+- `src/core/parser.rs` — Fault-tolerant `@@` parser (supports `@@GET`, `@@RUN`, `@@ZIP`, `@@UNZIP`, `@@PACK`, inner `@@END` recovery, `\@@` escaping, Anti-Lazy AI guard, and lossless `serialize_patch`).
 - `src/core/archive.rs` — Shared Pure-Rust `.zip` (including AES/ZipCrypto encrypted ZIP password verification) & `.tar.gz`/`.tgz` compressor/extractor guarded against Zip Slip and Zip Bombs.
 - `src/core/downloader.rs` — Streaming HTTP/HTTPS downloader with `TransferControl` (Pause/Resume/Cancel + Range resume), interactive oversize confirmation hook, and `archive::extract_archive_safe` delegation.
 - `src/core/runner.rs` — Non-blocking PowerShell/CMD runner (`CREATE_NO_WINDOW`, UTF-8, live stdout/stderr streaming, interactive `stdin` pipe, non-destructive timeout alert or opt-in auto-kill, process-tree `taskkill`, danger-pattern detector, and manual Win32 `ShellExecuteW("runas")` UAC launcher).
-- `src/core/applier.rs` — Dry-run `build_plan` with `virtual_files` overlay, fuzzy fallback, `@@FROM` expansion, streaming `apply_plan_with_callbacks` (with interactive UI prompt channels), `plan_has_shell_commands`, `reapply_snapshot`, `build_smart_error_context`, `merge_fixes_into_document`, `split_document_by_exclusions`.
+- `src/core/applier.rs` — Dry-run `build_plan` with `virtual_files` overlay, fuzzy fallback, `@@FROM` expansion, streaming `apply_plan_with_callbacks` (with interactive UI prompt channels), `plan_has_shell_commands`, `plan_is_pack_only`, `reapply_snapshot`, `build_smart_error_context`, `merge_fixes_into_document`, `split_document_by_exclusions`.
 - `src/core/backup.rs` — Project-scoped snapshots & Undo under `{data_dir}/backups/` (including `append_paths_to_snapshot` for archive extracts and `has_shell_commands` tracking).
-- `src/core/packer.rs` — Background project scanner, tree builder, advanced filter (`matches_pack_filter`), multi-language `Outline Only` extractor.
+- `src/core/packer.rs` — Background project scanner, tree builder, advanced filter (`matches_pack_filter` (multi-file `,`/`;`/`|` lists & exclusions), `pack_requested_context`), multi-language `Outline Only` extractor.
 - `src/core/git.rs` — Universal Git repo cloner (hidden console `CREATE_NO_WINDOW`, flag-injection guard, global proxy integration).
 - `src/core/transforms.rs` — Pure-Rust text transformation engine powering bulk `@@` protocol directives (`@@REGEX`/ `@@REGEX*`, `@@DEDUP`, `@@SORT`, `@@TRIM`, `@@WRAP`, `@@FMT`, `@@CASE`).
-- `src/ui/theme.rs` — Windows 11 Fluent Design 2 Dark/Light palette (7 accents), custom checkboxes/toggles/sliders/icons, right-click `attach_text_context_menu`.
+- `src/ui/theme.rs` — Cross-platform Fluent Design 2 Dark/Light palette (7 accents), native system fonts (Windows/macOS/Linux), shared overflow-safe `fluent_action_banner`, custom checkboxes/toggles/sliders/icons, right-click `attach_text_context_menu`.
 - `src/ui/app.rs` — Core `AiPatchApp` state, clipboard watcher (with Zero-Click `@@RUN` safety pause), background worker channel, native `win32_focus`, sidebar, top bar, Recent Projects popover, Clone dialog, floating toast.
 - `src/ui/*_tab.rs` — Modular tabs: `patch_tab`, `pack_tab`, `prompt_tab`, `terminal_tab`, `history_tab`, `settings_tab`, `about_tab`.
 
@@ -40,7 +40,8 @@ Guidance for AI coding agents working in `NetForgeDev/AiPatch` (portable Windows
 - **Patch Execution Safety:** Never run disk I/O or network/process calls (`apply_plan_with_callbacks`, `scan_project_files`, `clone_repository`, `test_proxy_connection`, History restore/reapply/delete, `execute_command`) on the UI thread; keep `apply_plan_with_callbacks` strictly sequential on its background worker thread.
 - **Shell & Download Safety:** `allow_shell_commands` and `auto_kill_on_timeout` default to `false`; patches containing `@@RUN` must NEVER auto-apply in Zero-Click mode; UAC elevation (`run_command_as_admin`) is manual-only via Terminal button (never callable from AI patches); `@@GET` only allows `http://`/`https://`, asks confirmation when exceeding `max_download_mb`, and enforces `resolve_safe_path` + Zip Slip/Zip Bomb limits; always sanitize proxy passwords via `net::sanitize_error_text`.
 - **Responsive Window Minimum:** Dynamically update `ViewportCommand::MinInnerSize` proportionally to `ui_scale` (`apply_dynamic_min_window_size`) so layout never clips at any zoom level (85%–135%).
-- **Release Asset Naming Compatibility:** Always keep the portable asset named `AiPatch-Portable.exe` and installer named `AiPatch-Setup.exe` (`P` sorts before `S` alphabetically, preserving backwards compatibility with `<= v1.8.0` self-updaters that pick the first `.exe` asset).
+- **Release Asset Naming Compatibility:** Windows assets are named `AiPatch-Windows-x64-Portable.exe` and `AiPatch-Windows-x64-Setup.exe` (`P` before `S` alphabetically, preserving compatibility with `<= v1.9.0` updaters), alongside `AiPatch-Linux-x64.tar.gz`, `AiPatch-macOS-arm64.tar.gz`, and `AiPatch-macOS-x64.tar.gz`.
+- **Responsive Overflow-Safe Banners:** Always use `theme::fluent_action_banner` (never ad-hoc `ui.horizontal` with unwrapped `ui.label` + `right_to_left` buttons) and add `.wrap()` on dynamic error/warning labels inside cards so long paths never push buttons off-screen or widen `CentralPanel`.
 
 ## Boundaries
 - **Always:** Run `cargo test` with 0 warnings; keep `src/prompt.rs` and `PROMPT.md` identical; update `AGENTS.md` whenever modules, commands, or invariants change.

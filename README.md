@@ -7,7 +7,7 @@
 **Ultra-Lightweight Portable AI Code Patcher — Save up to 75–90% of Your AI Tokens**
 
 [![Latest Release](https://img.shields.io/github/v/release/NetForgeDev/AiPatch?style=flat-square&color=38bdf8)](https://github.com/NetForgeDev/AiPatch/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078d4?style=flat-square)](https://github.com/NetForgeDev/AiPatch/releases)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-0078d4?style=flat-square)](https://github.com/NetForgeDev/AiPatch/releases)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?style=flat-square)](https://www.rust-lang.org/)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-34d399?style=flat-square)](LICENSE)
 
@@ -48,7 +48,7 @@ When coding with web AI chats (ChatGPT, Claude, Gemini, DeepSeek), the biggest w
 ## Key Features
 
 - **100% Language & File-Format Agnostic:** Works with Rust, Python, JavaScript/TypeScript, C++, Go, HTML/CSS, JSON, SQL, Markdown, and any text file.
-- **Installer & Portable Builds:** Choose **`AiPatch-Setup.exe`** (standard Windows Installer with Start Menu shortcut, clean uninstall, and automatic AppData storage) or **`AiPatch-Portable.exe`** (single zero-install binary you can drop directly into any project folder) — zero Electron or WebView2 bloat.
+- **Cross-Platform (Windows, Linux & macOS):** Choose **`AiPatch-Windows-x64-Setup.exe`** (Windows Installer), **`AiPatch-Windows-x64-Portable.exe`** (single zero-install binary), **`AiPatch-Linux-x64.tar.gz`**, or **`AiPatch-macOS-arm64/x64.tar.gz`** — zero Electron or WebView2 bloat.
 - **Smart Clipboard Auto-Watch:** Automatically detects valid `@@` patch blocks the instant you hit Copy in your browser (with optional **Zero-Click Auto-Apply** mode).
 - **Selective Patch Applier & AI Error Recovery:** Search operations, include/skip individual changes before applying, inspect multi-hunk colored diffs, edit patches in a syntax-highlighted **Raw Editor**, or click **`Copy File & Error for AI`** on any conflict to get an instant fix.
 - **Zero-Repeat Large Edits:** Supports `@@...` start/end anchor wildcards, bottom-to-top `@@LINE` edits, and literal `\@@` escaping so the AI never wastes tokens repeating old code.
@@ -56,16 +56,16 @@ When coding with web AI chats (ChatGPT, Claude, Gemini, DeepSeek), the biggest w
 - **Safe Downloads & Local Archiving (`@@GET`, `@@ZIP`, `@@UNZIP`):** Download files or compress/extract `.zip` and `.tar.gz`/`.tgz` archives inside the project sandbox with live progress, **Pause / Resume / Cancel**, interactive confirmation when a file exceeds your size limit, **password-protected ZIP** prompt, Zip Slip & Zip Bomb protection, and accurate Undo backups.
 - **Built-in Terminal & Opt-in Shell Runner (`@@RUN`):** Dedicated **Terminal** tab with live streaming stdout/stderr, interactive **`stdin`** input for running processes, non-destructive long-running **Timeout** alerts (**Stop Process** / **Keep Waiting**), optional manual **Run as Admin (UAC)**, dangerous-command highlighting, `↑`/`↓` command history, standard ANSI terminal colors, right-click selection copy, 1-click **Copy Output for AI**, and a strict Zero-Click safety guard (with a quick `Allow @@RUN` toggle right inside the Terminal tab).
 - **Global Proxy Support (`HTTP` / `HTTPS` / `SOCKS4` / `SOCKS5` / `SOCKS5h`):** Configure a single global proxy (or System/Direct) with built-in **Test Connection** — seamlessly applied across App Updates, Prompt Updates, Git Clone, `@@GET` downloads, and (optionally) `@@RUN` / Terminal commands.
-- **Smart Context Packer:** Collapsible folder tree with **1-click tri-state folder selection**, per-row 1-click exclude icons, compact **Pack Rules** panel, advanced filter syntax (`*.ts`, `.rs$`, `^src/`, `!exclude`, `a,b` OR), **Outline Only** mode (~85–95% fewer tokens), project directory tree export, compact line numbers (`1| code...`), and **Save as `.txt`** for large contexts.
+- **Smart Context Packer:** Collapsible folder tree with **1-click tri-state folder selection**, per-row 1-click exclude icons, compact **Pack Rules** panel, advanced filter syntax (`*.ts`, `.rs$`, `^src/`, `!exclude`, `a,b` OR), **Outline Only** mode (~85–95% fewer tokens), project directory tree export, compact line numbers (`1| code...`), **multi-file filter lists** (`main.rs, config.rs`, `;`, `|`, or pasted lines), **`@@PACK`** read-only AI context requests (select & copy exact files or line slices on demand), and **Save as `.txt`** for large contexts.
 - **Reversible History & Batch Undo / Re-apply:** Path-traversal sandbox, self-executable protection, Anti-Lazy AI guard, CRLF/LF preservation, smart fuzzy fallback, **Side-by-Side Before/After Inspector**, and chronological **Restore & Re-apply** (single or batch) with confirmation dialogs.
 - **Windows 11 Fluent Design 2:** Dark & Light themes, 7 customizable accent colors, responsive layout across window sizes, smooth UI scaling, native `Segoe UI` & `Cascadia Mono` typography, and `Always on Top` mode.
-- **Clean Self-Updater & Independent Prompt Updates:** Silently checks GitHub Releases with a live download progress bar (in-place `.exe` swap with zero `.bat` files) and lets you customize, configure dynamic patch-splitting presets (`Auto`, `Single Reply`, or custom line/file limits), or update `PROMPT.md` independently without redownloading the app.
+- **Clean Self-Updater & Independent Prompt Updates:** Silently checks GitHub Releases with a live download progress bar (in-place `.exe` swap with zero `.bat` files) and lets you customize, configure full **Prompt Builder** controls (toggle `@@PACK`, `@@GET/ZIP/UNZIP`, `@@RUN`, Code Quality rules, dynamic patch-splitting presets, and custom extra notes), or update `PROMPT.md` independently without redownloading the app.
 
 ---
 
 ## Quick Start (3 Steps)
 
-1. **Download & Run:** Grab **`AiPatch-Setup.exe`** (Windows Installer) or **`AiPatch-Portable.exe`** (single portable binary) from the [Latest Release](https://github.com/NetForgeDev/AiPatch/releases/latest) and launch AiPatch.
+1. **Download & Run:** Grab the build for your OS (**`AiPatch-Windows-x64-Setup.exe`**, **`AiPatch-Windows-x64-Portable.exe`**, **`AiPatch-Linux-x64.tar.gz`**, or **`AiPatch-macOS-arm64.tar.gz`**) from the [Latest Release](https://github.com/NetForgeDev/AiPatch/releases/latest) and launch AiPatch.
 2. **Send the Magic Prompt once:** Click **`Copy Magic Prompt`** in the top bar and paste it into any AI chat (ChatGPT, Claude, Gemini, DeepSeek). After the AI replies `Ready.`, you can chat with it in **any language**.
 3. **Copy & Apply:** Ask the AI to create, edit, move, or delete files. Hit **Copy** on the AI's code block — AiPatch detects it automatically, shows a colored Diff preview, and applies all changes across your project with full Undo protection.
 
@@ -103,9 +103,9 @@ fn old_function() {
 
 ## System Requirements
 
-- **OS:** Windows 10 / Windows 11 (64-bit x64; ARM64 supported via Windows Prism emulation).
-- **Runtime Prerequisites:** **None** — the Microsoft C Runtime (`VCRUNTIME140`) is statically linked into `AiPatch.exe` (no Visual C++ Redistributable, .NET, WebView2, or installer required).
-- **Graphics:** Standard OpenGL 2.0+ GPU driver (included with all regular Intel, AMD, and NVIDIA drivers).
+- **Windows:** Windows 10 / Windows 11 (64-bit x64; zero runtime prerequisites — `VCRUNTIME140` is statically linked).
+- **Linux:** 64-bit x64 with GTK3 (`libgtk-3-0`) and OpenGL / X11 or Wayland desktop libraries.
+- **macOS:** macOS 11+ (Apple Silicon `arm64` & Intel `x64`). *(Unsigned builds may require right-click -> Open or `xattr -cr AiPatch` on first launch.)*
 - **Optional:** `Git` in `PATH` is only needed if you use the built-in **Clone Repo...** dialog.
 
 ---
@@ -115,8 +115,8 @@ fn old_function() {
 Every GitHub Release is automatically built via GitHub Actions and includes `SHA256SUMS.txt`. To verify your download on Windows PowerShell:
 
 ```powershell
-Get-FileHash .\AiPatch-Setup.exe -Algorithm SHA256
-Get-FileHash .\AiPatch-Portable.exe -Algorithm SHA256
+Get-FileHash .\AiPatch-Windows-x64-Setup.exe -Algorithm SHA256
+Get-FileHash .\AiPatch-Windows-x64-Portable.exe -Algorithm SHA256
 ```
 
 ---

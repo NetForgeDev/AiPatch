@@ -1,4 +1,4 @@
-use crate::core::applier::{DiffLine, OpStatus};
+use crate::core::applier::{self, DiffLine, OpStatus};
 use crate::core::backup;
 use crate::ui::app::AiPatchApp;
 use crate::core::downloader::DownloadPhase;
@@ -38,8 +38,18 @@ impl AiPatchApp {
             .unwrap_or((0, 0, false, 0));
 
         let can_apply = selected_ops > 0 && !selected_has_errors && !self.applying_patch;
+        let is_pack_only = self
+            .current_plan
+            .as_ref()
+            .is_some_and(applier::plan_is_pack_only);
         let apply_lbl = if self.applying_patch {
             "Applying...".into()
+        } else if is_pack_only {
+            if total_ops > 0 && selected_ops != total_ops {
+                format!("Select & Copy ({selected_ops}/{total_ops})")
+            } else {
+                "Select & Copy Context".into()
+            }
         } else if total_ops > 0 && selected_ops != total_ops {
             format!("Apply Selected ({selected_ops}/{total_ops})")
         } else {
@@ -366,11 +376,14 @@ impl AiPatchApp {
                     });
                     ui.add_space(4.0);
                     for e in errs.iter().take(4) {
-                        ui.label(
-                            RichText::new(format!("• {e}"))
-                                .monospace()
-                                .size(11.5)
-                                .color(p.text_primary),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("• {e}"))
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(p.text_primary),
+                            )
+                            .wrap(),
                         );
                     }
                 });
@@ -424,6 +437,8 @@ impl AiPatchApp {
                             || t.starts_with("@@RUN(")
                             || t.starts_with("@@ZIP ")
                             || t.starts_with("@@UNZIP ")
+                            || t == "@@PACK"
+                            || t.starts_with("@@PACK ")
                         {
                             if let Some(space_pos) = chunk.find(' ') {
                                 let (kw, rest) = chunk.split_at(space_pos);
@@ -507,10 +522,14 @@ impl AiPatchApp {
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::same(12))
                 .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(format!("Parse Error: {err}"))
-                            .color(p.danger)
-                            .strong(),
+                    ui.set_min_width(ui.available_width());
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("Parse Error: {err}"))
+                                .color(p.danger)
+                                .strong(),
+                        )
+                        .wrap(),
                     );
                 });
             ui.add_space(8.0);
@@ -518,91 +537,70 @@ impl AiPatchApp {
 
         if !self.active_fix_targets.is_empty() {
             let targets = self.active_fix_targets.clone();
-            egui::Frame::new()
-                .fill(p.accent_soft)
-                .stroke(Stroke::new(1.0_f32, p.accent))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let badge_lbl = if targets.len() == 1 {
-                            "FIX MODE".to_string()
-                        } else {
-                            format!("FIX MODE ({})", targets.len())
-                        };
-                        theme::badge(ui, &badge_lbl, p.accent_text, p.accent);
-                        let msg = if targets.len() == 1 {
-                            let fix = &targets[0];
-                            let blk = fix
-                                .failing_block_idx
-                                .map(|i| format!(" (Block #{})", i + 1))
-                                .unwrap_or_default();
-                            format!(
-                                "Waiting for fix on '{}'{blk} — copy AI's reply to merge in-place.",
-                                fix.path
-                            )
-                        } else {
-                            let names: Vec<String> = targets
-                                .iter()
-                                .take(3)
-                                .map(|t| format!("'{}'", t.path))
-                                .collect();
-                            let more = if targets.len() > 3 {
-                                format!(" (+{} more)", targets.len() - 3)
-                            } else {
-                                String::new()
-                            };
-                            format!(
-                                "Waiting for fixes on {}{more} — copy AI's reply to merge all in-place.",
-                                names.join(", ")
-                            )
-                        };
-                        ui.label(
-                            RichText::new(msg)
-                                .color(p.text_primary)
-                                .size(12.0)
-                                .strong(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Cancel Fix Mode").clicked() {
-                                self.active_fix_targets.clear();
-                            }
-                        });
-                    });
-                });
+            let badge_lbl = if targets.len() == 1 {
+                "FIX MODE".to_string()
+            } else {
+                format!("FIX MODE ({})", targets.len())
+            };
+            let msg = if targets.len() == 1 {
+                let fix = &targets[0];
+                let blk = fix
+                    .failing_block_idx
+                    .map(|i| format!(" (Block #{})", i + 1))
+                    .unwrap_or_default();
+                format!(
+                    "Waiting for fix on '{}'{blk} — copy AI's reply to merge in-place.",
+                    fix.path
+                )
+            } else {
+                let names: Vec<String> = targets
+                    .iter()
+                    .take(3)
+                    .map(|t| format!("'{}'", t.path))
+                    .collect();
+                let more = if targets.len() > 3 {
+                    format!(" (+{} more)", targets.len() - 3)
+                } else {
+                    String::new()
+                };
+                format!(
+                    "Waiting for fixes on {}{more} — copy AI's reply to merge all in-place.",
+                    names.join(", ")
+                )
+            };
+            if theme::fluent_action_banner(
+                ui,
+                p.accent_soft,
+                p.accent,
+                Some((&badge_lbl, p.accent_text, p.accent)),
+                &msg,
+                p.text_primary,
+                &[theme::BannerAction::normal("Cancel Fix Mode")],
+                p,
+            ) == Some(0)
+            {
+                self.active_fix_targets.clear();
+            }
             ui.add_space(8.0);
         } else if errored_ops >= 2 {
-            egui::Frame::new()
-                .fill(p.danger_bg)
-                .stroke(Stroke::new(1.0_f32, p.danger))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        theme::badge(ui, &format!("{errored_ops} ERRORS"), p.danger, p.card_bg);
-                        ui.label(
-                            RichText::new(format!(
-                                "{errored_ops} operations failed — copy all compact error excerpts together and auto-merge AI's fix."
-                            ))
-                            .color(p.text_primary)
-                            .size(12.0)
-                            .strong(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let btn = egui::Button::new(
-                                RichText::new(format!("Copy All Errors for AI ({errored_ops})"))
-                                    .color(p.danger)
-                                    .strong(),
-                            )
-                            .fill(p.card_bg)
-                            .stroke(Stroke::new(1.0_f32, p.danger))
-                            .corner_radius(CornerRadius::same(6));
-                            if ui.add(btn).clicked() {
-                                self.copy_all_errors_for_ai();
-                            }
-                        });
-                    });
-                });
+            let badge_lbl = format!("{errored_ops} ERRORS");
+            let msg = format!(
+                "{errored_ops} operations failed — copy all compact error excerpts together and auto-merge AI's fix."
+            );
+            let act_lbl = format!("Copy All Errors for AI ({errored_ops})");
+            if theme::fluent_action_banner(
+                ui,
+                p.danger_bg,
+                p.danger,
+                Some((&badge_lbl, p.danger, p.card_bg)),
+                &msg,
+                p.text_primary,
+                &[theme::BannerAction::danger(&act_lbl)],
+                p,
+            ) == Some(0)
+            {
+                self.copy_all_errors_for_ai();
+            }
             ui.add_space(8.0);
         }
 
@@ -613,10 +611,14 @@ impl AiPatchApp {
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!("Warning: {w}"))
-                                .color(p.warning)
-                                .size(12.0),
+                        ui.set_min_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("Warning: {w}"))
+                                    .color(p.warning)
+                                    .size(12.0),
+                            )
+                            .wrap(),
                         );
                     });
                 ui.add_space(4.0);
@@ -630,10 +632,10 @@ impl AiPatchApp {
             // Responsive search bar & bulk selection controls (wraps cleanly on narrow windows)
             theme::fluent_card(p).show(ui, |ui| {
                 let avail_w = ui.available_width();
-                if avail_w >= 650.0 {
+                if avail_w >= 710.0 {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Search:").color(p.text_secondary).size(13.0));
-                        let input_w = (avail_w - 375.0).clamp(150.0, 320.0);
+                        let input_w = (avail_w - 430.0).clamp(140.0, 300.0);
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.patch_filter)
                                 .hint_text("Filter by file, NEW / EDIT / GET / RUN...")
@@ -739,7 +741,7 @@ impl AiPatchApp {
 
                                         let (fg, bg) = match item.badge {
                                             "NEW" => (p.success, p.success_bg),
-                                            "EDIT" | "GET" | "ZIP" | "UNZIP" => (p.info, p.info_bg),
+                                            "EDIT" | "GET" | "ZIP" | "UNZIP" | "PACK" => (p.info, p.info_bg),
                                             "DEL" => (p.danger, p.danger_bg),
                                             _ => (p.warning, p.warning_bg),
                                         };
@@ -801,29 +803,39 @@ impl AiPatchApp {
                                             .corner_radius(CornerRadius::same(5))
                                             .inner_margin(Margin::symmetric(8, 4))
                                             .show(ui, |ui| {
-                                                ui.label(
-                                                    RichText::new(format!("Caution: {warn}"))
-                                                        .color(p.danger)
-                                                        .strong()
-                                                        .size(12.0),
+                                                ui.set_min_width(ui.available_width());
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!("Caution: {warn}"))
+                                                            .color(p.danger)
+                                                            .strong()
+                                                            .size(12.0),
+                                                    )
+                                                    .wrap(),
                                                 );
                                             });
                                         ui.add_space(4.0);
                                     }
                                     match &item.status {
                                         OpStatus::Ready { note } => {
-                                            ui.label(
-                                                RichText::new(note)
-                                                    .color(p.text_secondary)
-                                                    .size(12.0),
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(note)
+                                                        .color(p.text_secondary)
+                                                        .size(12.0),
+                                                )
+                                                .wrap(),
                                             );
                                         }
                                         OpStatus::Error(err) => {
-                                            ui.label(
-                                                RichText::new(format!("Error: {err}"))
-                                                    .color(p.danger)
-                                                    .strong()
-                                                    .size(12.5),
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!("Error: {err}"))
+                                                        .color(p.danger)
+                                                        .strong()
+                                                        .size(12.5),
+                                                )
+                                                .wrap(),
                                             );
                                             ui.add_space(4.0);
                                             if ui

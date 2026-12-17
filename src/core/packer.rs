@@ -1,4 +1,5 @@
 use crate::config::AppConfig;
+use crate::core::model::PackRequestItem;
 use std::fs;
 use std::path::Path;
 
@@ -94,21 +95,32 @@ pub fn matches_pack_filter(rel_path: &str, raw_filter: &str) -> bool {
         return true;
     }
 
+    // Normalize separators (';', '|', newlines) into commas so multi-file lists paste cleanly
+    let normalized: String = trimmed
+        .chars()
+        .map(|c| match c {
+            ';' | '|' | '\n' | '\r' => ',',
+            other => other,
+        })
+        .collect();
+
     let path_lc = rel_path.to_lowercase();
     let mut excludes: Vec<String> = Vec::new();
-    let mut positive_raw = String::new();
+    let mut positive_clauses: Vec<Vec<String>> = Vec::new();
 
-    for token in trimmed.split_whitespace() {
-        if let Some(neg) = token.strip_prefix('!') {
-            let neg_clean = neg.trim_matches(',').trim();
-            if !neg_clean.is_empty() {
-                excludes.push(neg_clean.to_lowercase());
+    for raw_clause in normalized.split(',') {
+        let mut clause_pos = Vec::new();
+        for tok in raw_clause.split_whitespace() {
+            if let Some(neg) = tok.strip_prefix('!') {
+                if !neg.is_empty() {
+                    excludes.push(neg.to_lowercase());
+                }
+            } else if !tok.is_empty() {
+                clause_pos.push(tok.to_lowercase());
             }
-        } else {
-            if !positive_raw.is_empty() {
-                positive_raw.push(' ');
-            }
-            positive_raw.push_str(token);
+        }
+        if !clause_pos.is_empty() {
+            positive_clauses.push(clause_pos);
         }
     }
 
@@ -116,17 +128,14 @@ pub fn matches_pack_filter(rel_path: &str, raw_filter: &str) -> bool {
         return false;
     }
 
-    let positive_trimmed = positive_raw.trim().trim_matches(',').trim();
-    if positive_trimmed.is_empty() {
+    if positive_clauses.is_empty() {
         return true;
     }
 
-    positive_trimmed.split(',').any(|clause| {
-        let terms: Vec<&str> = clause.split_whitespace().filter(|t| !t.is_empty()).collect();
-        !terms.is_empty()
-            && terms
-                .iter()
-                .all(|term| match_single_term(&path_lc, &term.to_lowercase()))
+    positive_clauses.iter().any(|terms| {
+        terms
+            .iter()
+            .all(|term| match_single_term(&path_lc, term))
     })
 }
 
@@ -521,6 +530,84 @@ pub fn pack_context(
     (out, est_tokens)
 }
 
+/// Builds a targeted AI context payload from explicit `@@PACK` file/line-slice requests.
+/// Returns `(formatted_text, unique_relative_paths, estimated_tokens)`.
+pub fn pack_requested_context(
+    root: &Path,
+    items: &[PackRequestItem],
+    include_tree: bool,
+    include_line_numbers: bool,
+    outline_only: bool,
+    cfg: &AppConfig,
+) -> Result<(String, Vec<String>, usize), String> {
+    let mut out = String::new();
+    if include_tree {
+        out.push_str(&build_project_tree(root, cfg));
+        out.push('\n');
+    }
+
+    let mut selected_paths = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for item in items {
+        let norm_rel = item.path.replace('\\', "/");
+        if seen.insert(norm_rel.to_lowercase()) {
+            selected_paths.push(norm_rel.clone());
+        }
+
+        let full = root.join(&norm_rel);
+        let content = fs::read_to_string(&full)
+            .map_err(|e| format!("Cannot read requested file '{norm_rel}': {e}"))?;
+        let lines: Vec<&str> = content.lines().collect();
+
+        if let Some((start, end)) = item.line_range {
+            if start == 0 || end < start || end > lines.len() {
+                return Err(format!(
+                    "Requested slice {start}-{end} is out of bounds for '{norm_rel}' ({} lines).",
+                    lines.len()
+                ));
+            }
+            out.push_str(&format!(
+                "=== FILE: {norm_rel} (lines {start}-{end} of {}) ===\n",
+                lines.len()
+            ));
+            for ln in start..=end {
+                let text = lines[ln - 1];
+                if include_line_numbers {
+                    out.push_str(&format!("{ln}| {text}\n"));
+                } else {
+                    out.push_str(text);
+                    out.push('\n');
+                }
+            }
+            out.push('\n');
+        } else if outline_only {
+            out.push_str(&format!(
+                "=== OUTLINE: {norm_rel} ({} lines) ===\n",
+                lines.len()
+            ));
+            out.push_str(&extract_file_outline(&content, &norm_rel));
+            out.push('\n');
+        } else {
+            out.push_str(&format!("=== FILE: {norm_rel} ===\n"));
+            if include_line_numbers {
+                for (idx, line) in lines.iter().enumerate() {
+                    out.push_str(&format!("{}| {}\n", idx + 1, line));
+                }
+            } else {
+                out.push_str(&content);
+                if !content.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            out.push('\n');
+        }
+    }
+
+    let est_tokens = out.len() / 4;
+    Ok((out, selected_paths, est_tokens))
+}
+
 fn has_known_binary_ext(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
@@ -627,6 +714,15 @@ mod tests {
 
         assert!(matches_pack_filter("scripts/enemy.gd", "^scripts/ *.gd !player"));
         assert!(!matches_pack_filter("scripts/player.gd", "^scripts/ *.gd !player"));
+    }
+
+    #[test]
+    fn multi_file_filter_handles_attached_exclusions_and_semicolons() {
+        assert!(matches_pack_filter("Cargo.toml", "!*.lock,Cargo.toml"));
+        assert!(!matches_pack_filter("Cargo.lock", "!*.lock,Cargo.toml"));
+        assert!(matches_pack_filter("src/main.rs", "main.rs; config.rs | applier.rs"));
+        assert!(matches_pack_filter("src/core/applier.rs", "main.rs; config.rs | applier.rs"));
+        assert!(!matches_pack_filter("src/ui/theme.rs", "main.rs; config.rs | applier.rs"));
     }
 
     #[test]

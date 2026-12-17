@@ -3,8 +3,10 @@ use crate::core::backup::{self, BackupRecord, OperationRecord};
 use crate::core::archive;
 use crate::core::downloader::{self, DownloadProgress, TransferControl};
 use crate::core::model::{
-    CommandShell, EditBlock, EditTarget, FindPattern, FormatMode, PatchDocument, PatchOp, TrimMode,
+    CommandShell, EditBlock, EditTarget, FindPattern, FormatMode, PackRequestItem, PatchDocument,
+    PatchOp, TrimMode,
 };
+use crate::core::packer;
 use crate::core::parser;
 use crate::core::runner::{self, CommandOutputChunk, CommandRunConfig};
 use crate::core::transforms;
@@ -73,6 +75,12 @@ pub enum PlannedAction {
         from_abs: PathBuf,
         to_abs: PathBuf,
     },
+    PackContext {
+        items: Vec<PackRequestItem>,
+        include_tree: bool,
+        include_line_numbers: bool,
+        outline_only: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -128,6 +136,15 @@ pub fn plan_has_shell_commands(plan: &PatchPlan) -> bool {
         .any(|p| matches!(p.action, Some(PlannedAction::RunCommand { .. })))
 }
 
+/// Returns true when all ready actions in the plan are read-only `@@PACK` context requests.
+pub fn plan_is_pack_only(plan: &PatchPlan) -> bool {
+    !plan.previews.is_empty()
+        && plan
+            .previews
+            .iter()
+            .all(|p| matches!(p.action, Some(PlannedAction::PackContext { .. })))
+}
+
 #[derive(Debug, Clone)]
 pub struct PatchPlan {
     pub previews: Vec<OpPreview>,
@@ -140,6 +157,7 @@ pub struct ApplyReport {
     pub applied_count: usize,
     pub backup: Option<BackupRecord>,
     pub errors: Vec<String>,
+    pub packed_context: Option<(String, Vec<String>)>,
 }
 
 /// Builds a full in-memory dry-run preview without modifying any files on disk.
@@ -182,6 +200,19 @@ pub fn build_plan(doc: &PatchDocument, project_root: &Path, cfg: &AppConfig) -> 
             PatchOp::Extract { from, to } => {
                 preview_extract(from, to, project_root, cfg, &mut virtual_files)
             }
+            PatchOp::PackRequest {
+                items,
+                include_tree,
+                include_line_numbers,
+                outline_only,
+            } => preview_pack_request(
+                items,
+                *include_tree,
+                *include_line_numbers,
+                *outline_only,
+                project_root,
+                cfg,
+            ),
         };
         if matches!(preview.status, OpStatus::Error(_)) {
             has_errors = true;
@@ -411,6 +442,7 @@ where
                         after_preview: Some("Pending extraction...".into()),
                     });
                 }
+                PlannedAction::PackContext { .. } => {}
             }
         }
     }
@@ -442,6 +474,7 @@ where
     let mut applied_count = 0;
     let mut errors = Vec::new();
     let mut records_updated = false;
+    let mut packed_context: Option<(String, Vec<String>)> = None;
 
     for (p_idx, p) in plan.previews.iter().enumerate() {
         if control.is_cancelled() {
@@ -697,6 +730,42 @@ where
                     }
                 }
             }
+            PlannedAction::PackContext {
+                items,
+                include_tree,
+                include_line_numbers,
+                outline_only,
+            } => {
+                match packer::pack_requested_context(
+                    project_root,
+                    items,
+                    *include_tree,
+                    *include_line_numbers,
+                    *outline_only,
+                    cfg,
+                ) {
+                    Ok((text, paths, _tokens)) => {
+                        applied_count += 1;
+                        if let Some((ref mut prev_txt, ref mut prev_paths)) = packed_context {
+                            prev_txt.push('\n');
+                            prev_txt.push_str(&text);
+                            for path in paths {
+                                if !prev_paths
+                                    .iter()
+                                    .any(|p| p.eq_ignore_ascii_case(&path))
+                                {
+                                    prev_paths.push(path);
+                                }
+                            }
+                        } else {
+                            packed_context = Some((text, paths));
+                        }
+                    }
+                    Err(e) => {
+                        errors.push(format!("{}: {e}", p.title));
+                    }
+                }
+            }
             other => match execute_planned_action(other) {
                 Ok(()) => applied_count += 1,
                 Err(e) => errors.push(format!("{}: {e}", p.title)),
@@ -719,6 +788,7 @@ where
         applied_count,
         backup,
         errors,
+        packed_context,
     })
 }
 
@@ -771,8 +841,9 @@ fn execute_planned_action(action: &PlannedAction) -> Result<(), String> {
         PlannedAction::DownloadFile { .. }
         | PlannedAction::RunCommand { .. }
         | PlannedAction::ArchivePath { .. }
-        | PlannedAction::ExtractPath { .. } => {
-            Err("Internal: network, archive, and shell actions require streaming execution.".into())
+        | PlannedAction::ExtractPath { .. }
+        | PlannedAction::PackContext { .. } => {
+            Err("Internal: network, archive, pack, and shell actions require streaming execution.".into())
         }
     }
 }
@@ -894,6 +965,9 @@ pub fn reapply_snapshot(record: &BackupRecord, cfg: &AppConfig) -> Result<usize,
                     Ok(_) => applied_count += 1,
                     Err(e) => errors.push(format!("{}: {e}", p.title)),
                 }
+            }
+            PlannedAction::PackContext { .. } => {
+                applied_count += 1;
             }
             PlannedAction::RunCommand {
                 command,
@@ -1984,6 +2058,130 @@ fn preview_extract(
     }
 }
 
+fn preview_pack_request(
+    items: &[PackRequestItem],
+    include_tree: bool,
+    include_line_numbers: bool,
+    outline_only: bool,
+    project_root: &Path,
+    cfg: &AppConfig,
+) -> OpPreview {
+    let title = if items.len() == 1 {
+        match items[0].line_range {
+            Some((s, e)) => format!("{}:{s}-{e}", items[0].path),
+            None => items[0].path.clone(),
+        }
+    } else {
+        format!("{} requested file(s)", items.len())
+    };
+
+    let mut diff_lines = Vec::new();
+    let mut est_tokens = 0usize;
+
+    for item in items {
+        let abs = match resolve_safe_path(project_root, &item.path, cfg) {
+            Ok(p) => p,
+            Err(e) => {
+                return OpPreview {
+                    badge: "PACK",
+                    title,
+                    status: OpStatus::Error(e),
+                    danger_warning: None,
+                    added_lines: 0,
+                    removed_lines: 0,
+                    diff_lines: vec![],
+                    action: None,
+                }
+            }
+        };
+
+        let content = match fs::read_to_string(&abs) {
+            Ok(s) => s,
+            Err(e) => {
+                return OpPreview {
+                    badge: "PACK",
+                    title,
+                    status: OpStatus::Error(format!(
+                        "Cannot read requested file '{}': {e}",
+                        item.path
+                    )),
+                    danger_warning: None,
+                    added_lines: 0,
+                    removed_lines: 0,
+                    diff_lines: vec![],
+                    action: None,
+                }
+            }
+        };
+
+        let total_lines = content.lines().count();
+        if let Some((start, end)) = item.line_range {
+            if start == 0 || end < start || end > total_lines {
+                return OpPreview {
+                    badge: "PACK",
+                    title,
+                    status: OpStatus::Error(format!(
+                        "Requested slice {start}-{end} is out of bounds ('{}' has {total_lines} lines).",
+                        item.path
+                    )),
+                    danger_warning: None,
+                    added_lines: 0,
+                    removed_lines: 0,
+                    diff_lines: vec![],
+                    action: None,
+                };
+            }
+            let slice_bytes: usize = content
+                .lines()
+                .skip(start - 1)
+                .take(end - start + 1)
+                .map(|l| l.len() + 4)
+                .sum();
+            est_tokens += slice_bytes / 4;
+            diff_lines.push(DiffLine::Context(format!(
+                "{}:{start}-{end} ({total_lines} lines total)",
+                item.path
+            )));
+        } else {
+            est_tokens += content.len() / if outline_only { 16 } else { 4 };
+            diff_lines.push(DiffLine::Context(format!(
+                "{} ({total_lines} lines)",
+                item.path
+            )));
+        }
+    }
+
+    let mode_note = if outline_only {
+        "outline"
+    } else if include_line_numbers {
+        "numbered"
+    } else {
+        "plain"
+    };
+    let tree_note = if include_tree { " + tree" } else { "" };
+
+    OpPreview {
+        badge: "PACK",
+        title,
+        status: OpStatus::Ready {
+            note: format!(
+                "Read-only: selects {} file(s) in Context Pack & copies ~{est_tokens} tok ({mode_note}{tree_note}) for AI",
+                items.len()
+            ),
+        },
+        danger_warning: None,
+        added_lines: 0,
+        removed_lines: 0,
+        diff_lines,
+        action: Some(PlannedAction::PackContext {
+            items: items.to_vec(),
+            include_tree,
+            include_line_numbers,
+            outline_only,
+        }),
+    }
+}
+
 fn wait_for_ui_reply<T>(
     rx: &mpsc::Receiver<T>,
     control: &TransferControl,
@@ -2208,6 +2406,10 @@ fn op_primary_path(op: &PatchOp) -> String {
         | PatchOp::Archive { to, .. }
         | PatchOp::Extract { to, .. } => to.replace('\\', "/").to_lowercase(),
         PatchOp::RunCommand { command, .. } => command.trim().to_lowercase(),
+        PatchOp::PackRequest { items, .. } => items
+            .first()
+            .map(|i| i.path.replace('\\', "/").to_lowercase())
+            .unwrap_or_else(|| "@@pack".into()),
     }
 }
 
@@ -4078,6 +4280,35 @@ brand new
             let _ = fs::remove_dir_all(&s1.dir);
         }
         let _ = fs::remove_dir_all(&snap2.dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pack_request_selects_and_slices_lines_safely() {
+        let dir = temp_test_dir("pack_req");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/a.rs"), "L1\nL2\nL3\nL4\nL5\n").unwrap();
+
+        let patch = "@@PACK lines\nsrc/a.rs:2-4\n@@END";
+        let doc = parse_patch(patch, true).unwrap();
+        let cfg = AppConfig::default();
+        let plan = build_plan(&doc, &dir, &cfg);
+        assert!(!plan.has_errors, "Errors: {:?}", plan.previews);
+        assert!(plan_is_pack_only(&plan));
+
+        let rep = apply_plan(&plan, patch, &dir, &cfg).unwrap();
+        assert!(rep.backup.is_none());
+        let (txt, paths) = rep.packed_context.expect("packed context should be produced");
+        assert_eq!(paths, vec!["src/a.rs".to_string()]);
+        assert!(txt.contains("2| L2"));
+        assert!(txt.contains("4| L4"));
+        assert!(!txt.contains("1| L1"));
+
+        // Must block traversal outside project root
+        let evil_doc = parse_patch("@@PACK ../../etc/passwd:1-2", true).unwrap();
+        let evil_plan = build_plan(&evil_doc, &dir, &cfg);
+        assert!(evil_plan.has_errors);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

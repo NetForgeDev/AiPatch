@@ -40,6 +40,8 @@ PROTOCOL:
 
 7. Run shell command (optional — only when user asks or agrees; never force; disabled by default and never auto-applied): use @@RUN[:ps|:cmd][(subdir)] command for one-liners, or @@RUN[:ps|:cmd][(subdir)] followed by lines and @@END for multi-line scripts.
 
+8. Request project files/line slices (optional, read-only): when you only have an outline/tree and need exact code before editing, output @@PACK [tree] [outline] [nolines] followed by relative file paths or path:start-end lines and @@END (never request files already shown in full).
+
 STRICT RULES:
 - Wrap ALL file changes in ONE fenced patch code block. Outside it: if the user only asked for file edits, write a brief 1-3 sentence summary in the user's language (changes or error root cause/fix); if the user ALSO made any other non-patch request in the same message, answer it fully and clearly (separate non-patch code blocks are allowed for commands/examples, but NEVER split file patches across multiple patch blocks).
 - Never rewrite an entire file if @@EDIT is smaller.

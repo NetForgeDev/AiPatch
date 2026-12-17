@@ -28,6 +28,12 @@ impl AiPatchApp {
                         "PORTABLE"
                     };
                     theme::badge(ui, mode_lbl, p.success, p.success_bg);
+                    theme::badge(
+                        ui,
+                        crate::updater::current_platform_label(),
+                        p.info,
+                        p.info_bg,
+                    );
                 });
                 ui.add_space(6.0);
                 ui.label(
@@ -215,7 +221,9 @@ impl AiPatchApp {
                         }
                     });
                     ui.add_space(4.0);
-                    let upd_note = if AppConfig::is_exe_dir_writable() {
+                    let upd_note = if !cfg!(windows) {
+                        "Clean In-Place Update: downloads the native platform archive, verifies the binary, swaps it in place, and relaunches automatically."
+                    } else if AppConfig::is_exe_dir_writable() {
                         "Clean In-Place Update: swaps only the executable in its current folder and relaunches automatically without touching your config or backups."
                     } else {
                         "Protected Install Folder Detected: downloads AiPatch-Setup.exe and runs a clean silent upgrade with automatic relaunch."
@@ -276,11 +284,20 @@ impl AiPatchApp {
                         "@@RUN[:ps|:cmd][(dir)] cmd",
                         "Run PowerShell/CMD commands in Terminal (opt-in in Settings, manual Apply required)",
                     ),
+                    (
+                        "@@PACK [tree] [outline] [nolines]",
+                        "Read-only AI context request: selects files in Context Pack & copies exact files or line slices",
+                    ),
                 ];
                 for (cmd, desc) in rows {
                     ui.horizontal(|ui| {
                         theme::badge(ui, cmd, p.accent, p.accent_soft);
-                        ui.label(RichText::new(desc).color(p.text_secondary).size(12.5));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(desc).color(p.text_secondary).size(12.5),
+                            )
+                            .wrap(),
+                        );
                     });
                     ui.add_space(3.0);
                 }

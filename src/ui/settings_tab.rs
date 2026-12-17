@@ -176,6 +176,14 @@ impl AiPatchApp {
                             p,
                         );
                         ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Auto-Copy @@PACK Context Requests",
+                            "When AI sends a read-only @@PACK request, automatically select those files in Context Pack and copy them to clipboard.",
+                            &mut self.config.pack_auto_copy_requests,
+                            p,
+                        );
+                        ui.separator();
                         changed |= theme::setting_u64_slider_row(
                             ui,
                             "poll_ms",

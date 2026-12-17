@@ -1,7 +1,7 @@
 // Copyright (c) 2026 NetForgeDev — https://github.com/NetForgeDev/AiPatch
 // SPDX-License-Identifier: GPL-3.0-only
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
 mod config;
 mod core;

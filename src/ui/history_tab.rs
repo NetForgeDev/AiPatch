@@ -591,11 +591,15 @@ impl AiPatchApp {
                                             .corner_radius(CornerRadius::same(6))
                                             .inner_margin(Margin::same(8))
                                             .show(ui, |ui| {
+                                                ui.set_min_width(ui.available_width());
                                                 for err in &rec.manifest.errors {
-                                                    ui.label(
-                                                        RichText::new(format!("Error: {err}"))
-                                                            .color(p.danger)
-                                                            .size(12.0),
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(format!("Error: {err}"))
+                                                                .color(p.danger)
+                                                                .size(12.0),
+                                                        )
+                                                        .wrap(),
                                                     );
                                                 }
                                             });

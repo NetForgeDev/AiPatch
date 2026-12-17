@@ -207,6 +207,12 @@ pub struct AppConfig {
     pub prompt_split_mode: PromptSplitMode,
     pub prompt_split_max_lines: usize,
     pub prompt_split_max_files: usize,
+    pub prompt_include_get: bool,
+    pub prompt_include_run: bool,
+    pub prompt_include_pack: bool,
+    pub prompt_include_quality: bool,
+    pub prompt_extra_note: String,
+    pub pack_auto_copy_requests: bool,
 
     // --- Context Packer (Send to AI) ---
     pub pack_include_tree: bool,
@@ -389,6 +395,12 @@ impl Default for AppConfig {
             prompt_split_mode: PromptSplitMode::Auto,
             prompt_split_max_lines: 250,
             prompt_split_max_files: 5,
+            prompt_include_get: true,
+            prompt_include_run: false,
+            prompt_include_pack: true,
+            prompt_include_quality: true,
+            prompt_extra_note: String::new(),
+            pack_auto_copy_requests: false,
 
             pack_include_tree: true,
             pack_include_line_numbers: true,
@@ -440,18 +452,13 @@ impl AppConfig {
             .unwrap_or_else(|| self.default_prompt())
     }
 
-    /// Returns the prompt ready to display or copy, applying the selected `PromptSplitMode`
+    /// Returns the prompt ready to display or copy, applying the Prompt Builder options
     /// dynamically when using the default prompt (preserves hand-edited custom prompts verbatim).
     pub fn effective_prompt(&self) -> String {
         if let Some(custom) = &self.custom_prompt {
             return custom.clone();
         }
-        apply_split_rule_to_prompt(
-            self.default_prompt(),
-            self.prompt_split_mode,
-            self.prompt_split_max_lines,
-            self.prompt_split_max_files,
-        )
+        build_prompt_from_config(self.default_prompt(), self)
     }
 
     pub fn exe_dir() -> PathBuf {
@@ -816,14 +823,10 @@ fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Applies the chosen patch-splitting preset cleanly to the split-rule bullet in the Magic Prompt.
-pub fn apply_split_rule_to_prompt(
-    base: &str,
-    mode: PromptSplitMode,
-    max_lines: usize,
-    max_files: usize,
-) -> String {
-    let replacement = match mode {
+/// Applies Prompt Builder capability toggles, split presets, and optional user note
+/// cleanly to the canonical Magic Prompt template.
+pub fn build_prompt_from_config(base: &str, cfg: &AppConfig) -> String {
+    let split_line = match cfg.prompt_split_mode {
         PromptSplitMode::Auto => {
             "- Large changes: output everything in one reply when safe; split into parts (\"Part 1/N — reply 'next' to continue.\" outside the code block) ONLY if a single reply risks output truncation or spans many large files, and always follow the user's preference if they request single-reply or specific chunk sizes.".to_string()
         }
@@ -831,29 +834,77 @@ pub fn apply_split_rule_to_prompt(
             "- Large changes: output ALL changes in a single reply without splitting into parts unless the user explicitly asks to split.".to_string()
         }
         PromptSplitMode::Custom => {
-            let lines = max_lines.max(50);
-            let files = max_files.max(1);
+            let lines = cfg.prompt_split_max_lines.max(50);
+            let files = cfg.prompt_split_max_files.max(1);
             format!(
                 "- Large changes: for changes >{lines} lines or >{files} files, split into parts (output Part 1 now and write \"Part 1/N — reply 'next' to continue.\" outside the code block) unless the user asks for a single reply."
             )
         }
     };
 
-    let mut replaced = false;
-    let out: Vec<String> = base
-        .lines()
-        .map(|line| {
-            let t = line.trim_start();
-            if !replaced
-                && (t.starts_with("- Large changes:") || t.starts_with("- For large changes ("))
-            {
-                replaced = true;
-                replacement.clone()
-            } else {
-                line.to_string()
+    let raw_lines: Vec<&str> = base.lines().collect();
+    let mut out: Vec<String> = Vec::with_capacity(raw_lines.len() + 4);
+    let mut split_replaced = false;
+
+    for (idx, &line) in raw_lines.iter().enumerate() {
+        let t = line.trim_start();
+
+        // Filter optional capability sections (6 = @@GET/@@ZIP/@@UNZIP, 7 = @@RUN, 8 = @@PACK)
+        if !cfg.prompt_include_get && t.starts_with("6. ") {
+            if out.last().is_some_and(|l| l.is_empty()) {
+                out.pop();
             }
-        })
-        .collect();
+            continue;
+        }
+        if !cfg.prompt_include_run && t.starts_with("7. ") {
+            if out.last().is_some_and(|l| l.is_empty()) {
+                out.pop();
+            }
+            continue;
+        }
+        if !cfg.prompt_include_pack && t.starts_with("8. ") {
+            if out.last().is_some_and(|l| l.is_empty()) {
+                out.pop();
+            }
+            continue;
+        }
+
+        if t.starts_with("- Never force @@GET or @@RUN") {
+            match (cfg.prompt_include_get, cfg.prompt_include_run) {
+                (true, true) => out.push(line.to_string()),
+                (true, false) => out.push(
+                    "- Never force @@GET if the user prefers downloading files manually (provide normal links outside the patch block instead).".into(),
+                ),
+                (false, true) => out.push(
+                    "- Never force @@RUN if the user prefers running commands manually (provide normal shell commands outside the patch block instead).".into(),
+                ),
+                (false, false) => continue,
+            }
+            continue;
+        }
+
+        if !cfg.prompt_include_quality && t.starts_with("- Code quality (") {
+            continue;
+        }
+
+        if !split_replaced
+            && (t.starts_with("- Large changes:") || t.starts_with("- For large changes ("))
+        {
+            split_replaced = true;
+            out.push(split_line.clone());
+            continue;
+        }
+
+        // Insert optional user preferences cleanly right before the final instruction line
+        let extra = cfg.prompt_extra_note.trim();
+        if !extra.is_empty() && t.starts_with("If no task is given yet") {
+            let _ = idx;
+            out.push(format!("EXTRA USER INSTRUCTIONS:\n{extra}"));
+            out.push(String::new());
+        }
+
+        out.push(line.to_string());
+    }
 
     out.join("\n")
 }
@@ -913,16 +964,26 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_prompt_split_modes_rewrite_only_split_rule() {
-        let auto_out = apply_split_rule_to_prompt(MAGIC_PROMPT, PromptSplitMode::Auto, 250, 5);
-        assert!(auto_out.contains("ONLY if a single reply risks output truncation"));
+    fn dynamic_prompt_builder_toggles_capabilities_and_split_modes() {
+        let mut cfg = AppConfig::default();
+        cfg.prompt_split_mode = PromptSplitMode::SingleReply;
+        cfg.prompt_include_run = false;
+        cfg.prompt_include_quality = false;
+        cfg.prompt_extra_note = "Always explain changes in Persian.".into();
 
-        let single_out =
-            apply_split_rule_to_prompt(MAGIC_PROMPT, PromptSplitMode::SingleReply, 250, 5);
-        assert!(single_out.contains("output ALL changes in a single reply without splitting"));
+        let out = build_prompt_from_config(MAGIC_PROMPT, &cfg);
+        assert!(out.contains("output ALL changes in a single reply without splitting"));
+        assert!(!out.contains("@@RUN[:ps|:cmd]"));
+        assert!(!out.contains("Code quality ("));
+        assert!(out.contains("Never force @@GET if the user prefers"));
+        assert!(out.contains("Always explain changes in Persian."));
 
-        let custom_out =
-            apply_split_rule_to_prompt(MAGIC_PROMPT, PromptSplitMode::Custom, 400, 8);
-        assert!(custom_out.contains(">400 lines or >8 files"));
+        cfg.prompt_split_mode = PromptSplitMode::Custom;
+        cfg.prompt_split_max_lines = 400;
+        cfg.prompt_split_max_files = 8;
+        cfg.prompt_include_run = true;
+        let out2 = build_prompt_from_config(MAGIC_PROMPT, &cfg);
+        assert!(out2.contains(">400 lines or >8 files"));
+        assert!(out2.contains("@@RUN[:ps|:cmd]"));
     }
 }

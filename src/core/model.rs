@@ -83,6 +83,12 @@ pub enum CommandShell {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackRequestItem {
+    pub path: String,
+    pub line_range: Option<(usize, usize)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatchOp {
     NewFile {
         path: String,
@@ -124,6 +130,12 @@ pub enum PatchOp {
     Extract {
         from: String,
         to: String,
+    },
+    PackRequest {
+        items: Vec<PackRequestItem>,
+        include_tree: bool,
+        include_line_numbers: bool,
+        outline_only: bool,
     },
 }
 

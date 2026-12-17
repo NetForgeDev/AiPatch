@@ -1,6 +1,6 @@
 use crate::core::model::{
-    CommandShell, EditBlock, EditTarget, FindPattern, FormatMode, ParseError, PatchDocument,
-    PatchOp, TrimMode,
+    CommandShell, EditBlock, EditTarget, FindPattern, FormatMode, PackRequestItem, ParseError,
+    PatchDocument, PatchOp, TrimMode,
 };
 use crate::core::transforms::{CaseMode, SortMode};
 
@@ -21,6 +21,8 @@ pub fn is_likely_patch(input: &str) -> bool {
             || t.starts_with("@@RUN(")
             || t.starts_with("@@ZIP ")
             || t.starts_with("@@UNZIP ")
+            || t == "@@PACK"
+            || t.starts_with("@@PACK ")
     });
     if !has_marker {
         return false;
@@ -530,6 +532,64 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
             let to = clean_path(parts[1], line_no)?;
             operations.push(PatchOp::Extract { from, to });
             i += 1;
+        }
+        else if line == "@@PACK" || line.starts_with("@@PACK ") {
+            let header_rest = line.strip_prefix("@@PACK").unwrap_or("").trim();
+            let (mut include_tree, mut include_line_numbers, mut outline_only, mut items) =
+                parse_pack_header(header_rest, line_no)?;
+            i += 1;
+
+            if items.is_empty() {
+                let mut closed = false;
+                while i < lines.len() {
+                    let cur_no = i + 1;
+                    let cur = lines[i].trim();
+                    if cur == "@@END" {
+                        closed = true;
+                        i += 1;
+                        break;
+                    }
+                    if is_top_level_directive(cur) {
+                        break;
+                    }
+                    if cur.is_empty() || cur.starts_with('#') {
+                        i += 1;
+                        continue;
+                    }
+                    // Allow option keywords inside @@PACK block too
+                    match cur.to_lowercase().as_str() {
+                        "tree" => include_tree = true,
+                        "notree" => include_tree = false,
+                        "outline" => outline_only = true,
+                        "lines" => include_line_numbers = true,
+                        "nolines" => include_line_numbers = false,
+                        _ => {
+                            let (path, line_range) = parse_copy_source(cur, cur_no)?;
+                            items.push(PackRequestItem { path, line_range });
+                        }
+                    }
+                    i += 1;
+                }
+                if !closed {
+                    warnings.push(
+                        "@@PACK block reached end of input without @@END (auto-closed).".into(),
+                    );
+                }
+            }
+
+            if items.is_empty() {
+                return Err(ParseError {
+                    line: line_no,
+                    message: "@@PACK must list at least one file path (e.g. src/main.rs or src/app.rs:10-40).".into(),
+                });
+            }
+
+            operations.push(PatchOp::PackRequest {
+                items,
+                include_tree,
+                include_line_numbers,
+                outline_only,
+            });
         } else {
             let trimmed = line.trim();
             if is_edit_sub_directive(trimmed) || trimmed == "@@WITH" || trimmed == "@@..." {
@@ -732,6 +792,8 @@ fn unescape_directive_line(line: &str) -> String {
             || after_slash.starts_with("RUN(")
             || after_slash.starts_with("ZIP ")
             || after_slash.starts_with("UNZIP ")
+            || after_slash == "PACK"
+            || after_slash.starts_with("PACK ")
             || after_slash == "DEDUP"
             || after_slash.starts_with("DEDUP ")
             || after_slash == "SORT"
@@ -827,6 +889,50 @@ fn parse_copy_source(raw: &str, line_no: usize) -> Result<(String, Option<(usize
         }
     }
     Ok((clean_path(trimmed, line_no)?, None))
+}
+
+fn is_top_level_directive(trimmed: &str) -> bool {
+    trimmed.starts_with("@@NEW ")
+        || trimmed.starts_with("@@EDIT ")
+        || trimmed.starts_with("@@DEL ")
+        || trimmed.starts_with("@@MOV ")
+        || trimmed.starts_with("@@CPY ")
+        || trimmed.starts_with("@@GET ")
+        || trimmed.starts_with("@@GET* ")
+        || trimmed == "@@RUN"
+        || trimmed.starts_with("@@RUN ")
+        || trimmed.starts_with("@@RUN:")
+        || trimmed.starts_with("@@RUN(")
+        || trimmed.starts_with("@@ZIP ")
+        || trimmed.starts_with("@@UNZIP ")
+        || trimmed == "@@PACK"
+        || trimmed.starts_with("@@PACK ")
+}
+
+fn parse_pack_header(
+    header_rest: &str,
+    line_no: usize,
+) -> Result<(bool, bool, bool, Vec<PackRequestItem>), ParseError> {
+    let mut include_tree = false;
+    let mut include_line_numbers = true;
+    let mut outline_only = false;
+    let mut items = Vec::new();
+
+    for tok in header_rest.split_whitespace() {
+        match tok.to_lowercase().as_str() {
+            "tree" => include_tree = true,
+            "notree" => include_tree = false,
+            "outline" => outline_only = true,
+            "lines" => include_line_numbers = true,
+            "nolines" => include_line_numbers = false,
+            _ => {
+                let (path, line_range) = parse_copy_source(tok, line_no)?;
+                items.push(PackRequestItem { path, line_range });
+            }
+        }
+    }
+
+    Ok((include_tree, include_line_numbers, outline_only, items))
 }
 
 fn parse_get_op(rest: &str, line_no: usize) -> Result<(String, String, bool), ParseError> {
@@ -979,6 +1085,8 @@ fn strip_outer_markdown_fence(input: &str) -> String {
             || s.starts_with("@@RUN(")
             || s.starts_with("@@ZIP ")
             || s.starts_with("@@UNZIP ")
+            || s == "@@PACK"
+            || s.starts_with("@@PACK ")
     };
 
     let mut idx = 0;
@@ -1266,6 +1374,37 @@ pub fn serialize_patch(doc: &PatchDocument) -> String {
                 out.push(format!("@@UNZIP {from} -> {to}"));
                 out.push(String::new());
             }
+            PatchOp::PackRequest {
+                items,
+                include_tree,
+                include_line_numbers,
+                outline_only,
+            } => {
+                let mut flags = Vec::new();
+                if *include_tree {
+                    flags.push("tree");
+                }
+                if *outline_only {
+                    flags.push("outline");
+                }
+                if !*include_line_numbers {
+                    flags.push("nolines");
+                }
+                if flags.is_empty() {
+                    out.push("@@PACK".into());
+                } else {
+                    out.push(format!("@@PACK {}", flags.join(" ")));
+                }
+                for item in items {
+                    if let Some((s, e)) = item.line_range {
+                        out.push(format!("{}:{s}-{e}", item.path));
+                    } else {
+                        out.push(item.path.clone());
+                    }
+                }
+                out.push("@@END".into());
+                out.push(String::new());
+            }
         }
     }
     while out.last().is_some_and(|l| l.is_empty()) {
@@ -1297,6 +1436,8 @@ fn escape_directive_line(line: &str) -> String {
             || after_at.starts_with("RUN(")
             || after_at.starts_with("ZIP ")
             || after_at.starts_with("UNZIP ")
+            || after_at == "PACK"
+            || after_at.starts_with("PACK ")
             || after_at == "DEDUP"
             || after_at.starts_with("DEDUP ")
             || after_at == "SORT"
@@ -1690,6 +1831,26 @@ bar();
         assert!(is_likely_patch(&input));
         let parsed = parse_patch(&input, true).unwrap();
         assert_eq!(parsed.operations.len(), 2);
+        let serialized = serialize_patch(&parsed);
+        let reparsed = parse_patch(&serialized, true).unwrap();
+        assert_eq!(parsed.operations, reparsed.operations);
+    }
+
+    #[test]
+    fn parses_and_serializes_pack_requests() {
+        let input = [
+            "@@PACK tree lines",
+            "src/config.rs",
+            "src/core/applier.rs:10-45",
+            "@@END",
+            "@@PACK outline src/main.rs:1-20",
+        ]
+        .join("\n");
+
+        assert!(is_likely_patch(&input));
+        let parsed = parse_patch(&input, true).unwrap();
+        assert_eq!(parsed.operations.len(), 2);
+
         let serialized = serialize_patch(&parsed);
         let reparsed = parse_patch(&serialized, true).unwrap();
         assert_eq!(parsed.operations, reparsed.operations);

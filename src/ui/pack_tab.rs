@@ -110,16 +110,17 @@ impl AiPatchApp {
                     let resp = ui
                         .add(
                             egui::TextEdit::singleline(&mut self.file_filter)
-                                .hint_text("Filter: name, *.ts, .rs$, *.js,*.css, !*.test.ts")
+                                .hint_text("Multi-file or pattern: main.rs, config.rs, *.ts, !test...")
                                 .margin(Margin::symmetric(10, 6))
                                 .desired_width(w),
                         )
                         .on_hover_text(
-                            "Advanced Filter Syntax:\n• *.ts  — exact extension (excludes .d.ts / .test.ts)\n• .rs$ / ^src/  — ends with / starts with\n• *.ts, *.json  — match either (OR)\n• !test  — exclude matching files\n• src/ *.rs  — match both (AND)",
+                            "Multi-File & Pattern Filter Syntax:\n• main.rs, config.rs, Cargo.toml  — list multiple files (comma / ; / | / pasted lines)\n• *.ts  — exact extension (excludes .d.ts / .test.ts)\n• .rs$ / ^src/  — ends with / starts with\n• !test  — exclude matching files\n• src/ *.rs  — match both (AND)",
                         );
                     let ctx_changed =
                         theme::attach_text_context_menu(&resp, &mut self.file_filter, true);
                     if resp.changed() || ctx_changed {
+                        normalize_pasted_filter_list(&mut self.file_filter);
                         self.config.pack_last_filter = self.file_filter.clone();
                         self.save_config();
                     }
@@ -173,16 +174,17 @@ impl AiPatchApp {
                     let resp = ui
                         .add(
                             egui::TextEdit::singleline(&mut self.file_filter)
-                                .hint_text("Filter: name, *.ts, .rs$, *.js,*.css, !*.test.ts")
+                                .hint_text("Multi-file or pattern: main.rs, config.rs, *.ts, !test...")
                                 .margin(Margin::symmetric(10, 6))
                                 .desired_width(w),
                         )
                         .on_hover_text(
-                            "Advanced Filter Syntax:\n• *.ts  — exact extension (excludes .d.ts / .test.ts)\n• .rs$ / ^src/  — ends with / starts with\n• *.ts, *.json  — match either (OR)\n• !test  — exclude matching files\n• src/ *.rs  — match both (AND)",
+                            "Multi-File & Pattern Filter Syntax:\n• main.rs, config.rs, Cargo.toml  — list multiple files (comma / ; / | / pasted lines)\n• *.ts  — exact extension (excludes .d.ts / .test.ts)\n• .rs$ / ^src/  — ends with / starts with\n• !test  — exclude matching files\n• src/ *.rs  — match both (AND)",
                         );
                     let ctx_changed =
                         theme::attach_text_context_menu(&resp, &mut self.file_filter, true);
                     if resp.changed() || ctx_changed {
+                        normalize_pasted_filter_list(&mut self.file_filter);
                         self.config.pack_last_filter = self.file_filter.clone();
                         self.save_config();
                     }
@@ -812,4 +814,15 @@ fn render_removable_chip(ui: &mut egui::Ui, label: &str, p: &FluentPalette) -> b
     }
 
     resp.on_hover_text(format!("Remove '{label}'")).clicked()
+}
+
+fn normalize_pasted_filter_list(filter: &mut String) {
+    if filter.contains('\n') || filter.contains('\r') {
+        let joined: Vec<&str> = filter
+            .split(['\n', '\r'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        *filter = joined.join(", ");
+    }
 }

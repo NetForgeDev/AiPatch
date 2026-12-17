@@ -3,6 +3,10 @@ use crate::config::ProxyConfig;
 use crate::core::net;
 use std::fs;
 use std::io::{Read, Write};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use flate2::read::GzDecoder;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
@@ -32,6 +36,21 @@ pub struct ReleaseInfo {
     pub html_url: String,
     pub exe_download_url: Option<String>,
     pub installer_download_url: Option<String>,
+}
+
+/// Returns a readable label for the active OS & architecture (shown in About & Updates).
+pub fn current_platform_label() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Windows x64"
+    } else if cfg!(target_os = "linux") {
+        "Linux x64"
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "macOS Apple Silicon"
+    } else if cfg!(target_os = "macos") {
+        "macOS Intel"
+    } else {
+        std::env::consts::OS
+    }
 }
 
 #[derive(Deserialize)]
@@ -113,30 +132,7 @@ pub fn check_app_update(proxy: &ProxyConfig) -> Result<Option<ReleaseInfo>, Stri
         return Ok(None);
     }
 
-    let is_installer = |name: &str| {
-        let lc = name.to_lowercase();
-        lc.ends_with(".exe") && (lc.contains("setup") || lc.contains("installer"))
-    };
-
-    let exe_download_url = rel
-        .assets
-        .iter()
-        .find(|a| {
-            let lc = a.name.to_lowercase();
-            lc.ends_with(".exe") && lc.contains("portable")
-        })
-        .or_else(|| {
-            rel.assets
-                .iter()
-                .find(|a| a.name.to_lowercase().ends_with(".exe") && !is_installer(&a.name))
-        })
-        .map(|a| a.browser_download_url.clone());
-
-    let installer_download_url = rel
-        .assets
-        .iter()
-        .find(|a| is_installer(&a.name))
-        .map(|a| a.browser_download_url.clone());
+    let (exe_download_url, installer_download_url) = select_platform_assets(&rel.assets);
 
     Ok(Some(ReleaseInfo {
         version: rel.tag_name,
@@ -147,7 +143,68 @@ pub fn check_app_update(proxy: &ProxyConfig) -> Result<Option<ReleaseInfo>, Stri
     }))
 }
 
-fn download_verified_pe<F>(
+fn select_platform_assets(assets: &[GhAsset]) -> (Option<String>, Option<String>) {
+    if cfg!(target_os = "windows") {
+        let is_installer = |name: &str| {
+            let lc = name.to_lowercase();
+            lc.ends_with(".exe") && (lc.contains("setup") || lc.contains("installer"))
+        };
+        let portable = assets
+            .iter()
+            .find(|a| {
+                let lc = a.name.to_lowercase();
+                lc.ends_with(".exe") && lc.contains("portable")
+            })
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| a.name.to_lowercase().ends_with(".exe") && !is_installer(&a.name))
+            })
+            .map(|a| a.browser_download_url.clone());
+        let installer = assets
+            .iter()
+            .find(|a| is_installer(&a.name))
+            .map(|a| a.browser_download_url.clone());
+        (portable, installer)
+    } else if cfg!(target_os = "linux") {
+        let linux_pkg = assets
+            .iter()
+            .find(|a| {
+                let lc = a.name.to_lowercase();
+                lc.contains("linux") && (lc.ends_with(".tar.gz") || lc.ends_with(".tgz"))
+            })
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| a.name.to_lowercase().contains("linux"))
+            })
+            .map(|a| a.browser_download_url.clone());
+        (linux_pkg, None)
+    } else if cfg!(target_os = "macos") {
+        let arch_hint = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        };
+        let mac_pkg = assets
+            .iter()
+            .find(|a| {
+                let lc = a.name.to_lowercase();
+                lc.contains("macos") && lc.contains(arch_hint)
+            })
+            .or_else(|| {
+                assets
+                    .iter()
+                    .find(|a| a.name.to_lowercase().contains("macos"))
+            })
+            .map(|a| a.browser_download_url.clone());
+        (mac_pkg, None)
+    } else {
+        (None, None)
+    }
+}
+
+fn stream_download_to_file<F>(
     download_url: &str,
     dest_path: &std::path::Path,
     proxy: &ProxyConfig,
@@ -169,37 +226,48 @@ where
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse::<u64>().ok());
 
-    {
-        let mut reader = resp.into_body().into_reader();
-        let mut out_file = fs::File::create(dest_path)
-            .map_err(|e| format!("Cannot create temporary update file: {e}"))?;
-        let mut buf = [0u8; 32 * 1024];
-        let mut downloaded: u64 = 0;
-        let mut last_reported: u64 = 0;
-        on_progress(0, total_bytes);
+    let mut reader = resp.into_body().into_reader();
+    let mut out_file = fs::File::create(dest_path)
+        .map_err(|e| format!("Cannot create temporary update file: {e}"))?;
+    let mut buf = [0u8; 32 * 1024];
+    let mut downloaded: u64 = 0;
+    let mut last_reported: u64 = 0;
+    on_progress(0, total_bytes);
 
-        loop {
-            let n = reader
-                .read(&mut buf)
-                .map_err(|e| format!("Failed while downloading update: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            out_file
-                .write_all(&buf[..n])
-                .map_err(|e| format!("Failed writing update file: {e}"))?;
-            downloaded += n as u64;
-            if downloaded.saturating_sub(last_reported) >= 64 * 1024
-                || total_bytes.is_some_and(|t| downloaded >= t)
-            {
-                on_progress(downloaded, total_bytes);
-                last_reported = downloaded;
-            }
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Failed while downloading update: {e}"))?;
+        if n == 0 {
+            break;
         }
-        on_progress(downloaded, total_bytes);
+        out_file
+            .write_all(&buf[..n])
+            .map_err(|e| format!("Failed writing update file: {e}"))?;
+        downloaded += n as u64;
+        if downloaded.saturating_sub(last_reported) >= 64 * 1024
+            || total_bytes.is_some_and(|t| downloaded >= t)
+        {
+            on_progress(downloaded, total_bytes);
+            last_reported = downloaded;
+        }
     }
+    on_progress(downloaded, total_bytes);
+    Ok(())
+}
 
-    // Verify the downloaded payload is a valid Windows PE executable (MZ header)
+#[cfg(windows)]
+fn download_verified_pe<F>(
+    download_url: &str,
+    dest_path: &std::path::Path,
+    proxy: &ProxyConfig,
+    on_progress: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    stream_download_to_file(download_url, dest_path, proxy, on_progress)?;
+
     let meta = fs::metadata(dest_path).map_err(|e| format!("Cannot verify update file: {e}"))?;
     let mut magic = [0u8; 2];
     let mut f = fs::File::open(dest_path).map_err(|e| format!("Cannot read downloaded file: {e}"))?;
@@ -211,7 +279,7 @@ where
     Ok(())
 }
 
-/// Downloads with live progress callback, verifies PE magic bytes, performs a zero-.bat in-place EXE swap, and relaunches
+/// Downloads with live progress callback, verifies the executable payload, swaps in place, and relaunches.
 pub fn download_and_replace_exe<F>(
     download_url: &str,
     proxy: &ProxyConfig,
@@ -220,31 +288,140 @@ pub fn download_and_replace_exe<F>(
 where
     F: FnMut(u64, Option<u64>),
 {
+    #[cfg(windows)]
+    {
+        let current_exe =
+            std::env::current_exe().map_err(|e| format!("Cannot locate current executable: {e}"))?;
+        let new_exe = with_appended_ext(&current_exe, "new");
+        let old_exe = with_appended_ext(&current_exe, "old");
+
+        download_verified_pe(download_url, &new_exe, proxy, &mut on_progress)?;
+
+        let _ = fs::remove_file(&old_exe);
+
+        fs::rename(&current_exe, &old_exe).map_err(|e| {
+            let _ = fs::remove_file(&new_exe);
+            format!("Cannot swap running executable (permission issue?): {e}")
+        })?;
+
+        if let Err(e) = fs::rename(&new_exe, &current_exe) {
+            let _ = fs::rename(&old_exe, &current_exe);
+            let _ = fs::remove_file(&new_exe);
+            return Err(format!("Failed to finalize update: {e}"));
+        }
+
+        Command::new(&current_exe)
+            .spawn()
+            .map_err(|e| format!("Updated successfully, but failed to relaunch automatically: {e}"))?;
+
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        download_and_replace_unix(download_url, proxy, &mut on_progress)
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn download_and_replace_unix<F>(
+    download_url: &str,
+    proxy: &ProxyConfig,
+    on_progress: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(u64, Option<u64>),
+{
     let current_exe =
         std::env::current_exe().map_err(|e| format!("Cannot locate current executable: {e}"))?;
-    let new_exe = with_appended_ext(&current_exe, "new");
-    let old_exe = with_appended_ext(&current_exe, "old");
+    let archive_path = with_appended_ext(&current_exe, "tar.gz");
+    let new_bin = with_appended_ext(&current_exe, "new");
+    let old_bin = with_appended_ext(&current_exe, "old");
 
-    download_verified_pe(download_url, &new_exe, proxy, &mut on_progress)?;
+    stream_download_to_file(download_url, &archive_path, proxy, on_progress)?;
 
-    // Clean up any stale .old executable before swapping
-    let _ = fs::remove_file(&old_exe);
+    let extract_res = (|| -> Result<(), String> {
+        let f = fs::File::open(&archive_path)
+            .map_err(|e| format!("Cannot open downloaded update archive: {e}"))?;
+        let dec = GzDecoder::new(f);
+        let mut tar = tar::Archive::new(dec);
+        let mut found = false;
 
-    // 1. Rename the currently running executable (permitted natively on Windows)
-    fs::rename(&current_exe, &old_exe).map_err(|e| {
-        let _ = fs::remove_file(&new_exe);
-        format!("Cannot swap running executable (permission issue?): {e}")
+        for entry_res in tar
+            .entries()
+            .map_err(|e| format!("Invalid update archive: {e}"))?
+        {
+            let mut entry = entry_res.map_err(|e| format!("Corrupt update entry: {e}"))?;
+            if !entry.header().entry_type().is_file() {
+                continue;
+            }
+            let path = entry
+                .path()
+                .map_err(|e| format!("Invalid archive path: {e}"))?;
+            let fname = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("");
+            if fname.eq_ignore_ascii_case("AiPatch") {
+                let mut out = fs::File::create(&new_bin)
+                    .map_err(|e| format!("Cannot write extracted binary: {e}"))?;
+                std::io::copy(&mut entry, &mut out)
+                    .map_err(|e| format!("Failed extracting binary: {e}"))?;
+                found = true;
+                break;
+            }
+        }
+
+        if !found {
+            return Err("Update archive did not contain an AiPatch executable.".into());
+        }
+
+        let meta = fs::metadata(&new_bin).map_err(|e| format!("Cannot verify update binary: {e}"))?;
+        let mut magic = [0u8; 4];
+        let mut bf = fs::File::open(&new_bin).map_err(|e| format!("Cannot read update binary: {e}"))?;
+        let n = bf.read(&mut magic).unwrap_or(0);
+        let valid_magic = if cfg!(target_os = "linux") {
+            n == 4 && magic == [0x7F, b'E', b'L', b'F']
+        } else {
+            // Mach-O 64-bit / Universal (little or big endian)
+            n == 4
+                && matches!(
+                    magic,
+                    [0xCF, 0xFA, 0xED, 0xFE]
+                        | [0xFE, 0xED, 0xFA, 0xCF]
+                        | [0xCA, 0xFE, 0xBA, 0xBE]
+                        | [0xBE, 0xBA, 0xFE, 0xCA]
+                )
+        };
+        if meta.len() < 100_000 || !valid_magic {
+            return Err("Downloaded binary is not a valid native executable (aborted safely).".into());
+        }
+
+        let mut perms = meta.permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&new_bin, perms)
+            .map_err(|e| format!("Failed to mark binary executable: {e}"))?;
+        Ok(())
+    })();
+
+    let _ = fs::remove_file(&archive_path);
+    if let Err(e) = extract_res {
+        let _ = fs::remove_file(&new_bin);
+        return Err(e);
+    }
+
+    let _ = fs::remove_file(&old_bin);
+    fs::rename(&current_exe, &old_bin).map_err(|e| {
+        let _ = fs::remove_file(&new_bin);
+        format!("Cannot replace running binary (permission issue?): {e}")
     })?;
 
-    // 2. Move the verified new executable into place
-    if let Err(e) = fs::rename(&new_exe, &current_exe) {
-        // Roll back immediately on failure
-        let _ = fs::rename(&old_exe, &current_exe);
-        let _ = fs::remove_file(&new_exe);
+    if let Err(e) = fs::rename(&new_bin, &current_exe) {
+        let _ = fs::rename(&old_bin, &current_exe);
+        let _ = fs::remove_file(&new_bin);
         return Err(format!("Failed to finalize update: {e}"));
     }
 
-    // 3. Launch the updated executable (config and backups remain untouched)
     Command::new(&current_exe)
         .spawn()
         .map_err(|e| format!("Updated successfully, but failed to relaunch automatically: {e}"))?;
@@ -262,14 +439,14 @@ pub fn download_and_run_installer<F>(
 where
     F: FnMut(u64, Option<u64>),
 {
-    let temp_setup = std::env::temp_dir().join(format!(
-        "AiPatch-Setup-{}.exe",
-        std::process::id()
-    ));
-    download_verified_pe(download_url, &temp_setup, proxy, &mut on_progress)?;
-
     #[cfg(windows)]
     {
+        let temp_setup = std::env::temp_dir().join(format!(
+            "AiPatch-Setup-{}.exe",
+            std::process::id()
+        ));
+        download_verified_pe(download_url, &temp_setup, proxy, &mut on_progress)?;
+
         let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
         let file: Vec<u16> = temp_setup
             .to_string_lossy()
@@ -297,7 +474,8 @@ where
     }
     #[cfg(not(windows))]
     {
-        let _ = temp_setup;
+        let _ = (download_url, proxy);
+        on_progress(0, None);
         Err("Windows installer updates are only supported on Windows.".into())
     }
 }

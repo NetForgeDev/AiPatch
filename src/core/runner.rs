@@ -14,6 +14,9 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
 const MAX_CAPTURED_OUTPUT_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Clone)]
@@ -45,9 +48,16 @@ pub struct CommandRunResult {
 
 /// Resolves the effective display label for a command's shell.
 pub fn resolve_shell_label(shell: CommandShell, default_shell: ShellKind) -> &'static str {
-    match (shell, default_shell) {
-        (CommandShell::Cmd, _) | (CommandShell::Default, ShellKind::Cmd) => "CMD",
-        _ => "PowerShell",
+    if cfg!(windows) {
+        match (shell, default_shell) {
+            (CommandShell::Cmd, _) | (CommandShell::Default, ShellKind::Cmd) => "CMD",
+            _ => "PowerShell",
+        }
+    } else {
+        match shell {
+            CommandShell::PowerShell => "pwsh",
+            _ => "Shell",
+        }
     }
 }
 
@@ -289,10 +299,34 @@ fn build_shell_command(command: &str, shell: CommandShell, default_shell: ShellK
 }
 
 #[cfg(not(windows))]
-fn build_shell_command(command: &str, _shell: CommandShell, _default_shell: ShellKind) -> Command {
-    let mut c = Command::new("sh");
-    c.args(["-c", command]);
+fn build_shell_command(command: &str, shell: CommandShell, _default_shell: ShellKind) -> Command {
+    let mut c = if shell == CommandShell::PowerShell {
+        let mut ps = Command::new("pwsh");
+        ps.args(["-NoProfile", "-NonInteractive", "-Command", command]);
+        ps
+    } else {
+        let mut sh = Command::new("sh");
+        sh.args(["-c", command]);
+        sh
+    };
+    // Run in its own process group so Stop/Timeout can terminate child processes cleanly
+    unsafe {
+        c.pre_exec(|| {
+            if setpgid_self() != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     c
+}
+
+#[cfg(unix)]
+unsafe fn setpgid_self() -> i32 {
+    extern "C" {
+        fn setpgid(pid: i32, pgid: i32) -> i32;
+    }
+    setpgid(0, 0)
 }
 
 fn kill_process_tree(pid: u32, child: &mut std::process::Child) {
@@ -303,9 +337,12 @@ fn kill_process_tree(pid: u32, child: &mut std::process::Child) {
         kill.creation_flags(CREATE_NO_WINDOW);
         let _ = kill.output();
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        let _ = pid;
+        let pgid_arg = format!("-{pid}");
+        let _ = Command::new("kill").args(["-TERM", &pgid_arg]).status();
+        std::thread::sleep(Duration::from_millis(60));
+        let _ = Command::new("kill").args(["-KILL", &pgid_arg]).status();
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -365,10 +402,31 @@ pub fn run_command_as_admin(
             Err("Administrator elevation was cancelled or denied by UAC.".into())
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        let _ = (shell, default_shell, cwd);
-        Err("Run as Administrator (UAC) is only supported on Windows.".into())
+        let _ = (shell, default_shell);
+        let safe_cwd = cwd.to_string_lossy().replace('\'', "'\\''");
+        let full_cmd = format!("cd '{safe_cwd}' && {trimmed}");
+        let escaped = full_cmd.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!("do shell script \"{escaped}\" with administrator privileges");
+        Command::new("osascript")
+            .args(["-e", &script])
+            .spawn()
+            .map(|_| "Launched Administrator prompt via macOS Authorization.".into())
+            .map_err(|e| format!("Failed to launch osascript: {e}"))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = (shell, default_shell);
+        let safe_cwd = cwd.to_string_lossy().replace('\'', "'\\''");
+        let full_cmd = format!("cd '{safe_cwd}' && {trimmed}");
+        Command::new("pkexec")
+            .args(["sh", "-c", &full_cmd])
+            .spawn()
+            .map(|_| "Launched elevated command via pkexec.".into())
+            .map_err(|e| {
+                format!("Failed to launch pkexec ({e}). Run the command with sudo in a system terminal.")
+            })
     }
 }
 

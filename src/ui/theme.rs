@@ -108,38 +108,60 @@ impl FluentPalette {
     }
 }
 
-/// Loads native Windows system fonts (Segoe UI and Cascadia Mono / Consolas)
+/// Loads native system UI & monospace fonts on Windows, macOS, and Linux.
 pub fn setup_native_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
 
     let ui_font_candidates = [
+        // Windows
         r"C:\Windows\Fonts\segoeui.ttf",
         r"C:\Windows\Fonts\arial.ttf",
+        // macOS
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/Library/Fonts/Arial.ttf",
+        // Linux
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     ];
     for path in ui_font_candidates {
         if let Ok(bytes) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert("win_ui".to_owned(), Arc::new(egui::FontData::from_owned(bytes)));
+            fonts.font_data.insert(
+                "sys_ui".to_owned(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
             if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-                fam.insert(0, "win_ui".to_owned());
+                fam.insert(0, "sys_ui".to_owned());
             }
             break;
         }
     }
 
     let mono_font_candidates = [
+        // Windows
         r"C:\Windows\Fonts\CascadiaMono.ttf",
         r"C:\Windows\Fonts\consola.ttf",
+        // macOS
+        "/System/Library/Fonts/Supplemental/Courier New.ttf",
+        "/Library/Fonts/SFMono-Regular.otf",
+        // Linux
+        "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
     ];
     for path in mono_font_candidates {
         if let Ok(bytes) = std::fs::read(path) {
             fonts.font_data.insert(
-                "win_mono".to_owned(),
+                "sys_mono".to_owned(),
                 Arc::new(egui::FontData::from_owned(bytes)),
             );
             if let Some(fam) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
-                fam.insert(0, "win_mono".to_owned());
+                fam.insert(0, "sys_mono".to_owned());
             }
             break;
         }
@@ -230,6 +252,184 @@ pub fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
         .show(ui, |ui| {
             ui.label(egui::RichText::new(text).color(fg).strong().size(11.0));
         });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BannerActionStyle {
+    Normal,
+    Primary,
+    Danger,
+}
+
+pub struct BannerAction<'a> {
+    pub label: &'a str,
+    pub style: BannerActionStyle,
+    pub tooltip: Option<&'a str>,
+}
+
+impl<'a> BannerAction<'a> {
+    pub fn normal(label: &'a str) -> Self {
+        Self {
+            label,
+            style: BannerActionStyle::Normal,
+            tooltip: None,
+        }
+    }
+
+    pub fn primary(label: &'a str) -> Self {
+        Self {
+            label,
+            style: BannerActionStyle::Primary,
+            tooltip: None,
+        }
+    }
+
+    pub fn danger(label: &'a str) -> Self {
+        Self {
+            label,
+            style: BannerActionStyle::Danger,
+            tooltip: None,
+        }
+    }
+}
+
+fn render_banner_button(ui: &mut egui::Ui, act: &BannerAction<'_>, p: &FluentPalette) -> bool {
+    let btn = match act.style {
+        BannerActionStyle::Normal => egui::Button::new(act.label),
+        BannerActionStyle::Primary => primary_button(act.label, p),
+        BannerActionStyle::Danger => egui::Button::new(
+            egui::RichText::new(act.label).color(p.danger).strong(),
+        )
+        .fill(p.danger_bg)
+        .stroke(Stroke::new(1.0_f32, p.danger))
+        .corner_radius(CornerRadius::same(6)),
+    };
+    let resp = ui.add(btn);
+    if let Some(tip) = act.tooltip {
+        resp.on_hover_text(tip).clicked()
+    } else {
+        resp.clicked()
+    }
+}
+
+fn render_badge_and_wrapped_msg(
+    ui: &mut egui::Ui,
+    max_w: f32,
+    badge_info: Option<(&str, Color32, Color32)>,
+    message: &str,
+    message_color: Color32,
+) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(max_w, 0.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_max_width(max_w);
+            if let Some((b_txt, b_fg, b_bg)) = badge_info {
+                badge(ui, b_txt, b_fg, b_bg);
+            }
+            let text_w = ui.available_width().max(60.0);
+            ui.vertical(|ui| {
+                ui.set_max_width(text_w);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(message)
+                            .color(message_color)
+                            .size(12.0)
+                            .strong(),
+                    )
+                    .wrap(),
+                );
+            });
+        },
+    );
+}
+
+/// Shared DRY responsive banner with optional badge, cleanly wrapped text, and overflow-safe action buttons.
+/// Returns the 0-based index of the clicked action button, if any.
+#[allow(clippy::too_many_arguments)]
+pub fn fluent_action_banner(
+    ui: &mut egui::Ui,
+    bg: Color32,
+    border: Color32,
+    badge_info: Option<(&str, Color32, Color32)>,
+    message: &str,
+    message_color: Color32,
+    actions: &[BannerAction<'_>],
+    p: &FluentPalette,
+) -> Option<usize> {
+    let mut clicked = None;
+    let avail_w = ui.available_width().max(140.0);
+
+    Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(1.0_f32, border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            let inner_w = (avail_w - 24.0).max(110.0);
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
+
+            let mut buttons_w = 0.0_f32;
+            for (i, act) in actions.iter().enumerate() {
+                let gal = ui.fonts_mut(|f| {
+                    f.layout_no_wrap(
+                        act.label.to_string(),
+                        egui::FontId::proportional(13.0),
+                        p.text_primary,
+                    )
+                });
+                buttons_w += gal.size().x + ui.spacing().button_padding.x * 2.0 + 6.0;
+                if i > 0 {
+                    buttons_w += ui.spacing().item_spacing.x;
+                }
+            }
+            let badge_w = badge_info
+                .map(|(txt, _, _)| {
+                    let gal = ui.fonts_mut(|f| {
+                        f.layout_no_wrap(
+                            txt.to_string(),
+                            egui::FontId::proportional(11.0),
+                            p.text_primary,
+                        )
+                    });
+                    gal.size().x + 22.0
+                })
+                .unwrap_or(0.0);
+
+            let text_space = inner_w - buttons_w - badge_w - 18.0;
+            if actions.is_empty() || text_space >= 210.0 {
+                let left_w = if actions.is_empty() {
+                    inner_w
+                } else {
+                    (inner_w - buttons_w - 10.0).max(160.0)
+                };
+                ui.horizontal(|ui| {
+                    render_badge_and_wrapped_msg(ui, left_w, badge_info, message, message_color);
+                    if !actions.is_empty() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            for (idx, act) in actions.iter().enumerate().rev() {
+                                if render_banner_button(ui, act, p) {
+                                    clicked = Some(idx);
+                                }
+                            }
+                        });
+                    }
+                });
+            } else {
+                render_badge_and_wrapped_msg(ui, inner_w, badge_info, message, message_color);
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (idx, act) in actions.iter().enumerate() {
+                        if render_banner_button(ui, act, p) {
+                            clicked = Some(idx);
+                        }
+                    }
+                });
+            }
+        });
+
+    clicked
 }
 
 pub fn fluent_toggle(ui: &mut egui::Ui, on: &mut bool, p: &FluentPalette) -> egui::Response {
@@ -574,7 +774,7 @@ pub fn fluent_tristate_checkbox(
     inner.inner
 }
 
-/// Windows 11 Fluent Design 2 rounded-square checkbox with theme accent color
+/// Atomic Windows 11 Fluent Design 2 rounded-square checkbox (wraps cleanly inside `horizontal_wrapped`).
 pub fn fluent_checkbox(
     ui: &mut egui::Ui,
     checked: &mut bool,
@@ -583,72 +783,79 @@ pub fn fluent_checkbox(
 ) -> egui::Response {
     let widget_text: egui::WidgetText = text.into();
     let has_label = !widget_text.text().is_empty();
+    let galley = if has_label {
+        Some(widget_text.into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        ))
+    } else {
+        None
+    };
 
-    let inner = ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 7.0;
-        let (rect, mut box_resp) =
-            ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::click());
+    let desired = match &galley {
+        Some(g) => Vec2::new(18.0 + 7.0 + g.size().x, g.size().y.max(18.0)),
+        None => Vec2::splat(18.0),
+    };
 
-        let mut hovered = box_resp.hovered();
-        let mut clicked = box_resp.clicked();
+    let (full_rect, mut resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    if resp.clicked() {
+        *checked = !*checked;
+        resp.mark_changed();
+    }
+    let hovered = resp.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
 
-        if has_label {
-            let lbl_resp = ui.add(
-                egui::Label::new(widget_text)
-                    .selectable(false)
-                    .sense(egui::Sense::click()),
-            );
-            hovered |= lbl_resp.hovered();
-            clicked |= lbl_resp.clicked();
-            box_resp = box_resp.union(lbl_resp);
-        }
-
-        if clicked {
-            *checked = !*checked;
-            box_resp.mark_changed();
-        }
-        if hovered {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-
-        if ui.is_rect_visible(rect) {
-            let radius = CornerRadius::same(4);
-            if *checked {
-                ui.painter().rect_filled(rect, radius, p.accent);
-                if hovered {
-                    ui.painter().rect_stroke(
-                        rect,
-                        radius,
-                        Stroke::new(1.0_f32, p.text_primary),
-                        StrokeKind::Outside,
-                    );
-                }
-                let c = rect.center();
-                let check_stroke = Stroke::new(2.0_f32, p.accent_text);
-                ui.painter().line_segment(
-                    [egui::pos2(c.x - 4.2, c.y + 0.3), egui::pos2(c.x - 1.1, c.y + 3.4)],
-                    check_stroke,
-                );
-                ui.painter().line_segment(
-                    [egui::pos2(c.x - 1.1, c.y + 3.4), egui::pos2(c.x + 4.4, c.y - 3.1)],
-                    check_stroke,
-                );
-            } else {
-                ui.painter().rect_filled(rect, radius, p.control_bg);
-                let border_col = if hovered { p.accent } else { p.control_border };
+    if ui.is_rect_visible(full_rect) {
+        let box_rect = egui::Rect::from_center_size(
+            egui::pos2(full_rect.left() + 9.0, full_rect.center().y),
+            Vec2::splat(18.0),
+        );
+        let radius = CornerRadius::same(4);
+        if *checked {
+            ui.painter().rect_filled(box_rect, radius, p.accent);
+            if hovered {
                 ui.painter().rect_stroke(
-                    rect,
+                    box_rect,
                     radius,
-                    Stroke::new(1.5_f32, border_col),
-                    StrokeKind::Inside,
+                    Stroke::new(1.0_f32, p.text_primary),
+                    StrokeKind::Outside,
                 );
             }
+            let c = box_rect.center();
+            let check_stroke = Stroke::new(2.0_f32, p.accent_text);
+            ui.painter().line_segment(
+                [egui::pos2(c.x - 4.2, c.y + 0.3), egui::pos2(c.x - 1.1, c.y + 3.4)],
+                check_stroke,
+            );
+            ui.painter().line_segment(
+                [egui::pos2(c.x - 1.1, c.y + 3.4), egui::pos2(c.x + 4.4, c.y - 3.1)],
+                check_stroke,
+            );
+        } else {
+            ui.painter().rect_filled(box_rect, radius, p.control_bg);
+            let border_col = if hovered { p.accent } else { p.control_border };
+            ui.painter().rect_stroke(
+                box_rect,
+                radius,
+                Stroke::new(1.5_f32, border_col),
+                StrokeKind::Inside,
+            );
         }
 
-        box_resp
-    });
+        if let Some(g) = galley {
+            let text_pos = egui::pos2(
+                box_rect.right() + 7.0,
+                full_rect.center().y - g.size().y * 0.5,
+            );
+            ui.painter().galley(text_pos, g, p.text_primary);
+        }
+    }
 
-    inner.inner
+    resp
 }
 
 /// Crisp vector-painted clear icon button for search inputs (zero font glyph issues)

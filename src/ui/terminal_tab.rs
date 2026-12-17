@@ -247,42 +247,25 @@ impl AiPatchApp {
                 self.config.command_timeout_secs,
                 warn.elapsed_secs
             );
-            egui::Frame::new()
-                .fill(p.warning_bg)
-                .stroke(Stroke::new(1.0_f32, p.warning))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    // Render action buttons on the right first so the wrapped text can never overlap them
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Keep Waiting").clicked() {
-                            self.terminal_timeout_warning = None;
-                        }
-                        let stop_btn = egui::Button::new(
-                            RichText::new("Stop Process").color(p.danger).strong(),
-                        )
-                        .fill(p.danger_bg)
-                        .stroke(Stroke::new(1.0_f32, p.danger))
-                        .corner_radius(CornerRadius::same(6));
-                        if ui.add(stop_btn).clicked() {
-                            self.cancel_active_execution();
-                        }
-                        ui.add_space(6.0);
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            theme::badge(ui, "LONG RUNNING", p.warning, p.card_bg);
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&warn_msg)
-                                        .color(p.text_primary)
-                                        .size(12.0)
-                                        .strong(),
-                                )
-                                .wrap(),
-                            );
-                        });
-                    });
-                });
+            if let Some(clicked) = theme::fluent_action_banner(
+                ui,
+                p.warning_bg,
+                p.warning,
+                Some(("LONG RUNNING", p.warning, p.card_bg)),
+                &warn_msg,
+                p.text_primary,
+                &[
+                    theme::BannerAction::danger("Stop Process"),
+                    theme::BannerAction::normal("Keep Waiting"),
+                ],
+                p,
+            ) {
+                if clicked == 0 {
+                    self.cancel_active_execution();
+                } else {
+                    self.terminal_timeout_warning = None;
+                }
+            }
         }
 
         if let Some(active) = &self.terminal_active_cmd {
