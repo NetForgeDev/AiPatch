@@ -1086,6 +1086,186 @@ fn same_path_loose(a: &Path, b: &Path) -> bool {
     }
 }
 
+enum VfsFileState {
+    Exists(String),
+    Deleted,
+    Missing,
+}
+
+fn is_descendant_of_deleted_dir(
+    virtual_files: &HashMap<PathBuf, Option<String>>,
+    abs_path: &Path,
+    project_root: &Path,
+) -> bool {
+    for anc in abs_path.ancestors().skip(1) {
+        if !anc.starts_with(project_root) || anc == project_root {
+            break;
+        }
+        match virtual_files.get(anc) {
+            Some(None) => return true,
+            Some(Some(_)) => return false,
+            None => {}
+        }
+    }
+    false
+}
+
+fn has_virtual_children(
+    virtual_files: &HashMap<PathBuf, Option<String>>,
+    dir_abs: &Path,
+) -> bool {
+    virtual_files
+        .iter()
+        .any(|(k, v)| v.is_some() && k != dir_abs && k.starts_with(dir_abs))
+}
+
+fn vfs_read_file_text(
+    virtual_files: &HashMap<PathBuf, Option<String>>,
+    abs_path: &Path,
+    project_root: &Path,
+) -> Result<VfsFileState, String> {
+    if let Some(entry) = virtual_files.get(abs_path) {
+        return Ok(match entry {
+            Some(txt) => VfsFileState::Exists(txt.clone()),
+            None => VfsFileState::Deleted,
+        });
+    }
+    if is_descendant_of_deleted_dir(virtual_files, abs_path, project_root) {
+        return Ok(VfsFileState::Deleted);
+    }
+    if !abs_path.exists() {
+        return Ok(VfsFileState::Missing);
+    }
+    match fs::read_to_string(abs_path) {
+        Ok(s) => Ok(VfsFileState::Exists(s)),
+        Err(e) => Err(format!("Cannot read file: {e}")),
+    }
+}
+
+/// Collects UTF-8 text files under a directory on disk without exceeding safety limits.
+fn collect_disk_text_files(
+    dir: &Path,
+    out: &mut Vec<(PathBuf, String)>,
+    limit: usize,
+) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_dir() {
+            collect_disk_text_files(&path, out, limit);
+        } else if ft.is_file() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.len() <= 2 * 1024 * 1024 {
+                    if let Ok(txt) = fs::read_to_string(&path) {
+                        out.push((path, txt));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn remap_dir_in_vfs(
+    from_abs: &Path,
+    to_abs: &Path,
+    virtual_files: &mut HashMap<PathBuf, Option<String>>,
+) {
+    const MAX_VFS_DIR_FILES: usize = 2_000;
+
+    let mut disk_files = Vec::new();
+    if from_abs.is_dir() && virtual_files.get(from_abs) != Some(&None) {
+        collect_disk_text_files(from_abs, &mut disk_files, MAX_VFS_DIR_FILES);
+    }
+
+    // 1. Remap pre-existing VFS entries under `from_abs` to `to_abs` first
+    let existing_keys: Vec<PathBuf> = virtual_files
+        .keys()
+        .filter(|k| *k != from_abs && k.starts_with(from_abs))
+        .cloned()
+        .collect();
+    let mut handled_sources = std::collections::HashSet::with_capacity(existing_keys.len());
+    for old_key in existing_keys {
+        handled_sources.insert(old_key.clone());
+        if let Some(val) = virtual_files.insert(old_key.clone(), None) {
+            if let Ok(rel) = old_key.strip_prefix(from_abs) {
+                let new_key = to_abs.join(rel);
+                virtual_files.insert(new_key, val);
+            }
+        }
+    }
+
+    // 2. Snapshot untouched disk text files under `from_abs` into `to_abs`
+    for (old_file, txt) in disk_files {
+        if handled_sources.contains(&old_file) {
+            continue;
+        }
+        if let Ok(rel) = old_file.strip_prefix(from_abs) {
+            let new_file = to_abs.join(rel);
+            virtual_files.insert(old_file, None);
+            virtual_files.insert(new_file, Some(txt));
+        }
+    }
+
+    virtual_files.insert(from_abs.to_path_buf(), None);
+}
+
+fn copy_dir_in_vfs(
+    from_abs: &Path,
+    to_abs: &Path,
+    virtual_files: &mut HashMap<PathBuf, Option<String>>,
+) {
+    const MAX_VFS_DIR_FILES: usize = 2_000;
+
+    if from_abs.is_dir() && virtual_files.get(from_abs) != Some(&None) {
+        let mut disk_files = Vec::new();
+        collect_disk_text_files(from_abs, &mut disk_files, MAX_VFS_DIR_FILES);
+        for (src_file, txt) in disk_files {
+            if virtual_files.get(&src_file) == Some(&None) {
+                continue;
+            }
+            if let Ok(rel) = src_file.strip_prefix(from_abs) {
+                let dst_file = to_abs.join(rel);
+                virtual_files.entry(dst_file).or_insert(Some(txt));
+            }
+        }
+    }
+
+    let existing_entries: Vec<(PathBuf, Option<String>)> = virtual_files
+        .iter()
+        .filter(|(k, _)| *k != from_abs && k.starts_with(from_abs))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (src_key, val) in existing_entries {
+        if let Ok(rel) = src_key.strip_prefix(from_abs) {
+            virtual_files.insert(to_abs.join(rel), val);
+        }
+    }
+}
+
+fn mark_dir_deleted_in_vfs(
+    dir_abs: &Path,
+    virtual_files: &mut HashMap<PathBuf, Option<String>>,
+) {
+    let keys: Vec<PathBuf> = virtual_files
+        .keys()
+        .filter(|k| *k == dir_abs || k.starts_with(dir_abs))
+        .cloned()
+        .collect();
+    for k in keys {
+        virtual_files.insert(k, None);
+    }
+    virtual_files.insert(dir_abs.to_path_buf(), None);
+}
+
 fn preview_new(
     rel_path: &str,
     content: &str,
@@ -1104,19 +1284,11 @@ fn preview_new(
             action: None,
         },
         Ok(abs_path) => {
-            let (exists, old_text) = match virtual_files.get(&abs_path) {
-                Some(Some(cached)) => (true, cached.clone()),
-                Some(None) => (false, String::new()),
-                None => {
-                    let ex = abs_path.exists();
-                    let txt = if ex {
-                        fs::read_to_string(&abs_path).unwrap_or_default()
-                    } else {
-                        String::new()
-                    };
-                    (ex, txt)
-                }
-            };
+            let (exists, old_text) =
+                match vfs_read_file_text(virtual_files, &abs_path, project_root) {
+                    Ok(VfsFileState::Exists(txt)) => (true, txt),
+                    _ => (false, String::new()),
+                };
 
             let old_lf = old_text.replace("\r\n", "\n");
             let expanded_lf = match expand_from_directives(
@@ -1199,35 +1371,49 @@ fn preview_edit(
         }
     };
 
-    let raw_old = match virtual_files.get(&abs_path) {
-        Some(Some(cached)) => cached.clone(),
-        Some(None) => {
+    let raw_old = match vfs_read_file_text(virtual_files, &abs_path, project_root) {
+        Ok(VfsFileState::Exists(s)) => s,
+        Ok(VfsFileState::Deleted) => {
             return OpPreview {
                 badge: "EDIT",
                 title: rel_path.into(),
                 status: OpStatus::Error(
-                    "File was deleted by an earlier operation in this patch.".into(),
+                    "File (or its parent folder) was moved or deleted by an earlier operation in this patch."
+                        .into(),
                 ),
+                danger_warning: None,
                 added_lines: 0,
                 removed_lines: 0,
-                danger_warning: None, diff_lines: vec![],
+                diff_lines: vec![],
                 action: None,
             }
         }
-        None => match fs::read_to_string(&abs_path) {
-            Ok(s) => s,
-            Err(e) => {
-                return OpPreview {
-                    badge: "EDIT",
-                    title: rel_path.into(),
-                    status: OpStatus::Error(format!("Cannot read file: {e}")),
-                    added_lines: 0,
-                    removed_lines: 0,
-                    danger_warning: None, diff_lines: vec![],
-                    action: None,
-                }
+        Ok(VfsFileState::Missing) => {
+            return OpPreview {
+                badge: "EDIT",
+                title: rel_path.into(),
+                status: OpStatus::Error(format!(
+                    "Cannot read file '{rel_path}': file does not exist."
+                )),
+                danger_warning: None,
+                added_lines: 0,
+                removed_lines: 0,
+                diff_lines: vec![],
+                action: None,
             }
-        },
+        }
+        Err(e) => {
+            return OpPreview {
+                badge: "EDIT",
+                title: rel_path.into(),
+                status: OpStatus::Error(e),
+                danger_warning: None,
+                added_lines: 0,
+                removed_lines: 0,
+                diff_lines: vec![],
+                action: None,
+            }
+        }
     };
 
     let was_crlf = cfg.preserve_line_endings && raw_old.contains("\r\n");
@@ -1336,24 +1522,34 @@ fn preview_delete(
             action: None,
         },
         Ok(abs_path) => {
+            let has_v_children = has_virtual_children(virtual_files, &abs_path);
             let exists = match virtual_files.get(&abs_path) {
                 Some(Some(_)) => true,
-                Some(None) => false,
-                None => abs_path.exists(),
+                Some(None) => has_v_children,
+                None => {
+                    has_v_children
+                        || (!is_descendant_of_deleted_dir(virtual_files, &abs_path, project_root)
+                            && abs_path.exists())
+                }
             };
             if !exists {
                 return OpPreview {
                     badge: "DEL",
                     title: rel_path.into(),
                     status: OpStatus::Error("Target file/folder does not exist.".into()),
+                    danger_warning: None,
                     added_lines: 0,
                     removed_lines: 0,
-                    danger_warning: None, diff_lines: vec![],
+                    diff_lines: vec![],
                     action: None,
                 };
             }
-            let is_dir = abs_path.is_dir();
-            virtual_files.insert(abs_path.clone(), None);
+            let is_dir = abs_path.is_dir() || has_v_children;
+            if is_dir {
+                mark_dir_deleted_in_vfs(&abs_path, virtual_files);
+            } else {
+                virtual_files.insert(abs_path.clone(), None);
+            }
 
             OpPreview {
                 badge: "DEL",
@@ -1426,44 +1622,80 @@ fn preview_move(
         }
     };
 
-    let cached_content = match virtual_files.get(&from_abs) {
-        Some(Some(txt)) => Some(txt.clone()),
+    let has_v_children = has_virtual_children(virtual_files, &from_abs);
+    let (is_dir, cached_content) = match virtual_files.get(&from_abs) {
+        Some(Some(txt)) => (false, Some(txt.clone())),
+        Some(None) if has_v_children => (true, None),
         Some(None) => {
             return OpPreview {
                 badge: "MOV",
                 title,
                 status: OpStatus::Error(format!(
-                    "Source '{from}' was deleted by an earlier operation."
+                    "Source '{from}' was moved or deleted by an earlier operation."
                 )),
+                danger_warning: None,
                 added_lines: 0,
                 removed_lines: 0,
-                danger_warning: None, diff_lines: vec![],
+                diff_lines: vec![],
                 action: None,
             }
         }
         None => {
-            if !from_abs.exists() {
+            if is_descendant_of_deleted_dir(virtual_files, &from_abs, project_root) {
+                return OpPreview {
+                    badge: "MOV",
+                    title,
+                    status: OpStatus::Error(format!(
+                        "Source '{from}' was moved or deleted by an earlier operation."
+                    )),
+                    danger_warning: None,
+                    added_lines: 0,
+                    removed_lines: 0,
+                    diff_lines: vec![],
+                    action: None,
+                };
+            }
+            if !from_abs.exists() && !has_v_children {
                 return OpPreview {
                     badge: "MOV",
                     title,
                     status: OpStatus::Error(format!("Source '{from}' does not exist.")),
+                    danger_warning: None,
                     added_lines: 0,
                     removed_lines: 0,
-                    danger_warning: None, diff_lines: vec![],
+                    diff_lines: vec![],
                     action: None,
                 };
             }
-            if from_abs.is_file() {
-                fs::read_to_string(&from_abs).ok()
+            if from_abs.is_dir() || has_v_children {
+                (true, None)
             } else {
-                None
+                (false, fs::read_to_string(&from_abs).ok())
             }
         }
     };
 
-    virtual_files.insert(from_abs.clone(), None);
-    if let Some(txt) = cached_content {
-        virtual_files.insert(to_abs.clone(), Some(txt));
+    if is_dir {
+        if to_abs != from_abs && to_abs.starts_with(&from_abs) {
+            return OpPreview {
+                badge: "MOV",
+                title,
+                status: OpStatus::Error(format!(
+                    "Cannot move directory '{from}' inside itself ('{to}')."
+                )),
+                danger_warning: None,
+                added_lines: 0,
+                removed_lines: 0,
+                diff_lines: vec![],
+                action: None,
+            };
+        }
+        remap_dir_in_vfs(&from_abs, &to_abs, virtual_files);
+    } else {
+        virtual_files.insert(from_abs.clone(), None);
+        if let Some(txt) = cached_content {
+            virtual_files.insert(to_abs.clone(), Some(txt));
+        }
     }
 
     OpPreview {
@@ -1527,37 +1759,55 @@ fn preview_copy(
     };
 
     // Check source availability (virtual overlay first, then disk)
-    let source_text = match virtual_files.get(&from_abs) {
-        Some(Some(txt)) => Some(txt.clone()),
+    let has_v_children = has_virtual_children(virtual_files, &from_abs);
+    let (is_dir_src, source_text) = match virtual_files.get(&from_abs) {
+        Some(Some(txt)) => (false, Some(txt.clone())),
+        Some(None) if has_v_children => (true, None),
         Some(None) => {
             return OpPreview {
                 badge: "CPY",
                 title,
                 status: OpStatus::Error(format!(
-                    "Source '{from}' was deleted by an earlier operation."
+                    "Source '{from}' was moved or deleted by an earlier operation."
                 )),
+                danger_warning: None,
                 added_lines: 0,
                 removed_lines: 0,
-                danger_warning: None, diff_lines: vec![],
+                diff_lines: vec![],
                 action: None,
             }
         }
         None => {
-            if !from_abs.exists() {
+            if is_descendant_of_deleted_dir(virtual_files, &from_abs, project_root) {
+                return OpPreview {
+                    badge: "CPY",
+                    title,
+                    status: OpStatus::Error(format!(
+                        "Source '{from}' was moved or deleted by an earlier operation."
+                    )),
+                    danger_warning: None,
+                    added_lines: 0,
+                    removed_lines: 0,
+                    diff_lines: vec![],
+                    action: None,
+                };
+            }
+            if !from_abs.exists() && !has_v_children {
                 return OpPreview {
                     badge: "CPY",
                     title,
                     status: OpStatus::Error(format!("Source '{from}' does not exist.")),
+                    danger_warning: None,
                     added_lines: 0,
                     removed_lines: 0,
-                    danger_warning: None, diff_lines: vec![],
+                    diff_lines: vec![],
                     action: None,
                 };
             }
-            if from_abs.is_file() {
-                fs::read_to_string(&from_abs).ok()
+            if from_abs.is_dir() || has_v_children {
+                (true, None)
             } else {
-                None
+                (false, fs::read_to_string(&from_abs).ok())
             }
         }
     };
@@ -1571,25 +1821,30 @@ fn preview_copy(
                 status: OpStatus::Error(format!(
                     "Cannot extract line slice from directory or non-UTF8 file '{from}'."
                 )),
+                danger_warning: None,
                 added_lines: 0,
                 removed_lines: 0,
-                danger_warning: None, diff_lines: vec![],
+                diff_lines: vec![],
                 action: None,
             };
+        }
+        if is_dir_src {
+            copy_dir_in_vfs(&from_abs, &to_abs, virtual_files);
         }
         return OpPreview {
             badge: "CPY",
             title,
             status: OpStatus::Ready {
-                note: if from_abs.is_dir() {
+                note: if is_dir_src {
                     "Will copy directory".into()
                 } else {
                     "Will copy binary file".into()
                 },
             },
+            danger_warning: None,
             added_lines: 0,
             removed_lines: 0,
-            danger_warning: None, diff_lines: vec![],
+            diff_lines: vec![],
             action: Some(PlannedAction::CopyPath {
                 from_rel: from.into(),
                 to_rel: to.into(),
@@ -2115,14 +2370,14 @@ fn preview_pack_request(
             }
         };
 
-        let content = match virtual_files.get(&abs) {
-            Some(Some(cached)) => cached.clone(),
-            Some(None) => {
+        let content = match vfs_read_file_text(virtual_files, &abs, project_root) {
+            Ok(VfsFileState::Exists(s)) => s,
+            Ok(VfsFileState::Deleted) => {
                 return OpPreview {
                     badge: "PACK",
                     title,
                     status: OpStatus::Error(format!(
-                        "Requested file '{}' was deleted by an earlier operation in this patch.",
+                        "Requested file '{}' was moved or deleted by an earlier operation in this patch.",
                         item.path
                     )),
                     danger_warning: None,
@@ -2132,24 +2387,33 @@ fn preview_pack_request(
                     action: None,
                 }
             }
-            None => match fs::read_to_string(&abs) {
-                Ok(s) => s,
-                Err(e) => {
-                    return OpPreview {
-                        badge: "PACK",
-                        title,
-                        status: OpStatus::Error(format!(
-                            "Cannot read requested file '{}': {e}",
-                            item.path
-                        )),
-                        danger_warning: None,
-                        added_lines: 0,
-                        removed_lines: 0,
-                        diff_lines: vec![],
-                        action: None,
-                    }
+            Ok(VfsFileState::Missing) => {
+                return OpPreview {
+                    badge: "PACK",
+                    title,
+                    status: OpStatus::Error(format!(
+                        "Cannot read requested file '{}': file does not exist.",
+                        item.path
+                    )),
+                    danger_warning: None,
+                    added_lines: 0,
+                    removed_lines: 0,
+                    diff_lines: vec![],
+                    action: None,
                 }
-            },
+            }
+            Err(e) => {
+                return OpPreview {
+                    badge: "PACK",
+                    title,
+                    status: OpStatus::Error(e),
+                    danger_warning: None,
+                    added_lines: 0,
+                    removed_lines: 0,
+                    diff_lines: vec![],
+                    action: None,
+                }
+            }
         };
 
         let total_lines = content.lines().count();
@@ -2284,16 +2548,19 @@ fn expand_from_directives(
                         ));
                     }
                 } else {
-                    match virtual_files.get(&src_abs) {
-                        Some(Some(cached)) => cached.replace("\r\n", "\n"),
-                        Some(None) => {
+                    match vfs_read_file_text(virtual_files, &src_abs, project_root) {
+                        Ok(VfsFileState::Exists(txt)) => txt.replace("\r\n", "\n"),
+                        Ok(VfsFileState::Deleted) => {
                             return Err(format!(
-                                "@@FROM source '{src_rel_norm}' was deleted by an earlier operation."
+                                "@@FROM source '{src_rel_norm}' was moved or deleted by an earlier operation."
                             ))
                         }
-                        None => fs::read_to_string(&src_abs)
-                            .map_err(|e| format!("@@FROM cannot read '{src_rel_norm}': {e}"))?
-                            .replace("\r\n", "\n"),
+                        Ok(VfsFileState::Missing) => {
+                            return Err(format!(
+                                "@@FROM source '{src_rel_norm}' does not exist."
+                            ))
+                        }
+                        Err(e) => return Err(format!("@@FROM cannot read '{src_rel_norm}': {e}")),
                     }
                 };
                 (content_lf, range, src_rel_norm)
@@ -4600,6 +4867,64 @@ brand new
         );
         assert!(ctx.contains("avoid @@LINE"), "Ctx:\n{ctx}");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn move_directory_remaps_children_in_vfs_for_subsequent_edits_and_undo() {
+        let dir = temp_test_dir("mov_dir_vfs");
+        fs::create_dir_all(dir.join("src/dir/nested")).unwrap();
+        fs::write(dir.join("src/dir/file.rs"), "pub fn v() -> u32 { 1 }\n").unwrap();
+        fs::write(dir.join("src/dir/nested/keep.rs"), "pub const K: u32 = 7;\n").unwrap();
+
+        let patch = [
+            "@@MOV src/dir -> sub/src/dir",
+            "@@EDIT sub/src/dir/file.rs",
+            "@@SUB -> u32 { 1 } @@> -> u32 { 2 }",
+            "@@END",
+        ]
+        .join("\n");
+
+        let doc = parse_patch(&patch, true).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.storage_location = crate::config::StorageLocation::SystemAppData;
+
+        let plan = build_plan(&doc, &dir, &cfg);
+        assert!(!plan.has_errors, "Errors: {:?}", plan.previews);
+
+        let report = apply_plan(&plan, &patch, &dir, &cfg).unwrap();
+        assert!(!dir.join("src/dir").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("sub/src/dir/file.rs")).unwrap(),
+            "pub fn v() -> u32 { 2 }\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("sub/src/dir/nested/keep.rs")).unwrap(),
+            "pub const K: u32 = 7;\n"
+        );
+
+        // Undo must restore the original directory and remove the moved subtree cleanly
+        let snap = report.backup.expect("backup should exist");
+        backup::restore_snapshot(&snap).unwrap();
+        assert!(!dir.join("sub/src/dir").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("src/dir/file.rs")).unwrap(),
+            "pub fn v() -> u32 { 1 }\n"
+        );
+
+        // Editing the old path after moving the parent directory must fail cleanly in VFS
+        let bad_after_undo = [
+            "@@MOV src/dir -> other/dir",
+            "@@EDIT src/dir/file.rs",
+            "@@SUB 1 @@> 2",
+            "@@END",
+        ]
+        .join("\n");
+        let bad_doc = parse_patch(&bad_after_undo, true).unwrap();
+        let bad_plan = build_plan(&bad_doc, &dir, &cfg);
+        assert!(bad_plan.has_errors);
+
+        let _ = fs::remove_dir_all(&snap.dir);
         let _ = fs::remove_dir_all(&dir);
     }
 }
