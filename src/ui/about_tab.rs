@@ -12,9 +12,16 @@ impl AiPatchApp {
         p: &FluentPalette,
     ) {
         ui.label(RichText::new("About & Software Updates").size(20.0).strong());
-        ui.add_space(10.0);
 
         egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Frame::new()
+                .inner_margin(Margin {
+                    left: 2,
+                    right: 14,
+                    top: 4,
+                    bottom: 16,
+                })
+                .show(ui, |ui| {
             // Application overview card
             theme::fluent_card(p).show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -302,6 +309,7 @@ impl AiPatchApp {
                     ui.add_space(3.0);
                 }
             });
+                });
         });
     }
 }

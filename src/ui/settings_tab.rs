@@ -29,8 +29,6 @@ impl AiPatchApp {
                 }
             });
         });
-        ui.add_space(8.0);
-
         let mut changed = false;
         let mut pending_migration: Option<StorageLocation> = None;
 
@@ -39,8 +37,8 @@ impl AiPatchApp {
                 .inner_margin(Margin {
                     left: 2,
                     right: 14,
-                    top: 0,
-                    bottom: 8,
+                    top: 4,
+                    bottom: 16,
                 })
                 .show(ui, |ui| {
                     // 1. Appearance & Accent Theme
@@ -347,7 +345,7 @@ impl AiPatchApp {
                             "Command Timeout Threshold",
                             "Notify you (or auto-stop if enabled below) when a @@RUN or Terminal command runs longer than this.",
                             &mut self.config.command_timeout_secs,
-                            10..=600,
+                            10..=1800,
                             Some(10.0),
                             "sec",
                             p,

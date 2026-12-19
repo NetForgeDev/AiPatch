@@ -2771,8 +2771,35 @@ pub fn merge_fixes_into_document(
                     && target.failing_block_idx.is_some_and(|bi| bi < old_blocks.len())
                 {
                     let bi = target.failing_block_idx.unwrap();
-                    old_blocks[bi] = new_blocks.into_iter().next().unwrap();
-                    format!("Block #{} in '{path}'", bi + 1)
+                    let incoming = new_blocks.into_iter().next().unwrap();
+                    // If the incoming fix targets the same anchor as another existing block
+                    // (e.g., AI consolidated Block #1 + #2 into one block), drop the duplicate sibling
+                    // instead of inserting the same anchor twice.
+                    let dup_indices: Vec<usize> = old_blocks
+                        .iter()
+                        .enumerate()
+                        .filter(|(idx, b)| *idx != bi && edit_targets_overlap(&b.target, &incoming.target))
+                        .map(|(idx, _)| idx)
+                        .collect();
+                    if !dup_indices.is_empty() {
+                        let first_slot = *dup_indices.first().unwrap();
+                        let replace_at = first_slot.min(bi);
+                        old_blocks[replace_at] = incoming;
+                        let mut to_remove: Vec<usize> = dup_indices
+                            .into_iter()
+                            .chain(std::iter::once(bi))
+                            .filter(|&i| i != replace_at)
+                            .collect();
+                        to_remove.sort_unstable_by(|a, b| b.cmp(a));
+                        to_remove.dedup();
+                        for rm in to_remove {
+                            old_blocks.remove(rm);
+                        }
+                        format!("consolidated Block #{} in '{path}'", replace_at + 1)
+                    } else {
+                        old_blocks[bi] = incoming;
+                        format!("Block #{} in '{path}'", bi + 1)
+                    }
                 } else {
                     *old_blocks = new_blocks;
                     format!("'{path}'")
@@ -2863,6 +2890,51 @@ pub fn merge_fix_into_document(
     };
     let (doc, _, msg) = merge_fixes_into_document(base, &[target], fix_doc)?;
     Ok((doc, msg))
+}
+
+fn normalize_anchor_text(s: &str) -> String {
+    s.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Detects when two edit blocks target the exact same anchor (or overlapping line ranges)
+/// so Fix Mode consolidates them cleanly instead of duplicating insertions.
+fn edit_targets_overlap(a: &EditTarget, b: &EditTarget) -> bool {
+    match (a, b) {
+        (EditTarget::InsertBefore(x), EditTarget::InsertBefore(y))
+        | (EditTarget::InsertAfter(x), EditTarget::InsertAfter(y)) => {
+            normalize_anchor_text(x) == normalize_anchor_text(y)
+        }
+        (
+            EditTarget::Find(FindPattern::Exact(x)),
+            EditTarget::Find(FindPattern::Exact(y)),
+        ) => normalize_anchor_text(x) == normalize_anchor_text(y),
+        (
+            EditTarget::Find(FindPattern::Range { start: s1, end: e1 }),
+            EditTarget::Find(FindPattern::Range { start: s2, end: e2 }),
+        ) => {
+            normalize_anchor_text(s1) == normalize_anchor_text(s2)
+                && normalize_anchor_text(e1) == normalize_anchor_text(e2)
+        }
+        (
+            EditTarget::Sub {
+                old: o1,
+                replace_all: r1,
+            },
+            EditTarget::Sub {
+                old: o2,
+                replace_all: r2,
+            },
+        ) => o1 == o2 && r1 == r2,
+        (
+            EditTarget::LineRange { start: s1, end: e1 },
+            EditTarget::LineRange { start: s2, end: e2 },
+        ) => *s1 <= *e2 && *s2 <= *e1,
+        _ => false,
+    }
 }
 
 /// Formats a compact 1-line-per-block summary of an @@EDIT so AI can see sibling blocks (prevents overlapping @@LINE / duplicate edits)
@@ -4933,5 +5005,58 @@ brand new
 
         let _ = fs::remove_dir_all(&snap.dir);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_fix_consolidates_duplicate_before_anchor_instead_of_duplicating_lines() {
+        let base_patch = [
+            "@@EDIT ui/theme.slint",
+            "@@BEFORE",
+            "export component App {",
+            "@@WITH",
+            "export global Theme {",
+            "@@BEFORE",
+            "missing anchor",
+            "@@WITH",
+            "export global Extra {",
+            "@@SUB foo @@> bar",
+            "@@END",
+        ]
+        .join("\n");
+
+        // AI sends a single @@EDIT block reusing Block #1's @@BEFORE anchor to consolidate #1 + #2
+        let fix_patch = [
+            "@@EDIT ui/theme.slint",
+            "@@BEFORE",
+            "export component App {",
+            "@@WITH",
+            "export global Theme {",
+            "export global Extra {",
+            "@@END",
+        ]
+        .join("\n");
+
+        let base_doc = parser::parse_patch(&base_patch, true).unwrap();
+        let fix_doc = parser::parse_patch(&fix_patch, true).unwrap();
+
+        let (merged, msg) = merge_fix_into_document(&base_doc, 0, Some(1), &fix_doc).unwrap();
+        assert!(msg.contains("consolidated"), "Msg: {msg}");
+
+        match &merged.operations[0] {
+            PatchOp::EditFile { blocks, .. } => {
+                // Consolidated #1 + #2 into a single block while preserving independent Block #3 (@@SUB)
+                assert_eq!(blocks.len(), 2, "Blocks: {:?}", blocks);
+                assert!(blocks[0].replacement.contains("Theme"));
+                assert!(blocks[0].replacement.contains("Extra"));
+                assert_eq!(
+                    blocks[1].target,
+                    EditTarget::Sub {
+                        old: "foo".into(),
+                        replace_all: false,
+                    }
+                );
+            }
+            _ => panic!("Expected EditFile"),
+        }
     }
 }

@@ -376,7 +376,7 @@ impl Default for AppConfig {
             max_download_mb: 100,
             allow_shell_commands: false,
             default_shell: ShellKind::Auto,
-            command_timeout_secs: 120,
+            command_timeout_secs: 300,
             auto_kill_on_timeout: false,
             proxy: ProxyConfig::default(),
 

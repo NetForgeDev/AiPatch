@@ -700,7 +700,6 @@ impl AiPatchApp {
                     });
                 }
             });
-            ui.add_space(8.0);
 
             let q = self.patch_filter.to_lowercase();
 
@@ -709,8 +708,8 @@ impl AiPatchApp {
                     .inner_margin(Margin {
                         left: 2,
                         right: 14,
-                        top: 0,
-                        bottom: 8,
+                        top: 4,
+                        bottom: 16,
                     })
                     .show(ui, |ui| {
                         let mut shown = 0usize;

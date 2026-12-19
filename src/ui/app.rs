@@ -12,7 +12,7 @@ use crate::prompt::MAGIC_PROMPT;
 use crate::ui::theme::{self, FluentPalette};
 use crate::updater::{self, ReleaseInfo, APP_VERSION};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -300,6 +300,7 @@ pub struct AiPatchApp {
     pub(super) terminal_stdin_tx: Option<Sender<String>>,
     pub(super) terminal_stdin_input: String,
     pub(super) terminal_timeout_warning: Option<TimeoutWarningState>,
+    pub(super) terminal_cmd_queue: VecDeque<String>,
     pub(super) terminal_cmd_history: Vec<String>,
     pub(super) terminal_history_cursor: Option<usize>,
     pub(super) terminal_history_draft: String,
@@ -496,6 +497,7 @@ impl AiPatchApp {
             terminal_stdin_tx: None,
             terminal_stdin_input: String::new(),
             terminal_timeout_warning: None,
+            terminal_cmd_queue: VecDeque::new(),
             terminal_cmd_history: Vec::new(),
             terminal_history_cursor: None,
             terminal_history_draft: String::new(),
@@ -1032,8 +1034,10 @@ impl AiPatchApp {
                     self.terminal_stdin_tx = None;
                     self.terminal_timeout_warning = None;
                     self.files_loaded = false;
+                    let mut should_continue = false;
                     match result {
                         Ok(res) => {
+                            should_continue = res.success;
                             let (msg, kind, is_err) = format_command_exit(
                                 res.exit_code,
                                 res.success,
@@ -1050,6 +1054,19 @@ impl AiPatchApp {
                             self.push_terminal_line(format!("[ERROR] {e}"), TerminalLineKind::Error);
                             self.notify(e, true);
                         }
+                    }
+
+                    if should_continue && !self.terminal_cmd_queue.is_empty() {
+                        if let Some(next_cmd) = self.terminal_cmd_queue.pop_front() {
+                            self.start_single_terminal_command(next_cmd, ctx.clone());
+                        }
+                    } else if !self.terminal_cmd_queue.is_empty() {
+                        let skipped = self.terminal_cmd_queue.len();
+                        self.terminal_cmd_queue.clear();
+                        self.push_terminal_line(
+                            format!("[STOPPED] Skipped {skipped} remaining queued command(s)."),
+                            TerminalLineKind::System,
+                        );
                     }
                 }
                 BgEvent::HistoryOpFinished {
@@ -1181,6 +1198,19 @@ impl AiPatchApp {
             return;
         }
         self.record_terminal_history(&command);
+        let cmds = split_terminal_commands(&command);
+        self.terminal_cmd_queue.clear();
+        let mut iter = cmds.into_iter();
+        let Some(first) = iter.next() else {
+            return;
+        };
+        for rest in iter {
+            self.terminal_cmd_queue.push_back(rest);
+        }
+        self.start_single_terminal_command(first, ctx);
+    }
+
+    fn start_single_terminal_command(&mut self, command: String, ctx: egui::Context) {
         let shell = match self.terminal_shell {
             ShellKind::Cmd => CommandShell::Cmd,
             ShellKind::PowerShell | ShellKind::Auto => CommandShell::PowerShell,
@@ -1290,6 +1320,7 @@ impl AiPatchApp {
         if let Some(flag) = &self.terminal_cancel {
             flag.store(true, Ordering::Relaxed);
         }
+        self.terminal_cmd_queue.clear();
     }
 
     pub(super) fn toggle_download_pause(&mut self) {
@@ -3111,6 +3142,51 @@ fn parse_ansi_line(input: &str) -> (String, Vec<TerminalSpan>) {
     (clean, spans)
 }
 
+/// Splits multi-line terminal input into independent sequential commands so each gets its own
+/// `$ cmd` header, live output, and `[OK]/[FAIL]` badge — while keeping block scripts intact.
+fn split_terminal_commands(raw: &str) -> Vec<String> {
+    let normalized = raw.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.len() <= 1 {
+        return lines.into_iter().map(String::from).collect();
+    }
+
+    let looks_like_script = lines.iter().any(|l| {
+        let lc = l.to_lowercase();
+        l.contains('{')
+            || l.contains('}')
+            || l.ends_with('`')
+            || l.ends_with('\\')
+            || l.ends_with('^')
+            || l.ends_with('|')
+            || l.ends_with("&&")
+            || l.ends_with("||")
+            || l.contains("@\"")
+            || l.contains("@'")
+            || l.starts_with('#')
+            || lc.starts_with("if ")
+            || lc.starts_with("for ")
+            || lc.starts_with("foreach ")
+            || lc.starts_with("while ")
+            || lc.starts_with("switch ")
+            || lc.starts_with("try ")
+            || lc.starts_with("catch ")
+            || lc.starts_with("function ")
+            || lc.starts_with("param(")
+            || lc.starts_with("do ")
+    });
+
+    if looks_like_script {
+        vec![normalized.trim().to_string()]
+    } else {
+        lines.into_iter().map(String::from).collect()
+    }
+}
+
 fn format_command_exit(
     exit_code: Option<i32>,
     success: bool,
@@ -3390,8 +3466,16 @@ impl eframe::App for AiPatchApp {
         self.render_confirm_modal(ctx, &p);
         self.render_interactive_modals(ctx, &p);
 
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(p.canvas_bg).inner_margin(Margin::same(18)))
+        egui::CentralPanel::default().frame(
+            egui::Frame::new()
+                .fill(p.canvas_bg)
+                .inner_margin(Margin {
+                    left: 18,
+                    right: 18,
+                    top: 14,
+                    bottom: 0,
+                }),
+        )
             .show(ctx, |ui| match self.active_tab {
                 ActiveTab::Patch => self.render_patch_tab(ui, ctx, &p),
                 ActiveTab::ContextPack => self.render_pack_tab(ui, ctx, &p),

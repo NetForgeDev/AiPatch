@@ -267,7 +267,6 @@ impl AiPatchApp {
                 });
             }
         });
-        ui.add_space(8.0);
 
         let mut copy_patch_text: Option<String> = None;
         let mut reload_patch_text: Option<String> = None;
@@ -293,8 +292,8 @@ impl AiPatchApp {
                 .inner_margin(Margin {
                     left: 2,
                     right: 14,
-                    top: 0,
-                    bottom: 8,
+                    top: 4,
+                    bottom: 16,
                 })
                 .show(ui, |ui| {
                     if filtered_records.is_empty() {
