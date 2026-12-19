@@ -147,11 +147,26 @@ impl AiPatchApp {
                     let btns_w = 190.0;
                     let input_w = (ui.available_width() - btns_w - 12.0).max(150.0);
                     let input_id = egui::Id::new("terminal_cmd_input");
+                    let has_input_focus = ui.memory(|m| m.has_focus(input_id));
+                    let is_single_line = !self.terminal_input.contains('\n');
+                    // Consume Enter before TextEdit so single-line submits immediately and Ctrl/Cmd+Enter runs multi-line scripts
+                    let enter_submit = !is_running
+                        && has_input_focus
+                        && !self.terminal_input.trim().is_empty()
+                        && (ui.input_mut(|i| {
+                            i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
+                        }) || (is_single_line
+                            && ui.input_mut(|i| {
+                                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                            })));
+
+                    let row_count = (self.terminal_input.matches('\n').count() + 1).clamp(1, 6);
                     let resp = ui.add_enabled(
                         !is_running,
-                        egui::TextEdit::singleline(&mut self.terminal_input)
+                        egui::TextEdit::multiline(&mut self.terminal_input)
                             .id(input_id)
-                            .hint_text("Run a command (↑/↓ for history — e.g. cargo test, git status)...")
+                            .desired_rows(row_count)
+                            .hint_text("Command or paste multi-line commands (Enter: run, Shift+Enter: newline, Ctrl+Enter: run all, ↑/↓: history)...")
                             .font(egui::TextStyle::Monospace)
                             .margin(Margin::symmetric(10, 6))
                             .desired_width(input_w),
@@ -162,8 +177,12 @@ impl AiPatchApp {
                         self.terminal_history_cursor = None;
                     }
 
-                    // Standard Up/Down arrow navigation through previous Terminal commands
-                    if !is_running && resp.has_focus() && !self.terminal_cmd_history.is_empty() {
+                    // Standard Up/Down arrow navigation through previous commands (single-line mode so multi-line cursor movement stays natural)
+                    if !is_running
+                        && resp.has_focus()
+                        && !self.terminal_input.contains('\n')
+                        && !self.terminal_cmd_history.is_empty()
+                    {
                         let up = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
                         let down = ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
                         let mut navigated = false;
@@ -210,11 +229,6 @@ impl AiPatchApp {
                         }
                     }
 
-                    let enter_submit = !is_running
-                        && resp.lost_focus()
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        && !self.terminal_input.trim().is_empty();
-
                     let can_run = !is_running && !self.terminal_input.trim().is_empty();
                     let run_clicked = ui
                         .add_enabled(can_run, theme::primary_button("Run", p))
@@ -222,16 +236,24 @@ impl AiPatchApp {
                     let admin_clicked = ui
                         .add_enabled(can_run, egui::Button::new("Run as Admin"))
                         .on_hover_text(
-                            "Launch this command in an elevated Windows Administrator console (shows UAC prompt)",
+                            "Launch this command in an elevated Administrator prompt (UAC on Windows)",
                         )
                         .clicked();
 
                     if run_clicked || enter_submit {
-                        let cmd = self.terminal_input.trim().to_string();
+                        let cmd = self
+                            .terminal_input
+                            .replace("\r\n", "\n")
+                            .trim()
+                            .to_string();
                         self.terminal_input.clear();
                         self.spawn_manual_terminal_command(cmd, ctx.clone());
                     } else if admin_clicked {
-                        let cmd = self.terminal_input.trim().to_string();
+                        let cmd = self
+                            .terminal_input
+                            .replace("\r\n", "\n")
+                            .trim()
+                            .to_string();
                         self.terminal_input.clear();
                         self.run_terminal_command_as_admin(cmd);
                     }

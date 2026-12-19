@@ -273,7 +273,7 @@ fn build_shell_command(command: &str, shell: CommandShell, default_shell: ShellK
 
     let mut cmd = if use_cmd {
         let mut c = Command::new("cmd.exe");
-        let joined = command.replace('\n', " && ");
+        let joined = command.replace("\r\n", "\n").lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" && ");
         c.args(["/D", "/C", &format!("chcp 65001 >nul & {joined}")]);
         c
     } else {

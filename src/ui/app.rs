@@ -3335,6 +3335,7 @@ impl eframe::App for AiPatchApp {
                 let text_col = p.text_primary.gamma_multiply(alpha);
                 let dot_a = dot_col.gamma_multiply(alpha);
 
+                let max_toast_w = (ctx.content_rect().width() - 48.0).clamp(220.0, 480.0);
                 egui::Area::new(egui::Id::new("fluent_floating_toast"))
                     .order(egui::Order::Foreground)
                     .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-20.0, -18.0))
@@ -3355,15 +3356,22 @@ impl eframe::App for AiPatchApp {
                                 ),
                             })
                             .show(ui, |ui| {
-                                ui.set_max_width(480.0);
+                                ui.set_max_width(max_toast_w);
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new("●").color(dot_a).size(11.0));
-                                    ui.label(
-                                        RichText::new(&toast.message)
-                                            .color(text_col)
-                                            .size(12.5)
-                                            .strong(),
-                                    );
+                                    let text_w = (max_toast_w - 28.0).max(120.0);
+                                    ui.vertical(|ui| {
+                                        ui.set_max_width(text_w);
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&toast.message)
+                                                    .color(text_col)
+                                                    .size(12.5)
+                                                    .strong(),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
                                 });
                             });
                     });

@@ -2817,11 +2817,18 @@ pub fn merge_fixes_into_document(
             "Merged fix for {} (other operations preserved).",
             merged_notes[0]
         )
-    } else {
+    } else if merged_notes.len() <= 2 {
         format!(
             "Merged fixes for {} file(s): {} (other operations preserved).",
             merged_notes.len(),
             merged_notes.join(", ")
+        )
+    } else {
+        format!(
+            "Merged fixes for {} file(s): {} (+{} more; other operations preserved).",
+            merged_notes.len(),
+            merged_notes[..2].join(", "),
+            merged_notes.len() - 2
         )
     };
     if extras > 0 {
