@@ -324,7 +324,7 @@ impl AiPatchApp {
 
         ui.add_space(8.0);
 
-        let log_avail_h = (ui.available_height() - 28.0).max(160.0);
+        let log_avail_h = (ui.available_height() - 32.0).max(160.0);
         theme::fluent_card(p).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.set_min_height(log_avail_h);

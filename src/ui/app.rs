@@ -3466,6 +3466,10 @@ impl eframe::App for AiPatchApp {
         self.render_confirm_modal(ctx, &p);
         self.render_interactive_modals(ctx, &p);
 
+        let bottom_pad = match self.active_tab {
+            ActiveTab::ContextPack | ActiveTab::Prompt | ActiveTab::Terminal => 14,
+            ActiveTab::Patch | ActiveTab::History | ActiveTab::Settings | ActiveTab::About => 0,
+        };
         egui::CentralPanel::default().frame(
             egui::Frame::new()
                 .fill(p.canvas_bg)
@@ -3473,7 +3477,7 @@ impl eframe::App for AiPatchApp {
                     left: 18,
                     right: 18,
                     top: 14,
-                    bottom: 0,
+                    bottom: bottom_pad,
                 }),
         )
             .show(ctx, |ui| match self.active_tab {

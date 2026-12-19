@@ -476,7 +476,7 @@ impl AiPatchApp {
         let mut ignore_file_req: Option<String> = None;
 
         ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-            ui.add_space(12.0);
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!(
