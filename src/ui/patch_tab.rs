@@ -2,6 +2,7 @@ use crate::core::applier::{self, DiffLine, OpStatus};
 use crate::core::backup;
 use crate::ui::app::AiPatchApp;
 use crate::core::downloader::DownloadPhase;
+use crate::core::parser;
 use crate::ui::app::ActiveTab;
 use crate::ui::theme::{self, FluentPalette};
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
@@ -116,6 +117,8 @@ impl AiPatchApp {
                         self.active_fix_targets.clear();
                         self.current_plan = None;
                         self.parse_error = None;
+                        self.parse_error_line = None;
+                        self.parse_error_report = None;
                     }
                     theme::fluent_checkbox(ui, &mut self.show_raw_editor, "Raw Editor", p);
                 });
@@ -143,6 +146,8 @@ impl AiPatchApp {
                     self.active_fix_targets.clear();
                     self.current_plan = None;
                     self.parse_error = None;
+                    self.parse_error_line = None;
+                    self.parse_error_report = None;
                 }
                 if ui
                     .add_enabled(!self.applying_patch, egui::Button::new("Paste Clipboard"))
@@ -399,6 +404,9 @@ impl AiPatchApp {
                             .size(12.0)
                             .color(p.text_secondary),
                     );
+                    if let Some(ln) = self.parse_error_line {
+                        theme::badge(ui, &format!("Error at Line {ln}"), p.danger, p.danger_bg);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Close Raw Editor").clicked() {
                             self.show_raw_editor = false;
@@ -416,13 +424,16 @@ impl AiPatchApp {
                 let warn_col = p.warning;
                 let ok_col = p.success;
                 let text_col = p.text_primary;
+                let danger_bg = p.danger_bg;
+                let err_line = self.parse_error_line;
                 let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
                     let mut job = egui::text::LayoutJob::default();
                     job.wrap.max_width = wrap_width;
                     let font_id = egui::FontId::monospace(12.5);
                     let raw = buf.as_str();
 
-                    for chunk in raw.split_inclusive('\n') {
+                    for (line_idx, chunk) in raw.split_inclusive('\n').enumerate() {
+                        let is_err_line = err_line == Some(line_idx + 1);
                         let trimmed = chunk.trim_start();
                         let t = trimmed.trim_end();
                         if t.starts_with("@@NEW ")
@@ -443,16 +454,15 @@ impl AiPatchApp {
                         {
                             if let Some(space_pos) = chunk.find(' ') {
                                 let (kw, rest) = chunk.split_at(space_pos);
-                                job.append(
-                                    kw,
-                                    0.0,
-                                    egui::TextFormat::simple(font_id.clone(), accent_col),
-                                );
-                                job.append(
-                                    rest,
-                                    0.0,
-                                    egui::TextFormat::simple(font_id.clone(), ok_col),
-                                );
+                                let mut f_kw =
+                                    egui::TextFormat::simple(font_id.clone(), accent_col);
+                                let mut f_rest = egui::TextFormat::simple(font_id.clone(), ok_col);
+                                if is_err_line {
+                                    f_kw.background = danger_bg;
+                                    f_rest.background = danger_bg;
+                                }
+                                job.append(kw, 0.0, f_kw);
+                                job.append(rest, 0.0, f_rest);
                                 continue;
                             }
                         }
@@ -485,7 +495,11 @@ impl AiPatchApp {
                         } else {
                             text_col
                         };
-                        job.append(chunk, 0.0, egui::TextFormat::simple(font_id.clone(), color));
+                        let mut fmt = egui::TextFormat::simple(font_id.clone(), color);
+                        if is_err_line {
+                            fmt.background = danger_bg;
+                        }
+                        job.append(chunk, 0.0, fmt);
                     }
 
                     ui.fonts_mut(|f| f.layout_job(job))
@@ -516,23 +530,74 @@ impl AiPatchApp {
             ui.add_space(10.0);
         }
 
-        if let Some(err) = &self.parse_error {
-            egui::Frame::new()
-                .fill(p.danger_bg)
-                .stroke(Stroke::new(1.0_f32, p.danger))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::same(12))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(format!("Parse Error: {err}"))
-                                .color(p.danger)
-                                .strong(),
-                        )
-                        .wrap(),
-                    );
-                });
+        if let Some(err) = self.parse_error.clone() {
+            let err_msg = format!("Parse Error: {err}");
+            let actions: Vec<theme::BannerAction<'_>> = if self.show_raw_editor {
+                vec![theme::BannerAction::danger("Copy Error for AI")]
+            } else {
+                vec![
+                    theme::BannerAction::danger("Copy Error for AI"),
+                    theme::BannerAction::normal("Open Raw Editor"),
+                ]
+            };
+            if let Some(clicked) = theme::fluent_action_banner(
+                ui,
+                p.danger_bg,
+                p.danger,
+                Some(("SYNTAX", p.danger, p.card_bg)),
+                &err_msg,
+                p.text_primary,
+                &actions,
+                p,
+            ) {
+                if clicked == 0 {
+                    let report = self
+                        .parse_error_report
+                        .clone()
+                        .unwrap_or_else(|| err_msg.clone());
+                    let est_tok = report.len() / 4;
+                    if self.set_clipboard_text(&report) {
+                        self.notify(
+                            format!("Copied compact parse error context (~{est_tok} tok) for AI!"),
+                            false,
+                        );
+                    }
+                } else {
+                    self.show_raw_editor = true;
+                }
+            }
+
+            if let Some(err_ln) = self.parse_error_line {
+                let excerpt = parser::parse_error_excerpt_lines(&self.raw_input, err_ln, 2);
+                if !excerpt.is_empty() {
+                    ui.add_space(4.0);
+                    egui::Frame::new()
+                        .fill(p.canvas_bg)
+                        .stroke(Stroke::new(1.0_f32, p.card_border))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            for (ln, txt, is_target) in excerpt {
+                                let prefix = if is_target { ">>" } else { "  " };
+                                let line_txt = format!("{prefix}{ln:>4}| {txt}");
+                                let col = if is_target {
+                                    p.danger
+                                } else {
+                                    p.text_secondary
+                                };
+                                let mut rt = RichText::new(line_txt)
+                                    .monospace()
+                                    .size(12.0)
+                                    .color(col);
+                                if is_target {
+                                    rt = rt.strong();
+                                }
+                                ui.add(egui::Label::new(rt).wrap());
+                            }
+                        });
+                }
+            }
             ui.add_space(8.0);
         }
 

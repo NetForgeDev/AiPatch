@@ -7,22 +7,8 @@ use crate::core::transforms::{CaseMode, SortMode};
 /// Fast clipboard check to detect valid @@ patches without false positives on normal text
 pub fn is_likely_patch(input: &str) -> bool {
     let has_marker = input.lines().any(|line| {
-        let t = line.trim_end();
-        t.starts_with("@@NEW ")
-            || t.starts_with("@@EDIT ")
-            || t.starts_with("@@DEL ")
-            || t.starts_with("@@MOV ")
-            || t.starts_with("@@CPY ")
-            || t.starts_with("@@GET ")
-            || t.starts_with("@@GET* ")
-            || t == "@@RUN"
-            || t.starts_with("@@RUN ")
-            || t.starts_with("@@RUN:")
-            || t.starts_with("@@RUN(")
-            || t.starts_with("@@ZIP ")
-            || t.starts_with("@@UNZIP ")
-            || t == "@@PACK"
-            || t.starts_with("@@PACK ")
+        let norm = normalize_directive_case(line.trim_end());
+        is_top_level_directive(norm.trim())
     });
     if !has_marker {
         return false;
@@ -45,7 +31,8 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
 
     while i < lines.len() {
         let line_no = i + 1;
-        let line = lines[i].trim_end();
+        let norm_line = normalize_directive_case(lines[i].trim_end());
+        let line = norm_line.as_str();
 
         if let Some(rest) = line.strip_prefix("@@NEW ") {
             let path = clean_path(rest, line_no)?;
@@ -54,9 +41,19 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
             let mut closed = false;
 
             while i < lines.len() {
-                if lines[i].trim() == "@@END" {
+                let norm_inner = normalize_directive_case(lines[i].trim());
+                if norm_inner == "@@END" {
                     closed = true;
                     i += 1;
+                    break;
+                }
+                if is_top_level_directive(&norm_inner) {
+                    warnings.push(format!(
+                        "@@NEW {path} hit '{}' at line {} without @@END (auto-closed).",
+                        norm_inner.split_whitespace().next().unwrap_or(&norm_inner),
+                        i + 1
+                    ));
+                    closed = true;
                     break;
                 }
                 body.push(unescape_directive_line(lines[i]));
@@ -84,7 +81,8 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
 
             while i < lines.len() {
                 let cur_line_no = i + 1;
-                let cur = lines[i].trim();
+                let cur_norm = normalize_directive_case(lines[i].trim());
+                let cur = cur_norm.as_str();
 
                 if cur == "@@END" {
                     i += 1;
@@ -93,13 +91,27 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                         break;
                     }
                     continue;
+                } else if is_top_level_directive(cur) {
+                    warnings.push(format!(
+                        "@@EDIT {path} hit '{}' at line {cur_line_no} without @@END (auto-closed).",
+                        cur.split_whitespace().next().unwrap_or(cur)
+                    ));
+                    closed = true;
+                    break;
+                } else if matches!(cur, "---" | "***" | "===") {
+                    warnings.push(format!(
+                        "Ignored separator '{cur}' between blocks in @@EDIT '{path}' (line {cur_line_no})."
+                    ));
+                    i += 1;
+                    continue;
                 } else if cur == "@@FIND" {
                     i += 1;
                     let mut find_lines = Vec::new();
                     let mut found_with = false;
 
                     while i < lines.len() {
-                        let t = lines[i].trim();
+                        let t_norm = normalize_directive_case(lines[i].trim());
+                        let t = t_norm.as_str();
                         if t == "@@WITH" {
                             found_with = true;
                             i += 1;
@@ -146,7 +158,8 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                     let mut found_with = false;
 
                     while i < lines.len() {
-                        let t = lines[i].trim();
+                        let t_norm = normalize_directive_case(lines[i].trim());
+                        let t = t_norm.as_str();
                         if t == "@@WITH" {
                             found_with = true;
                             i += 1;
@@ -197,7 +210,8 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                         break;
                     }
                 } else if cur.starts_with("@@SUB* ") || cur.starts_with("@@SUB ") {
-                    let raw_line = lines[i].trim_start();
+                    let raw_norm = normalize_directive_case(lines[i].trim_start());
+                    let raw_line = raw_norm.as_str();
                     let (replace_all, rest) = if let Some(r) = raw_line.strip_prefix("@@SUB* ") {
                         (true, r)
                     } else {
@@ -213,7 +227,8 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                     });
                     i += 1;
                 } else if cur.starts_with("@@REGEX* ") || cur.starts_with("@@REGEX ") {
-                    let raw_line = lines[i].trim_start();
+                    let raw_norm = normalize_directive_case(lines[i].trim_start());
+                    let raw_line = raw_norm.as_str();
                     let (replace_all, rest) = if let Some(r) = raw_line.strip_prefix("@@REGEX* ") {
                         (true, r)
                     } else {
@@ -298,7 +313,8 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                     });
                     i += 1;
                 } else if cur.starts_with("@@WRAP ") || cur.starts_with("@@WRAP:") {
-                    let raw_line = lines[i].trim_start();
+                    let raw_norm = normalize_directive_case(lines[i].trim_start());
+                    let raw_line = raw_norm.as_str();
                     let (line_range, rest) = if let Some(after_colon) = raw_line.strip_prefix("@@WRAP:") {
                         let Some((range_tok, pair_rest)) = after_colon.split_once(' ') else {
                             return Err(ParseError {
@@ -374,10 +390,14 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                         i += 1;
                     }
 
-                    if i >= lines.len() || lines[i].trim() != "@@WITH" {
+                    if i >= lines.len() || normalize_directive_case(lines[i].trim()) != "@@WITH" {
+                        let found = lines
+                            .get(i)
+                            .map(|l| format!(" (found '{}')", truncate_snippet(l.trim(), 60)))
+                            .unwrap_or_default();
                         return Err(ParseError {
                             line: cur_line_no,
-                            message: format!("Expected @@WITH right after @@LINE in '{path}'."),
+                            message: format!("Expected @@WITH right after @@LINE in '{path}'{found}."),
                         });
                     }
                     i += 1;
@@ -401,9 +421,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                 } else {
                     return Err(ParseError {
                         line: cur_line_no,
-                        message: format!(
-                            "Unexpected line inside @@EDIT '{path}': expected @@FIND, @@AFTER, @@BEFORE, @@SUB, @@LINE, or @@END."
-                        ),
+                        message: format_unexpected_edit_line(lines[i].trim(), &path),
                     });
                 }
             }
@@ -596,7 +614,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                 return Err(ParseError {
                     line: line_no,
                     message: format!(
-                        "Unexpected '{}' outside of an @@EDIT block (missing '@@EDIT path/to/file' header).",
+                        "Unexpected '{}' outside of an @@EDIT block (missing '@@EDIT path/to/file' header or extra @@END above).",
                         trimmed.split_whitespace().next().unwrap_or(trimmed)
                     ),
                 });
@@ -652,14 +670,15 @@ fn should_close_edit_after_end(
     used_inner_end: &mut bool,
 ) -> bool {
     if let Some((_, next_t)) = next_non_empty_line(lines, *i) {
-        if is_edit_sub_directive(next_t) {
+        let next_norm = normalize_directive_case(next_t);
+        if is_edit_sub_directive(&next_norm) {
             *used_inner_end = true;
             return false;
         }
     }
     if *used_inner_end {
         if let Some((next_idx, next_t)) = next_non_empty_line(lines, *i) {
-            if next_t == "@@END" {
+            if normalize_directive_case(next_t) == "@@END" {
                 *i = next_idx + 1;
             }
         }
@@ -670,18 +689,169 @@ fn should_close_edit_after_end(
 fn collect_with_lines(lines: &[&str], i: &mut usize) -> (String, bool) {
     let mut with_lines: Vec<String> = Vec::new();
     while *i < lines.len() {
-        let t = lines[*i].trim();
+        let norm_t = normalize_directive_case(lines[*i].trim());
+        let t = norm_t.as_str();
         if t == "@@END" {
             *i += 1;
             return (with_lines.join("\n"), true);
         }
-        if is_edit_sub_directive(t) {
+        if is_edit_sub_directive(t) || is_top_level_directive(t) {
             return (with_lines.join("\n"), false);
         }
         with_lines.push(unescape_directive_line(lines[*i]));
         *i += 1;
     }
     (with_lines.join("\n"), false)
+}
+
+/// Uppercases known `@@` directive keywords while leaving paths and payloads untouched.
+fn normalize_directive_case(line: &str) -> String {
+    let trimmed = line.trim_start();
+    if !trimmed.starts_with("@@") || trimmed.starts_with("@@...") {
+        return line.to_string();
+    }
+    let leading_len = line.len() - trimmed.len();
+    let after_at = &trimmed[2..];
+    let kw_end = after_at
+        .find(|c: char| c.is_whitespace() || c == ':' || c == '(')
+        .unwrap_or(after_at.len());
+    let kw = &after_at[..kw_end];
+    let kw_upper = kw.to_uppercase();
+    let is_known = matches!(
+        kw_upper.as_str(),
+        "NEW"
+            | "EDIT"
+            | "DEL"
+            | "MOV"
+            | "CPY"
+            | "GET"
+            | "GET*"
+            | "RUN"
+            | "ZIP"
+            | "UNZIP"
+            | "PACK"
+            | "FIND"
+            | "AFTER"
+            | "BEFORE"
+            | "WITH"
+            | "END"
+            | "SUB"
+            | "SUB*"
+            | "REGEX"
+            | "REGEX*"
+            | "DEDUP"
+            | "SORT"
+            | "TRIM"
+            | "WRAP"
+            | "FMT"
+            | "CASE"
+            | "LINE"
+    );
+    if is_known && kw != kw_upper {
+        let mut out = String::with_capacity(line.len());
+        out.push_str(&line[..leading_len]);
+        out.push_str("@@");
+        out.push_str(&kw_upper);
+        out.push_str(&after_at[kw_end..]);
+        out
+    } else {
+        line.to_string()
+    }
+}
+
+fn suggest_directive_typo(trimmed: &str) -> Option<&'static str> {
+    let rest = trimmed.strip_prefix("@@")?;
+    let kw = rest
+        .split(|c: char| c.is_whitespace() || c == ':' || c == '(')
+        .next()
+        .unwrap_or("")
+        .to_uppercase();
+    match kw.as_str() {
+        "REPLACE" | "REPLACEMENT" | "TO" | "CHANGE" | "SET" => Some("@@WITH"),
+        "SEARCH" | "MATCH" | "OLD" | "TARGET" | "LOCATE" => Some("@@FIND"),
+        "INSERT" | "INSERT_AFTER" | "APPEND" => Some("@@AFTER"),
+        "INSERT_BEFORE" | "PREPEND" => Some("@@BEFORE"),
+        "DELETE" | "RM" | "REMOVE" => Some("@@DEL"),
+        "MOVE" | "MV" | "RENAME" | "REN" => Some("@@MOV"),
+        "COPY" | "CP" => Some("@@CPY"),
+        "CREATE" | "WRITE" | "ADD" => Some("@@NEW"),
+        "UPDATE" | "MODIFY" | "PATCH" => Some("@@EDIT"),
+        "EXEC" | "CMD" | "SHELL" | "BASH" => Some("@@RUN"),
+        "DOWNLOAD" | "FETCH" | "CURL" => Some("@@GET"),
+        "LINES" => Some("@@LINE"),
+        "DONE" | "CLOSE" | "FINISH" | "ENDEDIT" => Some("@@END"),
+        "SUBST" | "SUBSTITUTE" | "REPL" => Some("@@SUB"),
+        _ => None,
+    }
+}
+
+fn truncate_snippet(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}...")
+    } else {
+        head
+    }
+}
+
+fn format_unexpected_edit_line(raw_trimmed: &str, path: &str) -> String {
+    let snippet = truncate_snippet(raw_trimmed, 72);
+    if let Some(suggestion) = suggest_directive_typo(raw_trimmed) {
+        return format!(
+            "Unexpected directive inside @@EDIT '{path}': found '{snippet}'. Did you mean {suggestion}?"
+        );
+    }
+    if raw_trimmed.starts_with("```") {
+        return format!(
+            "Unexpected Markdown code fence ('{snippet}') inside @@EDIT '{path}'. Use 4 backticks ```` around patches that contain Markdown fences."
+        );
+    }
+    if raw_trimmed.starts_with("@@") {
+        return format!(
+            "Unknown directive '{snippet}' inside @@EDIT '{path}'. Expected @@FIND, @@AFTER, @@BEFORE, @@SUB, @@LINE, or @@END."
+        );
+    }
+    format!(
+        "Unexpected line inside @@EDIT '{path}': found '{snippet}'. Expected @@FIND, @@AFTER, @@BEFORE, @@SUB, @@LINE, or @@END (if this is code, check for an extra @@END or missing @@WITH above)."
+    )
+}
+
+/// Returns a compact ±`radius` line excerpt around a 1-based parse error line for inline UI display.
+pub fn parse_error_excerpt_lines(
+    raw_input: &str,
+    err_line: usize,
+    radius: usize,
+) -> Vec<(usize, String, bool)> {
+    let normalized = raw_input.replace("\r\n", "\n");
+    let cleaned = strip_outer_markdown_fence(&normalized);
+    let lines: Vec<&str> = cleaned.split('\n').collect();
+    if lines.is_empty() || err_line == 0 {
+        return Vec::new();
+    }
+    let target = err_line.min(lines.len());
+    let start = target.saturating_sub(radius).max(1);
+    let end = (target + radius).min(lines.len());
+    (start..=end)
+        .map(|ln| (ln, lines[ln - 1].to_string(), ln == target))
+        .collect()
+}
+
+/// Builds a compact, token-efficient parse-error report with ±4 surrounding lines for AI fixes.
+pub fn build_parse_error_report(raw_input: &str, err: &ParseError) -> String {
+    let excerpt = parse_error_excerpt_lines(raw_input, err.line, 4);
+    let mut out = format!("Patch syntax error:\n{err}\n");
+    if !excerpt.is_empty() {
+        out.push_str(&format!("\nContext around line {}:\n", err.line));
+        for (ln, text, is_target) in excerpt {
+            let marker = if is_target { ">>" } else { "  " };
+            out.push_str(&format!("{marker}{ln:>4}| {text}\n"));
+        }
+    }
+    out.push_str(
+        "\n[AiPatch Parse Fix]: Fix the syntax error above and reply with the corrected @@ patch block (escape literal @@ directive lines in file content with \\@@).\n",
+    );
+    out
 }
 
 fn build_find_pattern(find_lines: &[&str], line_no: usize) -> Result<FindPattern, ParseError> {
@@ -1092,19 +1262,34 @@ fn strip_outer_markdown_fence(input: &str) -> String {
     let mut idx = 0;
     while idx < lines.len() {
         let trimmed = lines[idx].trim();
-        if is_directive(trimmed) {
+        let norm_trim = normalize_directive_case(trimmed);
+        if is_directive(&norm_trim) {
             return input.to_string();
         }
 
         let backticks = trimmed.bytes().take_while(|&b| b == b'`').count();
         if backticks >= 3 {
             let closing_marker = "`".repeat(backticks);
+            let mut search_from = idx + 1;
             let mut end_idx = None;
-            for j in (idx + 1)..lines.len() {
-                if lines[j].trim() == closing_marker {
-                    end_idx = Some(j);
-                    break;
+            while let Some(rel) = lines[search_from..]
+                .iter()
+                .position(|l| l.trim() == closing_marker)
+            {
+                let candidate = search_from + rel;
+                // Keep scanning if a block is still unclosed and later lines continue with @@ directives
+                let body_slice = &lines[idx + 1..candidate];
+                let unclosed = has_unclosed_block(body_slice);
+                let more_directives_ahead = lines[candidate + 1..].iter().any(|l| {
+                    let t = normalize_directive_case(l.trim());
+                    t == "@@END" || is_directive(&t) || is_edit_sub_directive(&t)
+                });
+                if unclosed && more_directives_ahead {
+                    search_from = candidate + 1;
+                    continue;
                 }
+                end_idx = Some(candidate);
+                break;
             }
 
             let body = match end_idx {
@@ -1112,7 +1297,10 @@ fn strip_outer_markdown_fence(input: &str) -> String {
                 None => &lines[idx + 1..],
             };
 
-            if body.iter().any(|l| is_directive(l.trim())) {
+            if body
+                .iter()
+                .any(|l| is_directive(&normalize_directive_case(l.trim())))
+            {
                 return body.join("\n");
             }
 
@@ -1123,6 +1311,25 @@ fn strip_outer_markdown_fence(input: &str) -> String {
     }
 
     input.to_string()
+}
+
+fn has_unclosed_block(body_lines: &[&str]) -> bool {
+    let mut open_blocks = 0i32;
+    for l in body_lines {
+        let t = normalize_directive_case(l.trim());
+        if t.starts_with("@@NEW ")
+            || t.starts_with("@@EDIT ")
+            || t == "@@PACK"
+            || t.starts_with("@@PACK ")
+            || t == "@@RUN"
+            || (t.starts_with("@@RUN:") && !t.contains(' '))
+        {
+            open_blocks += 1;
+        } else if t == "@@END" && open_blocks > 0 {
+            open_blocks -= 1;
+        }
+    }
+    open_blocks > 0
 }
 
 /// Losslessly serializes a PatchDocument back into canonical @@ patch syntax (used after in-place Fix Mode merges)
@@ -1854,5 +2061,46 @@ bar();
         let serialized = serialize_patch(&parsed);
         let reparsed = parse_patch(&serialized, true).unwrap();
         assert_eq!(parsed.operations, reparsed.operations);
+    }
+
+    #[test]
+    fn tolerates_case_insensitive_keywords_separators_and_missing_end_between_files() {
+        let input = [
+            "@@edit src/a.ts",
+            "@@sub oldVal @@> newVal",
+            "---",
+            "@@find",
+            "const x = 1;",
+            "@@with",
+            "const x = 2;",
+            "@@new src/b.ts",
+            "export const B = true;",
+            "@@end",
+        ]
+        .join("\n");
+
+        assert!(is_likely_patch(&input));
+        let doc = parse_patch(&input, true).expect("should recover cleanly with warnings");
+        assert_eq!(doc.operations.len(), 2);
+        assert!(doc.warnings.len() >= 2, "Warnings: {:?}", doc.warnings);
+    }
+
+    #[test]
+    fn parse_error_suggests_typos_and_builds_compact_report() {
+        let bad = [
+            "@@EDIT src/app.ts",
+            "@@FIND",
+            "let a = 1;",
+            "@@REPLACE",
+            "let a = 2;",
+            "@@END",
+        ]
+        .join("\n");
+
+        let err = parse_patch(&bad, true).unwrap_err();
+        let report = build_parse_error_report(&bad, &err);
+        assert!(report.contains("@@WITH"), "Report:\n{report}");
+        assert!(report.contains(">>"), "Report:\n{report}");
+        assert!(report.contains("@@REPLACE"), "Report:\n{report}");
     }
 }

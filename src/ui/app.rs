@@ -282,6 +282,8 @@ pub struct AiPatchApp {
     pub(super) active_fix_targets: Vec<FixTargetSpec>,
     pub(super) current_plan: Option<PatchPlan>,
     pub(super) parse_error: Option<String>,
+    pub(super) parse_error_line: Option<usize>,
+    pub(super) parse_error_report: Option<String>,
     pub(super) applying_patch: bool,
     pub(super) last_backup: Option<BackupRecord>,
     pub(super) active_transfer_control: Option<Arc<TransferControl>>,
@@ -481,6 +483,8 @@ impl AiPatchApp {
             active_fix_targets: Vec::new(),
             current_plan: None,
             parse_error: None,
+            parse_error_line: None,
+            parse_error_report: None,
             applying_patch: false,
             last_backup: None,
             active_transfer_control: None,
@@ -1693,6 +1697,8 @@ impl AiPatchApp {
                 self.current_plan = None;
                 self.active_fix_targets.clear();
                 self.excluded_patch_indices.clear();
+                self.parse_error_line = Some(err.line);
+                self.parse_error_report = Some(parser::build_parse_error_report(&txt, &err));
                 self.parse_error = Some(err.to_string());
                 "Invalid @@ patch syntax. See error details below.".to_string()
             })?;
@@ -1717,6 +1723,8 @@ impl AiPatchApp {
                     }
                     self.raw_input = serialized;
                     self.parse_error = None;
+                    self.parse_error_line = None;
+                    self.parse_error_report = None;
                     self.current_doc = Some(merged_doc);
                     self.current_plan = Some(plan);
                     self.active_fix_targets = remaining;
@@ -1729,6 +1737,8 @@ impl AiPatchApp {
 
         self.raw_input = txt;
         self.parse_error = None;
+        self.parse_error_line = None;
+        self.parse_error_report = None;
         self.excluded_patch_indices.clear();
         self.current_plan = Some(applier::build_plan(
             &incoming_doc,
@@ -1761,11 +1771,15 @@ impl AiPatchApp {
             self.current_doc = None;
             self.current_plan = None;
             self.parse_error = None;
+            self.parse_error_line = None;
+            self.parse_error_report = None;
             return;
         }
         match parser::parse_patch(&self.raw_input, self.config.block_lazy_placeholders) {
             Ok(doc) => {
                 self.parse_error = None;
+                self.parse_error_line = None;
+                self.parse_error_report = None;
                 let plan = applier::build_plan(&doc, &self.project_root, &self.config);
                 self.current_doc = Some(doc);
                 self.current_plan = Some(plan);
@@ -1773,6 +1787,9 @@ impl AiPatchApp {
             Err(err) => {
                 self.current_doc = None;
                 self.current_plan = None;
+                self.parse_error_line = Some(err.line);
+                self.parse_error_report =
+                    Some(parser::build_parse_error_report(&self.raw_input, &err));
                 self.parse_error = Some(err.to_string());
             }
         }
