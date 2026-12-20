@@ -27,7 +27,7 @@ Guidance for AI coding agents working in `NetForgeDev/AiPatch` (cross-platform W
 - `src/core/git.rs` — Universal Git repo cloner (hidden console `CREATE_NO_WINDOW`, flag-injection guard, global proxy integration).
 - `src/core/transforms.rs` — Pure-Rust text transformation engine powering bulk `@@` protocol directives (`@@REGEX`/ `@@REGEX*`, `@@DEDUP`, `@@SORT`, `@@TRIM`, `@@WRAP`, `@@FMT`, `@@CASE`).
 - `src/ui/theme.rs` — Cross-platform Fluent Design 2 Dark/Light palette (7 accents), native system fonts (Windows/macOS/Linux), shared overflow-safe `fluent_action_banner`, custom checkboxes/toggles/sliders/icons, right-click `attach_text_context_menu`.
-- `src/ui/app.rs` — Core `AiPatchApp` state, clipboard watcher (with Zero-Click `@@RUN` safety pause), background worker channel, native `win32_focus`, sidebar, top bar, Recent Projects popover, Clone dialog, floating toast.
+- `src/ui/app.rs` — Core `AiPatchApp` state, clipboard watcher (with Zero-Click `@@RUN` safety pause), background worker channel, native `win32_focus` (plus `FlashWindowEx` background taskbar flash / `RequestUserAttention` on Unix), sidebar, top bar, Recent Projects popover, Clone dialog, floating toast.
 - `src/ui/*_tab.rs` — Modular tabs: `patch_tab`, `pack_tab`, `prompt_tab`, `terminal_tab`, `history_tab`, `settings_tab`, `about_tab`.
 
 ## Critical Invariants & Gotchas

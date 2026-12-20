@@ -373,7 +373,13 @@ impl AiPatchApp {
                                 self.active_tab = ActiveTab::Terminal;
                             }
                             if ui.button("Copy Errors for AI").clicked() {
-                                let report = errs.join("\n");
+                                let report = if let Some(last_cmd_err) =
+                                    self.collect_last_terminal_error()
+                                {
+                                    format!("{}\n\n{last_cmd_err}", errs.join("\n"))
+                                } else {
+                                    errs.join("\n")
+                                };
                                 if self.set_clipboard_text(&report) {
                                     self.notify("Execution error report copied for AI!", false);
                                 }

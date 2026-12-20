@@ -13,6 +13,8 @@ impl AiPatchApp {
     ) {
         let is_running = self.terminal_running || (self.applying_patch && self.terminal_active_cmd.is_some());
         let has_logs = !self.terminal_lines.is_empty();
+        let has_err = self.has_terminal_error();
+        let mut jump_to_bottom_req = false;
 
         ui.horizontal(|ui| {
             ui.label(RichText::new("Terminal & Command Runner").size(20.0).strong());
@@ -37,15 +39,51 @@ impl AiPatchApp {
                     .clicked()
                 {
                     self.terminal_lines.clear();
+                    self.terminal_auto_scroll = true;
                 }
                 if ui
-                    .add_enabled(has_logs, theme::primary_button("Copy Output for AI", p))
+                    .add_enabled(has_logs, egui::Button::new("Copy All"))
+                    .on_hover_text("Copy the entire Terminal history")
                     .clicked()
                 {
                     let combined = self.collect_terminal_text();
                     if self.set_clipboard_text(&combined) {
-                        self.notify("Terminal output copied for AI!", false);
+                        self.notify("Full terminal log copied!", false);
                     }
+                }
+                let copy_lbl = if has_err {
+                    "Copy Last Error"
+                } else {
+                    "Copy Last Run"
+                };
+                if ui
+                    .add_enabled(has_logs, theme::primary_button(copy_lbl, p))
+                    .on_hover_text(if has_err {
+                        "Copies only the most recent failed command and its output for AI"
+                    } else {
+                        "Copies only the most recent command and its output for AI"
+                    })
+                    .clicked()
+                {
+                    let text_opt = if has_err {
+                        self.collect_last_terminal_error()
+                    } else {
+                        self.collect_last_terminal_run()
+                    };
+                    if let Some(txt) = text_opt {
+                        if self.set_clipboard_text(&txt) {
+                            let msg = if has_err {
+                                "Last failed command & log copied for AI!"
+                            } else {
+                                "Last command output copied for AI!"
+                            };
+                            self.notify(msg, false);
+                        }
+                    }
+                }
+                if has_logs && !self.terminal_auto_scroll && ui.button("Jump ↓").clicked() {
+                    self.terminal_auto_scroll = true;
+                    jump_to_bottom_req = true;
                 }
                 theme::fluent_checkbox(ui, &mut self.terminal_auto_scroll, "Auto-scroll", p);
             });
@@ -447,7 +485,7 @@ impl AiPatchApp {
                         if self.terminal_auto_scroll {
                             scroll = scroll.stick_to_bottom(true);
                         }
-                        scroll.show(ui, |ui| {
+                        let scroll_out = scroll.show(ui, |ui| {
                             let mut readonly_slice = full_text.as_str();
                             let resp = ui.add(
                                 egui::TextEdit::multiline(&mut readonly_slice)
@@ -461,7 +499,7 @@ impl AiPatchApp {
                                 theme::read_preserved_selection(ui.ctx(), &resp, total_chars);
 
                             resp.context_menu(|ui| {
-                                ui.set_min_width(155.0);
+                                ui.set_min_width(175.0);
 
                                 if let Some(range) = preserved_sel {
                                     theme::restore_text_selection_focus(ui, resp.id, range);
@@ -483,10 +521,25 @@ impl AiPatchApp {
                                     }
                                 }
 
+                                if has_err && ui.button("Copy Last Error").clicked() {
+                                    if let Some(txt) = self.collect_last_terminal_error() {
+                                        copy_req = Some((
+                                            txt,
+                                            "Last failed command & log copied for AI!",
+                                        ));
+                                    }
+                                }
+
+                                if ui.button("Copy Last Command").clicked() {
+                                    if let Some(txt) = self.collect_last_terminal_run() {
+                                        copy_req = Some((txt, "Last command output copied!"));
+                                    }
+                                }
+
                                 if ui.button("Copy All Output").clicked() {
                                     copy_req = Some((
                                         full_text.clone(),
-                                        "Terminal output copied!",
+                                        "Full terminal log copied!",
                                     ));
                                 }
 
@@ -501,6 +554,37 @@ impl AiPatchApp {
                                 }
                             });
                         });
+
+                        // Smart follow: pause auto-scroll on explicit user scroll-up so live logs never fight the user
+                        let max_offset =
+                            (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+                        let dist_from_bottom = (max_offset - scroll_out.state.offset.y).max(0.0);
+                        if jump_to_bottom_req {
+                            let mut st = scroll_out.state;
+                            st.offset.y = max_offset;
+                            st.store(ui.ctx(), scroll_out.id);
+                        } else {
+                            let pointer_inside = ui.rect_contains_pointer(scroll_out.inner_rect);
+                            let user_scrolled_up =
+                                pointer_inside && ui.input(|i| i.smooth_scroll_delta.y > 0.5);
+                            let user_dragged_up =
+                                ui.input(|i| i.pointer.any_down()) && dist_from_bottom > 28.0;
+                            let user_key_up = ui.input(|i| {
+                                i.key_pressed(egui::Key::PageUp) || i.key_pressed(egui::Key::Home)
+                            }) && dist_from_bottom > 10.0;
+
+                            if self.terminal_auto_scroll
+                                && (user_scrolled_up || user_dragged_up || user_key_up)
+                            {
+                                self.terminal_auto_scroll = false;
+                            } else if !self.terminal_auto_scroll
+                                && !user_scrolled_up
+                                && max_offset > 10.0
+                                && dist_from_bottom <= 8.0
+                            {
+                                self.terminal_auto_scroll = true;
+                            }
+                        }
                     });
 
                 if let Some((txt, toast_msg)) = copy_req {

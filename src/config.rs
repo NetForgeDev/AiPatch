@@ -231,6 +231,7 @@ pub struct AppConfig {
     pub always_on_top: bool,
     pub ui_scale: f32,
     pub toast_duration_secs: u64,
+    pub flash_taskbar_on_events: bool,
 }
 
 /// Settings snapshot saved automatically per project folder in `{data_dir}/projects/<hash>.json`
@@ -272,6 +273,7 @@ pub struct ProjectProfile {
     pub always_on_top: bool,
     pub ui_scale: f32,
     pub toast_duration_secs: u64,
+    pub flash_taskbar_on_events: bool,
 }
 
 impl Default for ProjectProfile {
@@ -315,6 +317,7 @@ impl ProjectProfile {
             always_on_top: cfg.always_on_top,
             ui_scale: cfg.ui_scale,
             toast_duration_secs: cfg.toast_duration_secs,
+            flash_taskbar_on_events: cfg.flash_taskbar_on_events,
         }
     }
 
@@ -351,6 +354,7 @@ impl ProjectProfile {
         cfg.always_on_top = self.always_on_top;
         cfg.ui_scale = self.ui_scale;
         cfg.toast_duration_secs = self.toast_duration_secs;
+        cfg.flash_taskbar_on_events = self.flash_taskbar_on_events;
     }
 }
 
@@ -425,6 +429,7 @@ impl Default for AppConfig {
             always_on_top: false,
             ui_scale: 1.0,
             toast_duration_secs: 3,
+            flash_taskbar_on_events: true,
         }
     }
 }

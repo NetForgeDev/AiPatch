@@ -831,6 +831,7 @@ impl AiPatchApp {
                             }
                             self.last_apply_errors = report.errors.clone();
                             if report.errors.is_empty() {
+                            self.request_taskbar_attention(ctx);
                                 self.excluded_patch_indices.clear();
                                 self.patch_filter.clear();
                                 self.files_loaded = false;
@@ -896,6 +897,7 @@ impl AiPatchApp {
                                     ),
                                     true,
                                 );
+                                self.request_taskbar_attention(ctx);
                             }
                         }
                         Err(e) => {
@@ -967,6 +969,7 @@ impl AiPatchApp {
                             ),
                             false,
                         );
+                        self.request_taskbar_attention(ctx);
                     }
                     ApplyLiveEvent::CommandStdinReady(tx) => {
                         self.terminal_stdin_tx = Some(tx);
@@ -984,6 +987,7 @@ impl AiPatchApp {
                             reply_tx,
                         });
                         focus_app_window(ctx, self.config.always_on_top);
+                        self.request_taskbar_attention(ctx);
                     }
                     ApplyLiveEvent::ArchivePasswordPrompt {
                         archive_name,
@@ -998,6 +1002,7 @@ impl AiPatchApp {
                             reply_tx,
                         });
                         focus_app_window(ctx, self.config.always_on_top);
+                        self.request_taskbar_attention(ctx);
                     }
                 },
                 BgEvent::ProxyTested(res) => {
@@ -1030,6 +1035,7 @@ impl AiPatchApp {
                         ),
                         false,
                     );
+                    self.request_taskbar_attention(ctx);
                 }
                 BgEvent::TerminalFinished { result } => {
                     self.terminal_running = false;
@@ -1071,6 +1077,9 @@ impl AiPatchApp {
                             format!("[STOPPED] Skipped {skipped} remaining queued command(s)."),
                             TerminalLineKind::System,
                         );
+                    }
+                    if !should_continue || self.terminal_cmd_queue.is_empty() {
+                        self.request_taskbar_attention(ctx);
                     }
                 }
                 BgEvent::HistoryOpFinished {
@@ -1427,6 +1436,63 @@ impl AiPatchApp {
             .map(|l| l.text.as_str())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    fn request_taskbar_attention(&self, ctx: &egui::Context) {
+        if self.config.flash_taskbar_on_events {
+            flash_taskbar_if_background(ctx);
+        }
+    }
+
+    pub(super) fn has_terminal_error(&self) -> bool {
+        self.terminal_lines.iter().any(|l| {
+            l.kind == TerminalLineKind::Error
+                && (l.text.starts_with("[FAIL]")
+                    || l.text.starts_with("[TIMEOUT]")
+                    || l.text.starts_with("[CANCELLED]")
+                    || l.text.starts_with("[ERROR]"))
+        })
+    }
+
+    /// Returns only the most recent command block (header + command + output + exit line).
+    pub(super) fn collect_last_terminal_run(&self) -> Option<String> {
+        if self.terminal_lines.is_empty() {
+            return None;
+        }
+        let start = self
+            .terminal_lines
+            .iter()
+            .rposition(|l| l.kind == TerminalLineKind::System && l.text.starts_with("── ["))
+            .unwrap_or(0);
+        Some(
+            self.terminal_lines[start..]
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    }
+
+    /// Returns only the most recent failed command block (without earlier successful commands).
+    pub(super) fn collect_last_terminal_error(&self) -> Option<String> {
+        let end = self.terminal_lines.iter().rposition(|l| {
+            l.kind == TerminalLineKind::Error
+                && (l.text.starts_with("[FAIL]")
+                    || l.text.starts_with("[TIMEOUT]")
+                    || l.text.starts_with("[CANCELLED]")
+                    || l.text.starts_with("[ERROR]"))
+        })?;
+        let start = self.terminal_lines[..=end]
+            .iter()
+            .rposition(|l| l.kind == TerminalLineKind::System && l.text.starts_with("── ["))
+            .unwrap_or(0);
+        Some(
+            self.terminal_lines[start..=end]
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
     }
 
     fn apply_pending_pack_selection(&mut self) {
@@ -1959,6 +2025,7 @@ impl AiPatchApp {
                 );
                 return;
             }
+                self.request_taskbar_attention(ctx);
 
             // Patch has errors or requires manual review
             let has_error = load_res.is_err()
@@ -1977,6 +2044,7 @@ impl AiPatchApp {
                 Ok(msg) => self.notify(msg, has_error),
                 Err(err) => self.notify(err, true),
             }
+            self.request_taskbar_attention(ctx);
         }
     }
 
@@ -3248,6 +3316,23 @@ fn format_command_exit(
     }
 }
 
+/// Flashes the taskbar / dock icon only when AiPatch is NOT the active foreground window.
+fn flash_taskbar_if_background(ctx: &egui::Context) {
+    #[cfg(windows)]
+    {
+        let _ = ctx;
+        unsafe {
+            win32_focus::flash_current_process_window_if_background();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+            egui::UserAttentionType::Informational,
+        ));
+    }
+}
+
 /// Brings AiPatch to the foreground without simulating an Alt (VK_MENU) keypress,
 /// preventing accidental triggers of global hotkeys (like Mumble's Right Alt mute).
 fn focus_app_window(ctx: &egui::Context, keep_always_on_top: bool) {
@@ -3275,6 +3360,17 @@ mod win32_focus {
     const SWP_NOMOVE: u32 = 0x0002;
     const SWP_NOACTIVATE: u32 = 0x0010;
     const SWP_SHOWWINDOW: u32 = 0x0040;
+    const FLASHW_TRAY: u32 = 0x0000_0002;
+    const FLASHW_TIMERNOFG: u32 = 0x0000_000C;
+
+    #[repr(C)]
+    struct FlashInfo {
+        cb_size: u32,
+        hwnd: isize,
+        dw_flags: u32,
+        u_count: u32,
+        dw_timeout: u32,
+    }
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -3303,6 +3399,7 @@ mod win32_focus {
             cy: i32,
             u_flags: u32,
         ) -> i32;
+        fn FlashWindowEx(pfwi: *mut FlashInfo) -> i32;
     }
 
     struct SearchCtx {
@@ -3362,6 +3459,26 @@ mod win32_focus {
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
             SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
         }
+    }
+
+    pub unsafe fn flash_current_process_window_if_background() {
+        let mut ctx = SearchCtx {
+            pid: GetCurrentProcessId(),
+            found_hwnd: 0,
+        };
+        EnumWindows(enum_cb, (&mut ctx as *mut SearchCtx) as isize);
+        let hwnd = ctx.found_hwnd;
+        if hwnd == 0 || GetForegroundWindow() == hwnd {
+            return;
+        }
+        let mut info = FlashInfo {
+            cb_size: std::mem::size_of::<FlashInfo>() as u32,
+            hwnd,
+            dw_flags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+            u_count: 0,
+            dw_timeout: 0,
+        };
+        FlashWindowEx(&mut info);
     }
 }
 

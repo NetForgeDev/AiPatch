@@ -122,6 +122,14 @@ impl AiPatchApp {
                             "sec",
                             p,
                         );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
+                            "Flash Taskbar on Background Events",
+                            "Blink AiPatch in the taskbar/dock when a patch arrives, finishes, fails, or needs input while you are in another window.",
+                            &mut self.config.flash_taskbar_on_events,
+                            p,
+                        );
                     });
 
                     ui.add_space(12.0);
