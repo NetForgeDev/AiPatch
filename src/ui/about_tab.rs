@@ -230,10 +230,10 @@ impl AiPatchApp {
                     ui.add_space(4.0);
                     let upd_note = if !cfg!(windows) {
                         "Clean In-Place Update: downloads the native platform archive, verifies the binary, swaps it in place, and relaunches automatically."
-                    } else if AppConfig::is_exe_dir_writable() {
-                        "Clean In-Place Update: swaps only the executable in its current folder and relaunches automatically without touching your config or backups."
+                    } else if AppConfig::is_installed_mode() || !AppConfig::is_exe_dir_writable() {
+                        "Installed Mode Update: downloads AiPatch-Windows-x64-Setup.exe and runs a silent upgrade so Windows Installed Apps version, shortcuts, and binary all stay in sync."
                     } else {
-                        "Protected Install Folder Detected: downloads AiPatch-Setup.exe and runs a clean silent upgrade with automatic relaunch."
+                        "Clean In-Place Update: swaps only the executable in its current folder and relaunches automatically without touching your config or backups."
                     };
                     ui.label(RichText::new(upd_note).size(11.0).color(p.text_secondary));
                 }

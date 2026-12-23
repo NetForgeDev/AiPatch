@@ -299,6 +299,7 @@ pub struct AiPatchApp {
     pub(super) terminal_cancel: Option<Arc<AtomicBool>>,
     pub(super) terminal_auto_scroll: bool,
     pub(super) terminal_active_cmd: Option<String>,
+    pub(super) terminal_expanded: bool,
     pub(super) terminal_stdin_tx: Option<Sender<String>>,
     pub(super) terminal_stdin_input: String,
     pub(super) terminal_timeout_warning: Option<TimeoutWarningState>,
@@ -498,6 +499,7 @@ impl AiPatchApp {
             terminal_cancel: None,
             terminal_auto_scroll: true,
             terminal_active_cmd: None,
+            terminal_expanded: false,
             terminal_stdin_tx: None,
             terminal_stdin_input: String::new(),
             terminal_timeout_warning: None,
@@ -600,20 +602,23 @@ impl AiPatchApp {
         if self.installing_app_update {
             return;
         }
-        let can_swap_in_place = AppConfig::is_exe_dir_writable();
-        let (use_installer, target_url) = if can_swap_in_place {
-            if let Some(u) = exe_url {
-                (false, u)
-            } else if let Some(u) = installer_url {
+        // On Windows Installed mode (even Per-User writable AppData installs), run Setup.exe
+        // so Windows Registry DisplayVersion (Installed Apps) and shortcuts stay updated.
+        let prefer_installer =
+            cfg!(windows) && (AppConfig::is_installed_mode() || !AppConfig::is_exe_dir_writable());
+        let (use_installer, target_url) = if prefer_installer {
+            if let Some(u) = installer_url {
                 (true, u)
+            } else if let Some(u) = exe_url {
+                (false, u)
             } else {
                 self.notify("No downloadable update asset found for this release.", true);
                 return;
             }
-        } else if let Some(u) = installer_url {
-            (true, u)
         } else if let Some(u) = exe_url {
             (false, u)
+        } else if let Some(u) = installer_url {
+            (true, u)
         } else {
             self.notify("No downloadable update asset found for this release.", true);
             return;

@@ -833,7 +833,7 @@ fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
 pub fn build_prompt_from_config(base: &str, cfg: &AppConfig) -> String {
     let split_line = match cfg.prompt_split_mode {
         PromptSplitMode::Auto => {
-            "- Large changes: output everything in one reply when safe; split into parts (\"Part 1/N — reply 'next' to continue.\" outside the code block) ONLY if a single reply risks output truncation or spans many large files, and always follow the user's preference if they request single-reply or specific chunk sizes.".to_string()
+            "- Large changes: proactively split into parts if >4 files or >250 changed lines (\"Part 1/N — reply 'next' to continue.\" outside the block) so output never truncates or drops @@END; always follow the user if they ask for one reply or a custom size.".to_string()
         }
         PromptSplitMode::SingleReply => {
             "- Large changes: output ALL changes in a single reply without splitting into parts unless the user explicitly asks to split.".to_string()

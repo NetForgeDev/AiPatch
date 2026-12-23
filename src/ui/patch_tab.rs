@@ -677,23 +677,56 @@ impl AiPatchApp {
         }
 
         if let Some(plan) = self.current_plan.clone() {
-            for w in &plan.warnings {
+            if !plan.warnings.is_empty() {
                 egui::Frame::new()
                     .fill(p.warning_bg)
+                    .stroke(Stroke::new(1.0_f32, p.warning))
                     .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::same(8))
+                    .inner_margin(Margin::symmetric(10, 6))
                     .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("Warning: {w}"))
-                                    .color(p.warning)
-                                    .size(12.0),
+                        let inner_w = ui.available_width().max(120.0);
+                        ui.set_max_width(inner_w);
+                        if plan.warnings.len() == 1 {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("Warning: {}", plan.warnings[0]))
+                                        .color(p.warning)
+                                        .size(12.0)
+                                        .strong(),
+                                )
+                                .wrap(),
+                            );
+                        } else {
+                            let hdr = format!(
+                                "Parser Warnings ({}) — auto-recovered (click to expand details)",
+                                plan.warnings.len()
+                            );
+                            egui::CollapsingHeader::new(
+                                RichText::new(hdr).color(p.warning).size(12.0).strong(),
                             )
-                            .wrap(),
-                        );
+                            .id_salt("patch_warnings_group")
+                            .default_open(false)
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("patch_warnings_scroll")
+                                    .max_height(130.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        for w in &plan.warnings {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!("• {w}"))
+                                                        .color(p.warning)
+                                                        .size(11.5),
+                                                )
+                                                .wrap(),
+                                            );
+                                        }
+                                    });
+                            });
+                        }
                     });
-                ui.add_space(4.0);
+                ui.add_space(6.0);
             }
 
             if plan.previews.is_empty() {

@@ -16,53 +16,120 @@ impl AiPatchApp {
         let has_err = self.has_terminal_error();
         let mut jump_to_bottom_req = false;
 
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Terminal & Command Runner").size(20.0).strong());
-            if is_running {
-                ui.spinner();
-                theme::badge(ui, "RUNNING", p.warning, p.warning_bg);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if self.terminal_expanded && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.terminal_expanded = false;
+        }
+
+        let copy_lbl = if has_err {
+            "Copy Last Error"
+        } else {
+            "Copy Last Run"
+        };
+        let expand_lbl = if self.terminal_expanded {
+            "Restore View"
+        } else {
+            "Expand Log"
+        };
+        let needed_w = if is_running {
+            940.0
+        } else if !self.terminal_auto_scroll && has_logs {
+            870.0
+        } else {
+            790.0
+        };
+
+        if ui.available_width() >= needed_w {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Terminal & Command Runner").size(20.0).strong());
                 if is_running {
-                    let stop_btn = egui::Button::new(
-                        RichText::new("Stop Process").color(p.danger).strong(),
-                    )
-                    .fill(p.danger_bg)
-                    .stroke(Stroke::new(1.0_f32, p.danger))
-                    .corner_radius(CornerRadius::same(6));
-                    if ui.add(stop_btn).clicked() {
-                        self.cancel_active_execution();
-                    }
+                    ui.spinner();
+                    theme::badge(ui, "RUNNING", p.warning, p.warning_bg);
                 }
-                if ui
-                    .add_enabled(has_logs, egui::Button::new("Clear Log"))
-                    .clicked()
-                {
-                    self.terminal_lines.clear();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if is_running {
+                        let stop_btn = egui::Button::new(
+                            RichText::new("Stop Process").color(p.danger).strong(),
+                        )
+                        .fill(p.danger_bg)
+                        .stroke(Stroke::new(1.0_f32, p.danger))
+                        .corner_radius(CornerRadius::same(6));
+                        if ui.add(stop_btn).clicked() {
+                            self.cancel_active_execution();
+                        }
+                    }
+                    if ui
+                        .button(expand_lbl)
+                        .on_hover_text("Expand or restore the Terminal log area (Esc to restore)")
+                        .clicked()
+                    {
+                        self.terminal_expanded = !self.terminal_expanded;
+                    }
+                    if ui
+                        .add_enabled(has_logs, egui::Button::new("Clear Log"))
+                        .clicked()
+                    {
+                        self.terminal_lines.clear();
+                        self.terminal_auto_scroll = true;
+                    }
+                    if ui
+                        .add_enabled(has_logs, egui::Button::new("Copy All"))
+                        .on_hover_text("Copy the entire Terminal history")
+                        .clicked()
+                    {
+                        let combined = self.collect_terminal_text();
+                        if self.set_clipboard_text(&combined) {
+                            self.notify("Full terminal log copied!", false);
+                        }
+                    }
+                    if ui
+                        .add_enabled(has_logs, theme::primary_button(copy_lbl, p))
+                        .on_hover_text(if has_err {
+                            "Copies only the most recent failed command and its output for AI"
+                        } else {
+                            "Copies only the most recent command and its output for AI"
+                        })
+                        .clicked()
+                    {
+                        let text_opt = if has_err {
+                            self.collect_last_terminal_error()
+                        } else {
+                            self.collect_last_terminal_run()
+                        };
+                        if let Some(txt) = text_opt {
+                            if self.set_clipboard_text(&txt) {
+                                let msg = if has_err {
+                                    "Last failed command & log copied for AI!"
+                                } else {
+                                    "Last command output copied for AI!"
+                                };
+                                self.notify(msg, false);
+                            }
+                        }
+                    }
+                    if has_logs && !self.terminal_auto_scroll && ui.button("Jump ↓").clicked() {
+                        self.terminal_auto_scroll = true;
+                        jump_to_bottom_req = true;
+                    }
+                    theme::fluent_checkbox(ui, &mut self.terminal_auto_scroll, "Auto-scroll", p);
+                });
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Terminal & Command Runner").size(20.0).strong());
+                if is_running {
+                    ui.spinner();
+                    theme::badge(ui, "RUNNING", p.warning, p.warning_bg);
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                theme::fluent_checkbox(ui, &mut self.terminal_auto_scroll, "Auto-scroll", p);
+                if has_logs && !self.terminal_auto_scroll && ui.button("Jump ↓").clicked() {
                     self.terminal_auto_scroll = true;
+                    jump_to_bottom_req = true;
                 }
-                if ui
-                    .add_enabled(has_logs, egui::Button::new("Copy All"))
-                    .on_hover_text("Copy the entire Terminal history")
-                    .clicked()
-                {
-                    let combined = self.collect_terminal_text();
-                    if self.set_clipboard_text(&combined) {
-                        self.notify("Full terminal log copied!", false);
-                    }
-                }
-                let copy_lbl = if has_err {
-                    "Copy Last Error"
-                } else {
-                    "Copy Last Run"
-                };
                 if ui
                     .add_enabled(has_logs, theme::primary_button(copy_lbl, p))
-                    .on_hover_text(if has_err {
-                        "Copies only the most recent failed command and its output for AI"
-                    } else {
-                        "Copies only the most recent command and its output for AI"
-                    })
                     .clicked()
                 {
                     let text_opt = if has_err {
@@ -81,65 +148,97 @@ impl AiPatchApp {
                         }
                     }
                 }
-                if has_logs && !self.terminal_auto_scroll && ui.button("Jump ↓").clicked() {
-                    self.terminal_auto_scroll = true;
-                    jump_to_bottom_req = true;
+                if ui
+                    .add_enabled(has_logs, egui::Button::new("Copy All"))
+                    .clicked()
+                {
+                    let combined = self.collect_terminal_text();
+                    if self.set_clipboard_text(&combined) {
+                        self.notify("Full terminal log copied!", false);
+                    }
                 }
-                theme::fluent_checkbox(ui, &mut self.terminal_auto_scroll, "Auto-scroll", p);
+                if ui
+                    .add_enabled(has_logs, egui::Button::new("Clear Log"))
+                    .clicked()
+                {
+                    self.terminal_lines.clear();
+                    self.terminal_auto_scroll = true;
+                }
+                if ui
+                    .button(expand_lbl)
+                    .on_hover_text("Expand or restore the Terminal log area (Esc to restore)")
+                    .clicked()
+                {
+                    self.terminal_expanded = !self.terminal_expanded;
+                }
+                if is_running {
+                    let stop_btn = egui::Button::new(
+                        RichText::new("Stop Process").color(p.danger).strong(),
+                    )
+                    .fill(p.danger_bg)
+                    .stroke(Stroke::new(1.0_f32, p.danger))
+                    .corner_radius(CornerRadius::same(6));
+                    if ui.add(stop_btn).clicked() {
+                        self.cancel_active_execution();
+                    }
+                }
             });
-        });
+        }
 
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(format!("Working Dir: {}", self.project_root.display()))
-                    .monospace()
-                    .size(11.5)
-                    .color(p.text_secondary),
-            );
-            ui.label(RichText::new("|").color(p.card_border));
-            let proxy_note = if self.config.proxy.apply_to_shell {
-                net::proxy_display_url(&self.config.proxy)
-            } else {
-                "Direct (Shell proxy off)".into()
-            };
-            ui.label(
-                RichText::new(format!("Proxy: {proxy_note}"))
-                    .size(11.5)
-                    .color(p.text_secondary),
-            );
-            ui.label(RichText::new("|").color(p.card_border));
-            let run_col = if self.config.allow_shell_commands {
-                p.success
-            } else {
-                p.warning
-            };
-            ui.label(
-                RichText::new("Allow @@RUN:")
-                    .size(11.5)
-                    .color(run_col)
-                    .strong(),
-            );
-            if theme::fluent_toggle(ui, &mut self.config.allow_shell_commands, p)
-                .on_hover_text(
-                    "Allow AI patches to run shell commands (@@RUN). Always requires manual Apply (never Zero-Click). Synced with Settings.",
-                )
-                .changed()
-            {
-                self.save_config();
-                self.refresh_preview();
-                let msg = if self.config.allow_shell_commands {
-                    "Shell commands (@@RUN) enabled (manual Apply still required)."
+        if !self.terminal_expanded {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("Working Dir: {}", self.project_root.display()))
+                        .monospace()
+                        .size(11.5)
+                        .color(p.text_secondary),
+                );
+                ui.label(RichText::new("|").color(p.card_border));
+                let proxy_note = if self.config.proxy.apply_to_shell {
+                    net::proxy_display_url(&self.config.proxy)
                 } else {
-                    "Shell commands (@@RUN) disabled."
+                    "Direct (Shell proxy off)".into()
                 };
-                self.notify(msg, false);
-            }
-        });
+                ui.label(
+                    RichText::new(format!("Proxy: {proxy_note}"))
+                        .size(11.5)
+                        .color(p.text_secondary),
+                );
+                ui.label(RichText::new("|").color(p.card_border));
+                let run_col = if self.config.allow_shell_commands {
+                    p.success
+                } else {
+                    p.warning
+                };
+                ui.label(
+                    RichText::new("Allow @@RUN:")
+                        .size(11.5)
+                        .color(run_col)
+                        .strong(),
+                );
+                if theme::fluent_toggle(ui, &mut self.config.allow_shell_commands, p)
+                    .on_hover_text(
+                        "Allow AI patches to run shell commands (@@RUN). Always requires manual Apply (never Zero-Click). Synced with Settings.",
+                    )
+                    .changed()
+                {
+                    self.save_config();
+                    self.refresh_preview();
+                    let msg = if self.config.allow_shell_commands {
+                        "Shell commands (@@RUN) enabled (manual Apply still required)."
+                    } else {
+                        "Shell commands (@@RUN) disabled."
+                    };
+                    self.notify(msg, false);
+                }
+            });
+        }
 
         ui.add_space(8.0);
 
-        // Command input bar (switches to live interactive stdin mode while a process is running)
+        // Command input bar (hidden in Expand Log mode unless a running process needs interactive stdin)
+        if !self.terminal_expanded || (is_running && self.terminal_stdin_tx.is_some()) {
         theme::fluent_card(p).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             if is_running && self.terminal_stdin_tx.is_some() {
@@ -298,6 +397,7 @@ impl AiPatchApp {
                 });
             }
         });
+        }
 
         if let Some(warn) = self.terminal_timeout_warning.clone() {
             ui.add_space(6.0);
@@ -485,6 +585,7 @@ impl AiPatchApp {
                         if self.terminal_auto_scroll {
                             scroll = scroll.stick_to_bottom(true);
                         }
+                        let mut dragging_text_sel = false;
                         let scroll_out = scroll.show(ui, |ui| {
                             let mut readonly_slice = full_text.as_str();
                             let resp = ui.add(
@@ -494,6 +595,8 @@ impl AiPatchApp {
                                     .desired_width(f32::INFINITY)
                                     .layouter(&mut layouter),
                             );
+                            dragging_text_sel = resp.dragged()
+                                || (ui.input(|i| i.pointer.primary_down()) && resp.has_focus());
                             let total_chars = full_text.chars().count();
                             let preserved_sel =
                                 theme::read_preserved_selection(ui.ctx(), &resp, total_chars);
@@ -555,7 +658,7 @@ impl AiPatchApp {
                             });
                         });
 
-                        // Smart follow: pause auto-scroll on explicit user scroll-up so live logs never fight the user
+                        // Smart follow + drag-selection autoscroll (scrolls smoothly when dragging past top/bottom edges)
                         let max_offset =
                             (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
                         let dist_from_bottom = (max_offset - scroll_out.state.offset.y).max(0.0);
@@ -563,6 +666,32 @@ impl AiPatchApp {
                             let mut st = scroll_out.state;
                             st.offset.y = max_offset;
                             st.store(ui.ctx(), scroll_out.id);
+                        } else if dragging_text_sel {
+                            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                                let edge = 24.0;
+                                if pos.y > scroll_out.inner_rect.bottom() - edge
+                                    && dist_from_bottom > 0.5
+                                {
+                                    let speed = ((pos.y - (scroll_out.inner_rect.bottom() - edge))
+                                        * 0.65)
+                                        .clamp(5.0, 28.0);
+                                    let mut st = scroll_out.state;
+                                    st.offset.y = (st.offset.y + speed).min(max_offset);
+                                    st.store(ui.ctx(), scroll_out.id);
+                                    ui.ctx().request_repaint();
+                                } else if pos.y < scroll_out.inner_rect.top() + edge
+                                    && scroll_out.state.offset.y > 0.5
+                                {
+                                    let speed = (((scroll_out.inner_rect.top() + edge) - pos.y)
+                                        * 0.65)
+                                        .clamp(5.0, 28.0);
+                                    let mut st = scroll_out.state;
+                                    st.offset.y = (st.offset.y - speed).max(0.0);
+                                    st.store(ui.ctx(), scroll_out.id);
+                                    self.terminal_auto_scroll = false;
+                                    ui.ctx().request_repaint();
+                                }
+                            }
                         } else {
                             let pointer_inside = ui.rect_contains_pointer(scroll_out.inner_rect);
                             let user_scrolled_up =
