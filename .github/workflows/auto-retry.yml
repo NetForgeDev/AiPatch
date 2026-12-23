@@ -4,8 +4,6 @@ on:
   workflow_run:
     workflows: ["Build & Release Multi-Platform Binaries"]
     types: [completed]
-  schedule:
-    - cron: "*/30 * * * *"
   workflow_dispatch:
 
 permissions:
