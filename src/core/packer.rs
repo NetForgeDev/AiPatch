@@ -362,50 +362,17 @@ pub fn extract_file_outline(content: &str, rel_path: &str) -> String {
         } else if is_yaml {
             indent == 0 && !t.starts_with('-') && t.contains(':')
         } else {
-            let common_decl = t.starts_with("pub fn ")
-                || t.starts_with("pub(crate) fn ")
-                || t.starts_with("pub(super) fn ")
-                || t.starts_with("pub async fn ")
-                || t.starts_with("async fn ")
-                || t.starts_with("fn ")
-                || t.starts_with("pub struct ")
-                || t.starts_with("struct ")
-                || t.starts_with("pub enum ")
-                || t.starts_with("enum ")
-                || t.starts_with("pub trait ")
-                || t.starts_with("trait ")
-                || t.starts_with("impl ")
-                || t.starts_with("impl<")
-                || t.starts_with("pub mod ")
-                || t.starts_with("mod ")
-                || t.starts_with("pub type ")
-                || t.starts_with("type ")
-                || t.starts_with("pub const ")
-                || t.starts_with("macro_rules!")
-                || t.starts_with("export ")
-                || t.starts_with("function ")
-                || t.starts_with("async function ")
-                || t.starts_with("class ")
-                || t.starts_with("class_name ")
-                || t.starts_with("interface ")
-                || t.starts_with("def ")
-                || t.starts_with("async def ")
-                || t.starts_with("func ")
-                || t.starts_with("static func ")
-                || t.starts_with("signal ")
-                || t.starts_with("@export")
-                || t.starts_with("namespace ")
-                || t.starts_with("package ")
-                || t.starts_with("module ")
-                || t.starts_with("record ")
-                || t.starts_with("protocol ")
-                || t.starts_with("extension ")
-                || t.starts_with("fun ")
-                || t.starts_with("public ")
-                || t.starts_with("private ")
-                || t.starts_with("protected ")
-                || t.starts_with("internal ")
-                || t.starts_with("abstract ")
+            const COMMON_DECL_PREFIXES: &[&str] = &[
+                "pub fn ", "pub(crate) fn ", "pub(super) fn ", "pub async fn ", "async fn ",
+                "fn ", "pub struct ", "struct ", "pub enum ", "enum ", "pub trait ", "trait ",
+                "impl ", "impl<", "pub mod ", "mod ", "pub type ", "type ", "pub const ",
+                "macro_rules!", "export ", "function ", "async function ", "class ",
+                "class_name ", "interface ", "def ", "async def ", "func ", "static func ",
+                "signal ", "@export", "namespace ", "package ", "module ", "record ",
+                "protocol ", "extension ", "fun ", "public ", "private ", "protected ",
+                "internal ", "abstract ",
+            ];
+            let common_decl = COMMON_DECL_PREFIXES.iter().any(|p| t.starts_with(p))
                 || (t.starts_with('[') && t.ends_with(']') && !t.starts_with("[[bin]]") && t.len() < 48);
 
             let js_extra = is_js_ts

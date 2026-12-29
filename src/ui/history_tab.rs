@@ -2,16 +2,20 @@
 use crate::core::backup::{self, BackupRecord};
 use crate::ui::app::{AiPatchApp, ConfirmAction, HistoryDetailTab};
 use crate::ui::theme::{self, FluentPalette};
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use std::collections::HashSet;
 
 impl AiPatchApp {
     pub(super) fn render_history_tab(
         &mut self,
         ui: &mut egui::Ui,
-        _ctx: &egui::Context,
+        ctx: &egui::Context,
         p: &FluentPalette,
     ) {
+        if self.history_dirty && !self.loading_history {
+            self.spawn_refresh_history(ctx.clone());
+        }
+
         let valid_ids: HashSet<String> = self
             .history_records
             .iter()
@@ -25,42 +29,56 @@ impl AiPatchApp {
             "Clear All History"
         };
         let busy = self.running_history_op || self.applying_patch;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Backup History & Undo").size(20.0).strong());
-            if self.running_history_op {
-                ui.spinner();
-                ui.label(
-                    RichText::new("Working in background...")
-                        .color(p.accent)
-                        .size(12.0),
-                );
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(!busy, egui::Button::new("Refresh")).clicked() {
-                    self.history_records = self.load_visible_history();
+        let is_loading = self.loading_history;
+        let has_records = !self.history_records.is_empty();
+        let mut actions = Vec::with_capacity(2);
+        if has_records {
+            actions.push(theme::TabBtn::normal(clear_btn_lbl).enabled(!busy));
+        }
+        actions.push(theme::TabBtn::normal("Refresh").enabled(!busy && !is_loading));
+        let refresh_idx = actions.len() - 1;
+
+        let mut scope_changed = false;
+        let hdr_click = theme::responsive_tab_header(
+            ui,
+            "Backup History & Undo",
+            720.0,
+            p,
+            |ui| {
+                if busy || is_loading {
+                    ui.spinner();
+                    let msg = if is_loading {
+                        "Loading history..."
+                    } else {
+                        "Working in background..."
+                    };
+                    ui.label(RichText::new(msg).color(p.accent).size(12.0));
                 }
-                if !self.history_records.is_empty()
-                    && ui
-                        .add_enabled(!busy, egui::Button::new(clear_btn_lbl))
-                        .clicked()
-                {
-                    self.confirm_action = Some(ConfirmAction::ClearAllHistory);
-                }
-                if theme::fluent_checkbox(
+            },
+            |ui| {
+                scope_changed = theme::fluent_checkbox(
                     ui,
                     &mut self.config.history_current_project_only,
                     "Current Project Only",
                     p,
                 )
-                .changed()
-                {
-                    self.save_config();
-                    self.selected_history_ids.clear();
-                    self.expanded_snapshot_id = None;
-                    self.history_records = self.load_visible_history();
-                }
-            });
-        });
+                .changed();
+            },
+            &actions,
+        );
+
+        if scope_changed {
+            self.save_config();
+            self.selected_history_ids.clear();
+            self.expanded_snapshot_id = None;
+            self.spawn_refresh_history(ctx.clone());
+        } else if let Some(idx) = hdr_click {
+            if idx == refresh_idx {
+                self.spawn_refresh_history(ctx.clone());
+            } else {
+                self.confirm_action = Some(ConfirmAction::ClearAllHistory);
+            }
+        }
         ui.add_space(10.0);
 
         if self.history_records.is_empty() {
@@ -257,6 +275,7 @@ impl AiPatchApp {
 
         let mut copy_patch_text: Option<String> = None;
         let mut reload_patch_text: Option<String> = None;
+        let mut load_details_req: Option<BackupRecord> = None;
 
 
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -378,6 +397,9 @@ impl AiPatchApp {
                                                         self.expanded_snapshot_id =
                                                             Some(rec.manifest.id.clone());
                                                         self.selected_history_op_idx = 0;
+                                                        if !rec.manifest.details_loaded {
+                                                            load_details_req = Some(rec.clone());
+                                                        }
                                                     }
                                                 }
                                             },
@@ -420,6 +442,9 @@ impl AiPatchApp {
                                                 self.expanded_snapshot_id =
                                                     Some(rec.manifest.id.clone());
                                                 self.selected_history_op_idx = 0;
+                                                if !rec.manifest.details_loaded {
+                                                    load_details_req = Some(rec.clone());
+                                                }
                                             }
                                         }
                                         if rec.manifest.status == "RESTORED" {
@@ -515,7 +540,24 @@ impl AiPatchApp {
                                         .color(p.text_secondary),
                                 );
 
-                                if is_expanded {
+                                if is_expanded && !rec.manifest.details_loaded {
+                                    ui.add_space(8.0);
+                                    ui.separator();
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label(
+                                            RichText::new("Loading snapshot details...")
+                                                .color(p.text_secondary)
+                                                .size(12.0),
+                                        );
+                                    });
+                                    if self.loading_history_details_id.is_none()
+                                        && load_details_req.is_none()
+                                    {
+                                        load_details_req = Some(rec.clone());
+                                    }
+                                } else if is_expanded {
                                     ui.add_space(8.0);
                                     ui.separator();
                                     ui.add_space(6.0);
@@ -651,157 +693,25 @@ impl AiPatchApp {
                                                 });
                                                 ui.add_space(6.0);
 
-                                                let before_lines: Vec<&str> = op
-                                                    .before_preview
-                                                    .as_deref()
-                                                    .map(|s| s.lines().collect())
-                                                    .unwrap_or_default();
-                                                let after_lines: Vec<&str> = op
-                                                    .after_preview
-                                                    .as_deref()
-                                                    .map(|s| s.lines().collect())
-                                                    .unwrap_or_default();
-
                                                 ui.columns(2, |cols| {
-                                                    egui::Frame::new()
-                                                        .fill(p.canvas_bg)
-                                                        .stroke(Stroke::new(1.0_f32, p.card_border))
-                                                        .corner_radius(CornerRadius::same(6))
-                                                        .inner_margin(Margin::same(10))
-                                                        .show(&mut cols[0], |ui| {
-                                                            ui.horizontal(|ui| {
-                                                                ui.label(
-                                                                    RichText::new("BEFORE")
-                                                                        .color(p.danger)
-                                                                        .strong()
-                                                                        .size(11.5),
-                                                                );
-                                                                ui.with_layout(
-                                                                    egui::Layout::right_to_left(
-                                                                        egui::Align::Center,
-                                                                    ),
-                                                                    |ui| {
-                                                                        ui.label(
-                                                                            RichText::new(format!(
-                                                                                "{} line(s)",
-                                                                                before_lines.len()
-                                                                            ))
-                                                                            .size(11.0)
-                                                                            .color(p.text_secondary),
-                                                                        );
-                                                                    },
-                                                                );
-                                                            });
-                                                            ui.separator();
-                                                            if op.before_preview.is_none() {
-                                                                ui.label(
-                                                                    RichText::new(
-                                                                        "(File did not exist)",
-                                                                    )
-                                                                    .monospace()
-                                                                    .size(11.5)
-                                                                    .color(p.text_secondary),
-                                                                );
-                                                            } else {
-                                                                egui::ScrollArea::both()
-                                                                    .id_salt(format!(
-                                                                        "before_{}_{}",
-                                                                        rec.manifest.id, idx
-                                                                    ))
-                                                                    .max_height(210.0)
-                                                                    .show_rows(
-                                                                        ui,
-                                                                        16.0,
-                                                                        before_lines.len().max(1),
-                                                                        |ui, range| {
-                                                                            for ln in range {
-                                                                                if let Some(txt) =
-                                                                                    before_lines.get(ln)
-                                                                                {
-                                                                                    ui.label(
-                                                                                        RichText::new(format!(
-                                                                                            "{:>4} | {txt}",
-                                                                                            ln + 1
-                                                                                        ))
-                                                                                        .monospace()
-                                                                                        .size(11.5)
-                                                                                        .color(p.text_primary),
-                                                                                    );
-                                                                                }
-                                                                            }
-                                                                        },
-                                                                    );
-                                                            }
-                                                        });
-
-                                                    egui::Frame::new()
-                                                        .fill(p.canvas_bg)
-                                                        .stroke(Stroke::new(1.0_f32, p.card_border))
-                                                        .corner_radius(CornerRadius::same(6))
-                                                        .inner_margin(Margin::same(10))
-                                                        .show(&mut cols[1], |ui| {
-                                                            ui.horizontal(|ui| {
-                                                                ui.label(
-                                                                    RichText::new("AFTER")
-                                                                        .color(p.success)
-                                                                        .strong()
-                                                                        .size(11.5),
-                                                                );
-                                                                ui.with_layout(
-                                                                    egui::Layout::right_to_left(
-                                                                        egui::Align::Center,
-                                                                    ),
-                                                                    |ui| {
-                                                                        ui.label(
-                                                                            RichText::new(format!(
-                                                                                "{} line(s)",
-                                                                                after_lines.len()
-                                                                            ))
-                                                                            .size(11.0)
-                                                                            .color(p.text_secondary),
-                                                                        );
-                                                                    },
-                                                                );
-                                                            });
-                                                            ui.separator();
-                                                            if op.after_preview.is_none() {
-                                                                ui.label(
-                                                                    RichText::new("(Deleted)")
-                                                                        .monospace()
-                                                                        .size(11.5)
-                                                                        .color(p.text_secondary),
-                                                                );
-                                                            } else {
-                                                                egui::ScrollArea::both()
-                                                                    .id_salt(format!(
-                                                                        "after_{}_{}",
-                                                                        rec.manifest.id, idx
-                                                                    ))
-                                                                    .max_height(210.0)
-                                                                    .show_rows(
-                                                                        ui,
-                                                                        16.0,
-                                                                        after_lines.len().max(1),
-                                                                        |ui, range| {
-                                                                            for ln in range {
-                                                                                if let Some(txt) =
-                                                                                    after_lines.get(ln)
-                                                                                {
-                                                                                    ui.label(
-                                                                                        RichText::new(format!(
-                                                                                            "{:>4} | {txt}",
-                                                                                            ln + 1
-                                                                                        ))
-                                                                                        .monospace()
-                                                                                        .size(11.5)
-                                                                                        .color(p.text_primary),
-                                                                                    );
-                                                                                }
-                                                                            }
-                                                                        },
-                                                                    );
-                                                            }
-                                                        });
+                                                    render_snapshot_pane(
+                                                        &mut cols[0],
+                                                        "BEFORE",
+                                                        p.danger,
+                                                        "(File did not exist)",
+                                                        op.before_preview.as_deref(),
+                                                        &format!("before_{}_{}", rec.manifest.id, idx),
+                                                        p,
+                                                    );
+                                                    render_snapshot_pane(
+                                                        &mut cols[1],
+                                                        "AFTER",
+                                                        p.success,
+                                                        "(Deleted)",
+                                                        op.after_preview.as_deref(),
+                                                        &format!("after_{}_{}", rec.manifest.id, idx),
+                                                        p,
+                                                    );
                                                 });
                                             }
                                         }
@@ -867,6 +777,10 @@ impl AiPatchApp {
                 });
         });
 
+        if let Some(rec) = load_details_req {
+            self.spawn_load_history_details(rec, ctx.clone());
+        }
+
         if let Some(txt) = copy_patch_text {
             if self.set_clipboard_text(&txt) {
                 self.notify("Original AI patch copied to clipboard!", false);
@@ -885,19 +799,13 @@ impl AiPatchApp {
         if let Some((err_details, raw_patch)) = self.reapply_error_dialog.clone() {
             let mut close_err = false;
             let mut load_in_applier = false;
-            egui::Window::new("Re-apply Conflict / Error")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .fixed_size([520.0, 260.0])
-                .frame(
-                    egui::Frame::new()
-                        .fill(p.card_bg)
-                        .stroke(Stroke::new(1.5_f32, p.danger))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::same(18)),
-                )
-                .show(ctx, |ui| {
+            theme::fluent_modal(
+                ctx,
+                "Re-apply Conflict / Error",
+                p.danger,
+                [520.0, 260.0],
+                p,
+                |ui| {
                     ui.label(
                         RichText::new("Re-apply was safely aborted (no files were corrupted):")
                             .color(p.danger)
@@ -976,19 +884,7 @@ impl AiPatchApp {
         };
         let border_col = if is_positive { p.accent } else { p.danger };
 
-        egui::Window::new(title)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size([440.0, 165.0])
-            .frame(
-                egui::Frame::new()
-                    .fill(p.card_bg)
-                    .stroke(Stroke::new(1.5_f32, border_col))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::same(18)),
-            )
-            .show(ctx, |ui| {
+        theme::fluent_modal(ctx, title, border_col, [440.0, 165.0], p, |ui| {
                 let msg = match &action {
                     ConfirmAction::DeleteSingleSnapshot(rec) => format!(
                         "Are you sure you want to permanently delete snapshot '{}' ({})?",
@@ -1253,4 +1149,64 @@ impl AiPatchApp {
             self.confirm_action = None;
         }
     }
+}
+
+/// Shared DRY pane renderer for Before/After snapshot file previews in History Inspect.
+fn render_snapshot_pane(
+    ui: &mut egui::Ui,
+    heading: &str,
+    heading_color: Color32,
+    empty_label: &str,
+    text_opt: Option<&str>,
+    scroll_id: &str,
+    p: &FluentPalette,
+) {
+    let lines: Vec<&str> = text_opt.map(|s| s.lines().collect()).unwrap_or_default();
+    egui::Frame::new()
+        .fill(p.canvas_bg)
+        .stroke(Stroke::new(1.0_f32, p.card_border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(heading)
+                        .color(heading_color)
+                        .strong()
+                        .size(11.5),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{} line(s)", lines.len()))
+                            .size(11.0)
+                            .color(p.text_secondary),
+                    );
+                });
+            });
+            ui.separator();
+            if text_opt.is_none() {
+                ui.label(
+                    RichText::new(empty_label)
+                        .monospace()
+                        .size(11.5)
+                        .color(p.text_secondary),
+                );
+            } else {
+                egui::ScrollArea::both()
+                    .id_salt(scroll_id)
+                    .max_height(210.0)
+                    .show_rows(ui, 16.0, lines.len().max(1), |ui, range| {
+                        for ln in range {
+                            if let Some(txt) = lines.get(ln) {
+                                ui.label(
+                                    RichText::new(format!("{:>4} | {txt}", ln + 1))
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(p.text_primary),
+                                );
+                            }
+                        }
+                    });
+            }
+        });
 }

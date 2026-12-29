@@ -1,6 +1,6 @@
 use crate::config::AppConfig;
 use crate::core::applier::{
-    build_plan_with_overlay, expand_from_directives, op_is_blocked_by_settings,
+    build_plan_with_overlay, expand_from_directives, op_is_blocked_by_settings, VirtualFs,
 };
 use crate::core::applier_match::apply_blocks_in_memory;
 use crate::core::model::{EditBlock, EditTarget, FindPattern, PatchDocument, PatchOp};
@@ -646,7 +646,7 @@ fn resolve_staged_content_before_failure(
     project_root: &Path,
     cfg: &AppConfig,
 ) -> (Option<String>, bool, bool) {
-    let mut virtual_files = HashMap::new();
+    let mut vfs = VirtualFs::new();
     let mut base_content = disk_content.clone();
     let mut staged_changed = false;
 
@@ -655,12 +655,12 @@ fn resolve_staged_content_before_failure(
             operations: doc.operations[..op_idx].to_vec(),
             warnings: Vec::new(),
         };
-        let (_, vfiles) = build_plan_with_overlay(&prefix_doc, project_root, cfg);
-        if let Some(overlay_entry) = vfiles.get(abs_path) {
-            base_content = overlay_entry.as_ref().map(|s| s.replace("\r\n", "\n"));
+        let (_, staged_vfs) = build_plan_with_overlay(&prefix_doc, project_root, cfg);
+        if let Some(overlay_entry) = staged_vfs.get_overlay(abs_path) {
+            base_content = overlay_entry.map(|s| s.replace("\r\n", "\n"));
             staged_changed = base_content != disk_content;
         }
-        virtual_files = vfiles;
+        vfs = staged_vfs;
     }
 
     let Some(snapshot_lf) = base_content.clone() else {
@@ -715,7 +715,7 @@ fn resolve_staged_content_before_failure(
             Some(&snapshot_lf),
             project_root,
             cfg,
-            &virtual_files,
+            &vfs,
         ) else {
             return (Some(snapshot_lf), staged_changed, false);
         };

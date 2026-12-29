@@ -388,6 +388,138 @@ pub fn action_chip(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TabBtnKind {
+    Normal,
+    Primary,
+    Danger,
+}
+
+pub struct TabBtn<'a> {
+    pub label: &'a str,
+    pub kind: TabBtnKind,
+    pub enabled: bool,
+    pub tooltip: Option<&'a str>,
+}
+
+impl<'a> TabBtn<'a> {
+    pub fn normal(label: &'a str) -> Self {
+        Self {
+            label,
+            kind: TabBtnKind::Normal,
+            enabled: true,
+            tooltip: None,
+        }
+    }
+
+    pub fn primary(label: &'a str) -> Self {
+        Self {
+            label,
+            kind: TabBtnKind::Primary,
+            enabled: true,
+            tooltip: None,
+        }
+    }
+
+    pub fn danger(label: &'a str) -> Self {
+        Self {
+            label,
+            kind: TabBtnKind::Danger,
+            enabled: true,
+            tooltip: None,
+        }
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: &'a str) -> Self {
+        self.tooltip = Some(tooltip);
+        self
+    }
+}
+
+fn render_tab_btn(ui: &mut egui::Ui, act: &TabBtn<'_>, p: &FluentPalette) -> bool {
+    let btn = match act.kind {
+        TabBtnKind::Normal => egui::Button::new(act.label),
+        TabBtnKind::Primary => primary_button(act.label, p),
+        TabBtnKind::Danger => danger_button(act.label, p),
+    };
+    let mut resp = ui.add_enabled(act.enabled, btn);
+    if let Some(tip) = act.tooltip {
+        resp = resp.on_hover_text(tip).on_disabled_hover_text(tip);
+    }
+    resp.clicked()
+}
+
+/// Shared DRY responsive tab header (wide single row or wrapped narrow two-row layout).
+pub fn responsive_tab_header(
+    ui: &mut egui::Ui,
+    title: &str,
+    wide_threshold: f32,
+    p: &FluentPalette,
+    render_status: impl FnOnce(&mut egui::Ui),
+    render_toggles: impl FnOnce(&mut egui::Ui),
+    actions: &[TabBtn<'_>],
+) -> Option<usize> {
+    let mut clicked = None;
+    if ui.available_width() >= wide_threshold {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(title).size(20.0).strong());
+            render_status(ui);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for (idx, act) in actions.iter().enumerate().rev() {
+                    if render_tab_btn(ui, act, p) {
+                        clicked = Some(idx);
+                    }
+                }
+                render_toggles(ui);
+            });
+        });
+    } else {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(title).size(20.0).strong());
+            render_status(ui);
+        });
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            render_toggles(ui);
+            for (idx, act) in actions.iter().enumerate() {
+                if render_tab_btn(ui, act, p) {
+                    clicked = Some(idx);
+                }
+            }
+        });
+    }
+    clicked
+}
+
+/// Shared Fluent Design 2 centered modal window container.
+pub fn fluent_modal<R>(
+    ctx: &egui::Context,
+    title: &str,
+    border: Color32,
+    size: [f32; 2],
+    p: &FluentPalette,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) {
+    egui::Window::new(title)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .fixed_size(size)
+        .frame(
+            Frame::new()
+                .fill(p.card_bg)
+                .stroke(Stroke::new(1.5_f32, border))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(18)),
+        )
+        .show(ctx, add_contents);
+}
+
 pub fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
     Frame::new()
         .fill(bg)

@@ -202,6 +202,14 @@ pub(super) enum BgEvent {
         refresh_files: bool,
         reapply_err: Option<(String, String)>,
     },
+    HistoryLoaded {
+        generation: u64,
+        records: Vec<BackupRecord>,
+    },
+    HistoryDetailsLoaded {
+        id: String,
+        result: Result<BackupRecord, String>,
+    },
 }
 
 pub(super) struct Toast {
@@ -311,6 +319,10 @@ pub struct AiPatchApp {
 
     // History & Undo tab state
     pub(super) history_records: Vec<BackupRecord>,
+    pub(super) loading_history: bool,
+    pub(super) history_dirty: bool,
+    history_generation: u64,
+    pub(super) loading_history_details_id: Option<String>,
     pub(super) history_filter: String,
     pub(super) selected_history_ids: HashSet<String>,
     pub(super) confirm_action: Option<ConfirmAction>,
@@ -423,11 +435,7 @@ impl AiPatchApp {
             .and_then(|c| c.get_text().ok())
             .unwrap_or_default();
 
-        let history_records = backup::list_snapshots_for_project(
-            &config,
-            &project_root,
-            !config.history_current_project_only,
-        );
+        let history_records = Vec::new();
         let ignore_folders_text = config.pack_ignore_folders.join(", ");
         let ignore_files_text = config.pack_ignore_file_patterns.join(", ");
         let initial_filter = config.pack_last_filter.clone();
@@ -509,6 +517,10 @@ impl AiPatchApp {
             checking_prompt_update: false,
             pending_prompt_update: initial_prompt_update,
             history_records,
+            loading_history: false,
+            history_dirty: true,
+            history_generation: 0,
+            loading_history_details_id: None,
             history_filter: String::new(),
             selected_history_ids: HashSet::new(),
             confirm_action: None,
@@ -559,6 +571,7 @@ impl AiPatchApp {
                 app.spawn_check_prompt_update(true, false, cc.egui_ctx.clone());
             }
         }
+        app.spawn_refresh_history(cc.egui_ctx.clone());
 
         app
     }
@@ -1178,6 +1191,7 @@ impl AiPatchApp {
                 } => {
                     self.running_history_op = false;
                     self.archive_password_prompt = None;
+                    self.history_dirty = false;
                     self.history_records = history;
                     if clear_last_backup {
                         self.last_backup = None;
@@ -1192,6 +1206,49 @@ impl AiPatchApp {
                         Ok(msg) if !msg.is_empty() => self.notify(msg, false),
                         Err(e) => self.notify(e, true),
                         _ => {}
+                    }
+                }
+                BgEvent::HistoryLoaded {
+                    generation,
+                    records,
+                } => {
+                    if generation == self.history_generation {
+                        self.loading_history = false;
+                        self.history_dirty = false;
+                        let prev_loaded: std::collections::HashMap<String, BackupRecord> = self
+                            .history_records
+                            .drain(..)
+                            .filter(|r| r.manifest.details_loaded)
+                            .map(|r| (r.manifest.id.clone(), r))
+                            .collect();
+                        self.history_records = records
+                            .into_iter()
+                            .map(|mut rec| {
+                                if let Some(cached) = prev_loaded.get(&rec.manifest.id) {
+                                    rec.manifest.raw_patch = cached.manifest.raw_patch.clone();
+                                    rec.manifest.operations = cached.manifest.operations.clone();
+                                    rec.manifest.details_loaded = true;
+                                }
+                                rec
+                            })
+                            .collect();
+                    }
+                }
+                BgEvent::HistoryDetailsLoaded { id, result } => {
+                    if self.loading_history_details_id.as_deref() == Some(id.as_str()) {
+                        self.loading_history_details_id = None;
+                    }
+                    match result {
+                        Ok(full_rec) => {
+                            if let Some(slot) = self
+                                .history_records
+                                .iter_mut()
+                                .find(|r| r.manifest.id == id)
+                            {
+                                *slot = full_rec;
+                            }
+                        }
+                        Err(e) => self.notify(format!("Failed loading snapshot details: {e}"), true),
                     }
                 }
             }
@@ -1212,12 +1269,44 @@ impl AiPatchApp {
         }
     }
 
-    pub(super) fn load_visible_history(&self) -> Vec<BackupRecord> {
-        backup::list_snapshots_for_project(
-            &self.config,
-            &self.project_root,
-            !self.config.history_current_project_only,
-        )
+    pub(super) fn spawn_refresh_history(&mut self, ctx: egui::Context) {
+        self.history_generation = self.history_generation.wrapping_add(1);
+        let generation = self.history_generation;
+        self.loading_history = true;
+        self.history_dirty = false;
+        let cfg = self.config.clone();
+        let root = self.project_root.clone();
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let records = backup::list_snapshots_for_project(
+                &cfg,
+                &root,
+                !cfg.history_current_project_only,
+            );
+            let _ = tx.send(BgEvent::HistoryLoaded {
+                generation,
+                records,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    pub(super) fn spawn_load_history_details(
+        &mut self,
+        mut record: BackupRecord,
+        ctx: egui::Context,
+    ) {
+        let id = record.manifest.id.clone();
+        if self.loading_history_details_id.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        self.loading_history_details_id = Some(id.clone());
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let result = backup::ensure_snapshot_details(&mut record).map(|()| record);
+            let _ = tx.send(BgEvent::HistoryDetailsLoaded { id, result });
+            ctx.request_repaint();
+        });
     }
 
     pub(super) fn sync_ignore_texts(&mut self) {
@@ -1228,7 +1317,8 @@ impl AiPatchApp {
     pub(super) fn migrate_storage_location(&mut self, new_loc: StorageLocation) {
         match self.config.migrate_storage(new_loc, &self.project_root) {
             Ok(msg) => {
-                self.history_records = self.load_visible_history();
+                self.history_records.clear();
+                self.history_dirty = true;
                 self.selected_history_ids.clear();
                 self.expanded_snapshot_id = None;
                 self.last_backup = None;
@@ -1761,7 +1851,8 @@ impl AiPatchApp {
         self.selected_history_ids.clear();
         self.expanded_snapshot_id = None;
         self.files_loaded = false;
-        self.history_records = self.load_visible_history();
+        self.history_records.clear();
+        self.history_dirty = true;
         self.refresh_preview();
 
         let folder_name = self
@@ -2495,7 +2586,7 @@ impl AiPatchApp {
                             self.spawn_scan_project_files(ctx.clone());
                         }
                         if tab == ActiveTab::History {
-                            self.history_records = self.load_visible_history();
+                            self.spawn_refresh_history(ctx.clone());
                         }
                     }
                     ui.add_space(3.0);
@@ -2786,7 +2877,7 @@ impl eframe::App for AiPatchApp {
                     self.spawn_scan_project_files(ctx.clone());
                 }
                 if tab == ActiveTab::History {
-                    self.history_records = self.load_visible_history();
+                    self.spawn_refresh_history(ctx.clone());
                 }
             }
             if self.active_tab == ActiveTab::Patch

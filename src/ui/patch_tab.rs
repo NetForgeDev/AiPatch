@@ -77,108 +77,61 @@ impl AiPatchApp {
         };
         let has_visible_content = !self.raw_input.is_empty()
             && (self.parse_error.is_some() || total_ops > 0 || self.show_raw_editor);
-        let needed_w = if self.last_backup.is_some() { 680.0 } else { 600.0 };
-
-        if ui.available_width() >= needed_w {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Patch Applier").size(20.0).strong());
-                if self.applying_patch {
-                    ui.spinner();
-                    ui.label(RichText::new("Applying changes...").color(p.accent).size(12.0));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let apply_resp =
-                        ui.add_enabled(can_apply, theme::primary_button(&apply_lbl, p));
-                    let apply_clicked = if blocked_by_terminal {
-                        apply_resp
-                            .on_disabled_hover_text(
-                                "Stop or wait for the active Terminal command before applying @@RUN",
-                            )
-                            .clicked()
-                    } else {
-                        apply_resp
-                            .on_hover_text("Apply changes (Ctrl+Enter)")
-                            .clicked()
-                    };
-                    if apply_clicked {
-                        self.execute_current_plan(ctx.clone(), false);
-                    }
-                    if self.last_backup.is_some()
-                        && ui
-                            .add_enabled(
-                                !self.applying_patch && !self.running_history_op,
-                                egui::Button::new("Undo Last"),
-                            )
-                            .clicked()
-                    {
-                        self.undo_last_backup_async(ctx.clone());
-                    }
-                    if ui
-                        .add_enabled(!self.applying_patch, egui::Button::new("Paste Clipboard"))
-                        .clicked()
-                    {
-                        self.paste_patch_from_clipboard(ctx);
-                    }
-                    if has_visible_content
-                        && ui
-                            .add_enabled(!self.applying_patch, egui::Button::new("Clear"))
-                            .clicked()
-                    {
-                        self.clear_patch_state();
-                    }
-                    theme::fluent_checkbox(ui, &mut self.show_raw_editor, "Raw Editor", p);
-                });
-            });
+        let is_applying = self.applying_patch;
+        let undo_enabled = !is_applying && !self.running_history_op;
+        let has_backup = self.last_backup.is_some();
+        let needed_w = if has_backup { 680.0 } else { 600.0 };
+        let apply_tip = if blocked_by_terminal {
+            "Stop or wait for the active Terminal command before applying @@RUN"
         } else {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Patch Applier").size(20.0).strong());
-                if self.applying_patch {
+            "Apply changes (Ctrl+Enter)"
+        };
+
+        let mut actions = Vec::with_capacity(4);
+        let mut clear_idx = None;
+        let mut undo_idx = None;
+        if has_visible_content {
+            clear_idx = Some(actions.len());
+            actions.push(theme::TabBtn::normal("Clear").enabled(!is_applying));
+        }
+        let paste_idx = actions.len();
+        actions.push(theme::TabBtn::normal("Paste Clipboard").enabled(!is_applying));
+        if has_backup {
+            undo_idx = Some(actions.len());
+            actions.push(theme::TabBtn::normal("Undo Last").enabled(undo_enabled));
+        }
+        let apply_idx = actions.len();
+        actions.push(
+            theme::TabBtn::primary(&apply_lbl)
+                .enabled(can_apply)
+                .tooltip(apply_tip),
+        );
+
+        if let Some(clicked) = theme::responsive_tab_header(
+            ui,
+            "Patch Applier",
+            needed_w,
+            p,
+            |ui| {
+                if is_applying {
                     ui.spinner();
                     ui.label(RichText::new("Applying changes...").color(p.accent).size(12.0));
                 }
-            });
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
+            },
+            |ui| {
                 theme::fluent_checkbox(ui, &mut self.show_raw_editor, "Raw Editor", p);
-                if has_visible_content
-                    && ui
-                        .add_enabled(!self.applying_patch, egui::Button::new("Clear"))
-                        .clicked()
-                {
-                    self.clear_patch_state();
-                }
-                if ui
-                    .add_enabled(!self.applying_patch, egui::Button::new("Paste Clipboard"))
-                    .clicked()
-                {
-                    self.paste_patch_from_clipboard(ctx);
-                }
-                if self.last_backup.is_some()
-                    && ui
-                        .add_enabled(
-                            !self.applying_patch && !self.running_history_op,
-                            egui::Button::new("Undo Last"),
-                        )
-                        .clicked()
-                {
-                    self.undo_last_backup_async(ctx.clone());
-                }
-                let apply_resp = ui.add_enabled(can_apply, theme::primary_button(&apply_lbl, p));
-                let apply_clicked = if blocked_by_terminal {
-                    apply_resp
-                        .on_disabled_hover_text(
-                            "Stop or wait for the active Terminal command before applying @@RUN",
-                        )
-                        .clicked()
-                } else {
-                    apply_resp
-                        .on_hover_text("Apply changes (Ctrl+Enter)")
-                        .clicked()
-                };
-                if apply_clicked {
-                    self.execute_current_plan(ctx.clone(), false);
-                }
-            });
+            },
+            &actions,
+        ) {
+            if Some(clicked) == clear_idx {
+                self.clear_patch_state();
+            } else if clicked == paste_idx {
+                self.paste_patch_from_clipboard(ctx);
+            } else if Some(clicked) == undo_idx {
+                self.undo_last_backup_async(ctx.clone());
+            } else if clicked == apply_idx {
+                self.execute_current_plan(ctx.clone(), false);
+            }
         }
 
         ui.add_space(10.0);

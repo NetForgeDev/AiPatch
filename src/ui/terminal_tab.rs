@@ -40,136 +40,76 @@ impl AiPatchApp {
         } else {
             790.0
         };
-
-        if ui.available_width() >= needed_w {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Terminal & Command Runner").size(20.0).strong());
-                if is_running {
-                    ui.spinner();
-                    theme::badge(ui, "RUNNING", p.warning, p.warning_bg);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if is_running && ui.add(theme::danger_button("Stop Process", p)).clicked() {
-                        self.cancel_active_execution();
-                    }
-                    if ui
-                        .button(expand_lbl)
-                        .on_hover_text("Expand or restore the Terminal log area (Esc to restore)")
-                        .clicked()
-                    {
-                        self.terminal_expanded = !self.terminal_expanded;
-                    }
-                    if ui
-                        .add_enabled(has_logs, egui::Button::new("Clear Log"))
-                        .clicked()
-                    {
-                        self.terminal_lines.clear();
-                        self.terminal_auto_scroll = true;
-                    }
-                    if ui
-                        .add_enabled(has_logs, egui::Button::new("Copy All"))
-                        .on_hover_text("Copy the entire Terminal history")
-                        .clicked()
-                    {
-                        let combined = self.collect_terminal_text();
-                        if self.set_clipboard_text(&combined) {
-                            self.notify("Full terminal log copied!", false);
-                        }
-                    }
-                    if ui
-                        .add_enabled(has_logs, theme::primary_button(copy_lbl, p))
-                        .on_hover_text(if has_err {
-                            "Copies only the most recent failed command and its output for AI"
-                        } else {
-                            "Copies only the most recent command and its output for AI"
-                        })
-                        .clicked()
-                    {
-                        let text_opt = if has_err {
-                            self.collect_last_terminal_error()
-                        } else {
-                            self.collect_last_terminal_run()
-                        };
-                        if let Some(txt) = text_opt {
-                            if self.set_clipboard_text(&txt) {
-                                let msg = if has_err {
-                                    "Last failed command & log copied for AI!"
-                                } else {
-                                    "Last command output copied for AI!"
-                                };
-                                self.notify(msg, false);
-                            }
-                        }
-                    }
-                    if has_logs && !self.terminal_auto_scroll && ui.button("Jump ↓").clicked() {
-                        self.terminal_auto_scroll = true;
-                        jump_to_bottom_req = true;
-                    }
-                    theme::fluent_checkbox(ui, &mut self.terminal_auto_scroll, "Auto-scroll", p);
-                });
-            });
+        let last_tip = if has_err {
+            "Copies only the most recent failed command and its output for AI"
         } else {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Terminal & Command Runner").size(20.0).strong());
+            "Copies only the most recent command and its output for AI"
+        };
+        let mut actions = vec![
+            theme::TabBtn::primary(copy_lbl)
+                .enabled(has_logs)
+                .tooltip(last_tip),
+            theme::TabBtn::normal("Copy All")
+                .enabled(has_logs)
+                .tooltip("Copy the entire Terminal history"),
+            theme::TabBtn::normal("Clear Log").enabled(has_logs),
+            theme::TabBtn::normal(expand_lbl)
+                .tooltip("Expand or restore the Terminal log area (Esc to restore)"),
+        ];
+        if is_running {
+            actions.push(theme::TabBtn::danger("Stop Process"));
+        }
+
+        match theme::responsive_tab_header(
+            ui,
+            "Terminal & Command Runner",
+            needed_w,
+            p,
+            |ui| {
                 if is_running {
                     ui.spinner();
                     theme::badge(ui, "RUNNING", p.warning, p.warning_bg);
                 }
-            });
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
+            },
+            |ui| {
                 theme::fluent_checkbox(ui, &mut self.terminal_auto_scroll, "Auto-scroll", p);
                 if has_logs && !self.terminal_auto_scroll && ui.button("Jump ↓").clicked() {
                     self.terminal_auto_scroll = true;
                     jump_to_bottom_req = true;
                 }
-                if ui
-                    .add_enabled(has_logs, theme::primary_button(copy_lbl, p))
-                    .clicked()
-                {
-                    let text_opt = if has_err {
-                        self.collect_last_terminal_error()
-                    } else {
-                        self.collect_last_terminal_run()
-                    };
-                    if let Some(txt) = text_opt {
-                        if self.set_clipboard_text(&txt) {
-                            let msg = if has_err {
-                                "Last failed command & log copied for AI!"
-                            } else {
-                                "Last command output copied for AI!"
-                            };
-                            self.notify(msg, false);
-                        }
+            },
+            &actions,
+        ) {
+            Some(0) => {
+                let text_opt = if has_err {
+                    self.collect_last_terminal_error()
+                } else {
+                    self.collect_last_terminal_run()
+                };
+                if let Some(txt) = text_opt {
+                    if self.set_clipboard_text(&txt) {
+                        let msg = if has_err {
+                            "Last failed command & log copied for AI!"
+                        } else {
+                            "Last command output copied for AI!"
+                        };
+                        self.notify(msg, false);
                     }
                 }
-                if ui
-                    .add_enabled(has_logs, egui::Button::new("Copy All"))
-                    .clicked()
-                {
-                    let combined = self.collect_terminal_text();
-                    if self.set_clipboard_text(&combined) {
-                        self.notify("Full terminal log copied!", false);
-                    }
+            }
+            Some(1) => {
+                let combined = self.collect_terminal_text();
+                if self.set_clipboard_text(&combined) {
+                    self.notify("Full terminal log copied!", false);
                 }
-                if ui
-                    .add_enabled(has_logs, egui::Button::new("Clear Log"))
-                    .clicked()
-                {
-                    self.terminal_lines.clear();
-                    self.terminal_auto_scroll = true;
-                }
-                if ui
-                    .button(expand_lbl)
-                    .on_hover_text("Expand or restore the Terminal log area (Esc to restore)")
-                    .clicked()
-                {
-                    self.terminal_expanded = !self.terminal_expanded;
-                }
-                if is_running && ui.add(theme::danger_button("Stop Process", p)).clicked() {
-                    self.cancel_active_execution();
-                }
-            });
+            }
+            Some(2) => {
+                self.terminal_lines.clear();
+                self.terminal_auto_scroll = true;
+            }
+            Some(3) => self.terminal_expanded = !self.terminal_expanded,
+            Some(4) => self.cancel_active_execution(),
+            _ => {}
         }
 
         if !self.terminal_expanded {

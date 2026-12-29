@@ -1,6 +1,8 @@
 use crate::config::AppConfig;
 use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
+use crate::core::ResultCtx;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -49,6 +51,45 @@ pub struct BackupManifest {
     #[serde(default)]
     pub has_shell_commands: bool,
     pub entries: Vec<BackupEntry>,
+    /// True once heavy fields (`raw_patch`, `before_preview`, `after_preview`) are loaded.
+    #[serde(skip)]
+    pub details_loaded: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BackupDetails {
+    #[serde(default)]
+    raw_patch: String,
+    #[serde(default)]
+    operations: Vec<OperationRecord>,
+}
+
+/// Lightweight manifest header used when scanning history so multi-MB previews are skipped.
+#[derive(Deserialize)]
+struct SummaryOpRecord {
+    badge: String,
+    target: String,
+    added_lines: usize,
+    removed_lines: usize,
+}
+
+#[derive(Deserialize)]
+struct BackupSummaryManifest {
+    id: String,
+    timestamp_secs: u64,
+    #[serde(default)]
+    formatted_time: String,
+    project_root: String,
+    summary: String,
+    #[serde(default = "default_status")]
+    status: String,
+    #[serde(default)]
+    operations: Vec<SummaryOpRecord>,
+    #[serde(default)]
+    errors: Vec<String>,
+    #[serde(default)]
+    has_shell_commands: bool,
+    entries: Vec<BackupEntry>,
 }
 
 fn default_status() -> String {
@@ -90,8 +131,7 @@ pub fn create_snapshot(
     let id = format!("{}_{:03}", now.as_secs(), now.subsec_millis());
     let snap_dir = backups_root(cfg).join(&id);
     let files_dir = snap_dir.join("files");
-    fs::create_dir_all(&files_dir)
-        .map_err(|e| format!("Failed to create backup dir: {e}"))?;
+    fs::create_dir_all(&files_dir).ctx("Failed to create backup dir")?;
 
     let mut entries = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -137,9 +177,10 @@ pub fn create_snapshot(
         errors: Vec::new(),
         has_shell_commands,
         entries,
+        details_loaded: true,
     };
 
-    write_manifest(&snap_dir, &manifest)?;
+    write_manifest_and_details(&snap_dir, &manifest)?;
     prune_old_backups(cfg, project_root);
 
     Ok(BackupRecord {
@@ -158,7 +199,7 @@ pub fn update_snapshot_status(
     if !errors.is_empty() {
         record.manifest.errors = errors;
     }
-    write_manifest(&record.dir, &record.manifest)
+    write_index_manifest(&record.dir, &record.manifest)
 }
 
 /// Persists updated operation details (e.g. download size or shell output) and final status.
@@ -171,7 +212,8 @@ pub fn update_snapshot_after_apply(
     record.manifest.status = status.to_string();
     record.manifest.errors = errors;
     record.manifest.operations = operations;
-    write_manifest(&record.dir, &record.manifest)
+    record.manifest.details_loaded = true;
+    write_manifest_and_details(&record.dir, &record.manifest)
 }
 
 /// Appends newly discovered file paths (e.g. archive members extracted into an existing folder)
@@ -221,7 +263,7 @@ pub fn append_paths_to_snapshot(
     }
 
     if changed {
-        write_manifest(&record.dir, &record.manifest)?;
+        write_index_manifest(&record.dir, &record.manifest)?;
     }
     Ok(())
 }
@@ -242,31 +284,163 @@ fn highest_nonexistent_rel_path(project_root: &Path, rel_path: &str) -> String {
     norm
 }
 
-fn write_manifest(snap_dir: &Path, manifest: &BackupManifest) -> Result<(), String> {
-    let json = serde_json::to_string_pretty(manifest)
-        .map_err(|e| format!("Failed to serialize backup manifest: {e}"))?;
-    fs::write(snap_dir.join("manifest.json"), json)
-        .map_err(|e| format!("Failed to write backup manifest: {e}"))
+/// Writes a lightweight `manifest.json` index plus full `details.json` payload for fast lazy History loading.
+fn write_manifest_and_details(snap_dir: &Path, manifest: &BackupManifest) -> Result<(), String> {
+    write_index_manifest(snap_dir, manifest)?;
+    let details = BackupDetails {
+        raw_patch: manifest.raw_patch.clone(),
+        operations: manifest.operations.clone(),
+    };
+    let djson = serde_json::to_string_pretty(&details).ctx("Failed to serialize backup details")?;
+    fs::write(snap_dir.join("details.json"), djson).ctx("Failed to write backup details")
 }
 
-/// Case-insensitive normalized path comparison (handles Windows drive/slash differences cleanly)
-pub fn paths_match(a: &Path, b: &Path) -> bool {
-    crate::config::normalize_project_key(a) == crate::config::normalize_project_key(b)
+fn write_index_manifest(snap_dir: &Path, manifest: &BackupManifest) -> Result<(), String> {
+    let compact_ops: Vec<OperationRecord> = manifest
+        .operations
+        .iter()
+        .map(|op| OperationRecord {
+            badge: op.badge.clone(),
+            target: op.target.clone(),
+            added_lines: op.added_lines,
+            removed_lines: op.removed_lines,
+            before_preview: None,
+            after_preview: None,
+        })
+        .collect();
+    let index = BackupManifest {
+        id: manifest.id.clone(),
+        timestamp_secs: manifest.timestamp_secs,
+        formatted_time: manifest.formatted_time.clone(),
+        project_root: manifest.project_root.clone(),
+        summary: manifest.summary.clone(),
+        status: manifest.status.clone(),
+        raw_patch: String::new(),
+        operations: compact_ops,
+        errors: manifest.errors.clone(),
+        has_shell_commands: manifest.has_shell_commands,
+        entries: manifest.entries.clone(),
+        details_loaded: false,
+    };
+    let json = serde_json::to_string_pretty(&index).ctx("Failed to serialize backup manifest")?;
+    fs::write(snap_dir.join("manifest.json"), json).ctx("Failed to write backup manifest")
 }
 
-/// Lists snapshots filtered to the active project (or all projects if `include_all` is true)
+/// Lazily loads `raw_patch` and `before_preview`/`after_preview` from `details.json` (or legacy `manifest.json`).
+pub fn ensure_snapshot_details(record: &mut BackupRecord) -> Result<(), String> {
+    if record.manifest.details_loaded {
+        return Ok(());
+    }
+    let details_path = record.dir.join("details.json");
+    if details_path.is_file() {
+        let raw = fs::read_to_string(&details_path).ctx("Failed to read backup details")?;
+        let details: BackupDetails =
+            serde_json::from_str(&raw).ctx("Failed to parse backup details")?;
+        record.manifest.raw_patch = details.raw_patch;
+        if !details.operations.is_empty() {
+            record.manifest.operations = details.operations;
+        }
+        record.manifest.details_loaded = true;
+        return Ok(());
+    }
+
+    // Legacy fallback for snapshots created before v2.6.1 where details lived inside `manifest.json`.
+    let manifest_path = record.dir.join("manifest.json");
+    let raw = fs::read_to_string(&manifest_path).ctx("Failed to read backup manifest")?;
+    let full: BackupManifest =
+        serde_json::from_str(&raw).ctx("Failed to parse backup manifest")?;
+    record.manifest.raw_patch = full.raw_patch;
+    record.manifest.operations = full.operations;
+    record.manifest.details_loaded = true;
+    Ok(())
+}
+
+/// Lists snapshots filtered to the active project using lightweight index headers and canonicalization caching.
 pub fn list_snapshots_for_project(
     cfg: &AppConfig,
     project_root: &Path,
     include_all: bool,
 ) -> Vec<BackupRecord> {
-    let all = list_snapshots(cfg);
-    if include_all {
-        return all;
+    let root = backups_root(cfg);
+    let Ok(read_dir) = fs::read_dir(&root) else {
+        return Vec::new();
+    };
+
+    let target_key = if include_all {
+        String::new()
+    } else {
+        crate::config::normalize_project_key(project_root)
+    };
+    let mut key_cache: HashMap<String, String> = HashMap::new();
+    let mut records = Vec::new();
+
+    for entry in read_dir.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let manifest_path = dir.join("manifest.json");
+        let Ok(raw) = fs::read_to_string(&manifest_path) else {
+            continue;
+        };
+        let Ok(summary) = serde_json::from_str::<BackupSummaryManifest>(&raw) else {
+            continue;
+        };
+        if !include_all {
+            let norm_key = key_cache
+                .entry(summary.project_root.clone())
+                .or_insert_with(|| {
+                    crate::config::normalize_project_key(Path::new(&summary.project_root))
+                });
+            if *norm_key != target_key {
+                continue;
+            }
+        }
+
+        let formatted_time = if summary.formatted_time.is_empty() {
+            format_timestamp(summary.timestamp_secs)
+        } else {
+            summary.formatted_time
+        };
+        let ops = summary
+            .operations
+            .into_iter()
+            .map(|o| OperationRecord {
+                badge: o.badge,
+                target: o.target,
+                added_lines: o.added_lines,
+                removed_lines: o.removed_lines,
+                before_preview: None,
+                after_preview: None,
+            })
+            .collect();
+
+        records.push(BackupRecord {
+            dir,
+            manifest: BackupManifest {
+                id: summary.id,
+                timestamp_secs: summary.timestamp_secs,
+                formatted_time,
+                project_root: summary.project_root,
+                summary: summary.summary,
+                status: summary.status,
+                raw_patch: String::new(),
+                operations: ops,
+                errors: summary.errors,
+                has_shell_commands: summary.has_shell_commands,
+                entries: summary.entries,
+                details_loaded: false,
+            },
+        });
     }
-    all.into_iter()
-        .filter(|r| paths_match(Path::new(&r.manifest.project_root), project_root))
-        .collect()
+
+    records.sort_by(|a, b| {
+        b.manifest
+            .timestamp_secs
+            .cmp(&a.manifest.timestamp_secs)
+            .then_with(|| b.manifest.id.cmp(&a.manifest.id))
+    });
+    records
 }
 
 /// Clears only snapshots belonging to the specified project
@@ -279,38 +453,6 @@ pub fn clear_project_snapshots(cfg: &AppConfig, project_root: &Path) -> Result<u
         removed += 1;
     }
     Ok(removed)
-}
-
-pub fn list_snapshots(cfg: &AppConfig) -> Vec<BackupRecord> {
-    let root = backups_root(cfg);
-    let Ok(read_dir) = fs::read_dir(&root) else {
-        return Vec::new();
-    };
-
-    let mut records = Vec::new();
-    for entry in read_dir.flatten() {
-        let dir = entry.path();
-        if !dir.is_dir() {
-            continue;
-        }
-        let manifest_path = dir.join("manifest.json");
-        if let Ok(raw) = fs::read_to_string(&manifest_path) {
-            if let Ok(mut manifest) = serde_json::from_str::<BackupManifest>(&raw) {
-                if manifest.formatted_time.is_empty() {
-                    manifest.formatted_time = format_timestamp(manifest.timestamp_secs);
-                }
-                records.push(BackupRecord { dir, manifest });
-            }
-        }
-    }
-
-    records.sort_by(|a, b| {
-        b.manifest
-            .timestamp_secs
-            .cmp(&a.manifest.timestamp_secs)
-            .then_with(|| b.manifest.id.cmp(&a.manifest.id))
-    });
-    records
 }
 
 pub fn restore_snapshot(record: &BackupRecord) -> Result<usize, String> {
@@ -441,7 +583,7 @@ pub fn refresh_snapshot_files(record: &mut BackupRecord) -> Result<(), String> {
     }
 
     record.manifest.entries = new_entries;
-    write_manifest(&record.dir, &record.manifest)
+    write_index_manifest(&record.dir, &record.manifest)
 }
 
 pub fn delete_snapshot(record: &BackupRecord) -> Result<(), String> {
@@ -534,5 +676,57 @@ mod tests {
         assert!(validate_restore_target(&root, "/etc/passwd").is_err());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lazy_snapshot_splits_index_from_details_and_loads_on_demand() {
+        let base = std::env::temp_dir().join(format!("aipatch_lazy_bak_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let proj = base.join("proj");
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(proj.join("demo.txt"), "before").unwrap();
+
+        let cfg = AppConfig {
+            storage_location: crate::config::StorageLocation::CustomFolder(
+                base.join("store").to_string_lossy().to_string(),
+            ),
+            ..Default::default()
+        };
+
+        let ops = vec![OperationRecord {
+            badge: "EDIT".into(),
+            target: "demo.txt".into(),
+            added_lines: 1,
+            removed_lines: 1,
+            before_preview: Some("before".into()),
+            after_preview: Some("after".into()),
+        }];
+        let snap = create_snapshot(
+            &cfg,
+            &proj,
+            &["demo.txt".into()],
+            "EDIT demo.txt".into(),
+            "@@EDIT demo.txt\n@@SUB before @@> after\n@@END".into(),
+            ops,
+            false,
+        )
+        .unwrap();
+        assert!(snap.dir.join("details.json").is_file());
+
+        let mut listed = list_snapshots_for_project(&cfg, &proj, false);
+        assert_eq!(listed.len(), 1);
+        assert!(!listed[0].manifest.details_loaded);
+        assert!(listed[0].manifest.raw_patch.is_empty());
+        assert!(listed[0].manifest.operations[0].before_preview.is_none());
+
+        ensure_snapshot_details(&mut listed[0]).unwrap();
+        assert!(listed[0].manifest.details_loaded);
+        assert!(listed[0].manifest.raw_patch.contains("@@EDIT demo.txt"));
+        assert_eq!(
+            listed[0].manifest.operations[0].before_preview.as_deref(),
+            Some("before")
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

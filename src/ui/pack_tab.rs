@@ -18,84 +18,48 @@ impl AiPatchApp {
         let total_rules =
             self.config.pack_ignore_folders.len() + self.config.pack_ignore_file_patterns.len();
         let rules_btn_lbl = format!("Pack Rules ({total_rules})");
-        let rules_active = self.show_pack_rules;
-        let make_rules_btn = || {
-            egui::Button::new(
-                RichText::new(&rules_btn_lbl)
-                    .color(if rules_active { p.accent } else { p.text_primary })
-                    .strong(),
-            )
-            .fill(if rules_active { p.accent_soft } else { p.control_bg })
-            .stroke(Stroke::new(
-                1.0_f32,
-                if rules_active { p.accent } else { p.control_border },
-            ))
-            .corner_radius(CornerRadius::same(6))
-        };
-
-        if ui.available_width() >= 690.0 {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Context Pack (Send to AI)").size(20.0).strong());
-                if self.scanning_files {
-                    ui.spinner();
-                    ui.label(RichText::new("Scanning...").color(p.text_secondary).size(12.0));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_enabled(!self.scanning_files, egui::Button::new("Refresh"))
-                        .clicked()
-                    {
-                        self.spawn_scan_project_files(ctx.clone());
-                    }
-                    if ui.add(make_rules_btn()).clicked() {
-                        self.show_pack_rules = !self.show_pack_rules;
-                    }
-                    if ui.button("Clear Selection").clicked() {
-                        for f in &mut self.project_files {
-                            f.selected = false;
-                        }
-                    }
-                    if ui.button("Select Visible").clicked() {
-                        for f in &mut self.project_files {
-                            if packer::matches_pack_filter(&f.rel_path, &self.file_filter) {
-                                f.selected = true;
-                            }
-                        }
-                    }
-                });
-            });
+        let is_scanning = self.scanning_files;
+        let rules_btn = if self.show_pack_rules {
+            theme::TabBtn::primary(&rules_btn_lbl)
         } else {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Context Pack (Send to AI)").size(20.0).strong());
-                if self.scanning_files {
+            theme::TabBtn::normal(&rules_btn_lbl)
+        };
+        let actions = [
+            theme::TabBtn::normal("Select Visible"),
+            theme::TabBtn::normal("Clear Selection"),
+            rules_btn,
+            theme::TabBtn::normal("Refresh").enabled(!is_scanning),
+        ];
+
+        match theme::responsive_tab_header(
+            ui,
+            "Context Pack (Send to AI)",
+            690.0,
+            p,
+            |ui| {
+                if is_scanning {
                     ui.spinner();
                     ui.label(RichText::new("Scanning...").color(p.text_secondary).size(12.0));
                 }
-            });
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Select Visible").clicked() {
-                    for f in &mut self.project_files {
-                        if packer::matches_pack_filter(&f.rel_path, &self.file_filter) {
-                            f.selected = true;
-                        }
+            },
+            |_| {},
+            &actions,
+        ) {
+            Some(0) => {
+                for f in &mut self.project_files {
+                    if packer::matches_pack_filter(&f.rel_path, &self.file_filter) {
+                        f.selected = true;
                     }
                 }
-                if ui.button("Clear Selection").clicked() {
-                    for f in &mut self.project_files {
-                        f.selected = false;
-                    }
+            }
+            Some(1) => {
+                for f in &mut self.project_files {
+                    f.selected = false;
                 }
-                if ui.add(make_rules_btn()).clicked() {
-                    self.show_pack_rules = !self.show_pack_rules;
-                }
-                if ui
-                    .add_enabled(!self.scanning_files, egui::Button::new("Refresh"))
-                    .clicked()
-                {
-                    self.spawn_scan_project_files(ctx.clone());
-                }
-            });
+            }
+            Some(2) => self.show_pack_rules = !self.show_pack_rules,
+            Some(3) => self.spawn_scan_project_files(ctx.clone()),
+            _ => {}
         }
         ui.add_space(8.0);
 

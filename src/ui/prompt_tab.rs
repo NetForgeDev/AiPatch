@@ -23,84 +23,48 @@ impl AiPatchApp {
             "Check Prompt Update"
         };
 
-        if ui.available_width() >= 730.0 {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Magic System Prompt").size(20.0).strong());
-                if is_customized {
-                    theme::badge(ui, "CUSTOM", p.warning, p.warning_bg);
-                } else {
-                    theme::badge(ui, "DEFAULT", p.accent, p.accent_soft);
-                }
+        let actions = [
+            theme::TabBtn::normal(chk_label).enabled(!self.checking_prompt_update),
+            theme::TabBtn::normal("Reset to Default").enabled(is_customized),
+            theme::TabBtn::normal(edit_label),
+            theme::TabBtn::primary("Copy Prompt"),
+        ];
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(theme::primary_button("Copy Prompt", p)).clicked() {
-                        let text = self.config.effective_prompt();
-                        if self.set_clipboard_text(&text) {
-                            self.notify("Magic Prompt copied to clipboard!", false);
-                        }
-                    }
-                    if ui.button(edit_label).clicked() {
-                        self.prompt_edit_mode = !self.prompt_edit_mode;
-                        if self.prompt_edit_mode {
-                            self.prompt_draft = self.config.effective_prompt();
-                        }
-                    }
-                    if ui
-                        .add_enabled(is_customized, egui::Button::new("Reset to Default"))
-                        .clicked()
-                    {
-                        self.config.custom_prompt = None;
-                        self.prompt_draft = self.config.effective_prompt();
-                        self.save_config();
-                        self.notify("Prompt reset to default.", false);
-                    }
-                    if ui
-                        .add_enabled(!self.checking_prompt_update, egui::Button::new(chk_label))
-                        .clicked()
-                    {
-                        self.spawn_check_prompt_update(false, false, ctx.clone());
-                    }
-                });
-            });
-        } else {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Magic System Prompt").size(20.0).strong());
+        match theme::responsive_tab_header(
+            ui,
+            "Magic System Prompt",
+            730.0,
+            p,
+            |ui| {
                 if is_customized {
                     theme::badge(ui, "CUSTOM", p.warning, p.warning_bg);
                 } else {
                     theme::badge(ui, "DEFAULT", p.accent, p.accent_soft);
                 }
-            });
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(!self.checking_prompt_update, egui::Button::new(chk_label))
-                    .clicked()
-                {
-                    self.spawn_check_prompt_update(false, false, ctx.clone());
-                }
-                if ui
-                    .add_enabled(is_customized, egui::Button::new("Reset to Default"))
-                    .clicked()
-                {
-                    self.config.custom_prompt = None;
+            },
+            |_| {},
+            &actions,
+        ) {
+            Some(0) => self.spawn_check_prompt_update(false, false, ctx.clone()),
+            Some(1) => {
+                self.config.custom_prompt = None;
+                self.prompt_draft = self.config.effective_prompt();
+                self.save_config();
+                self.notify("Prompt reset to default.", false);
+            }
+            Some(2) => {
+                self.prompt_edit_mode = !self.prompt_edit_mode;
+                if self.prompt_edit_mode {
                     self.prompt_draft = self.config.effective_prompt();
-                    self.save_config();
-                    self.notify("Prompt reset to default.", false);
                 }
-                if ui.button(edit_label).clicked() {
-                    self.prompt_edit_mode = !self.prompt_edit_mode;
-                    if self.prompt_edit_mode {
-                        self.prompt_draft = self.config.effective_prompt();
-                    }
+            }
+            Some(3) => {
+                let text = self.config.effective_prompt();
+                if self.set_clipboard_text(&text) {
+                    self.notify("Magic Prompt copied to clipboard!", false);
                 }
-                if ui.add(theme::primary_button("Copy Prompt", p)).clicked() {
-                    let text = self.config.effective_prompt();
-                    if self.set_clipboard_text(&text) {
-                        self.notify("Magic Prompt copied to clipboard!", false);
-                    }
-                }
-            });
+            }
+            _ => {}
         }
 
         ui.add(

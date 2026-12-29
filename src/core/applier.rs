@@ -216,47 +216,29 @@ pub(crate) fn build_plan_with_overlay(
     doc: &PatchDocument,
     project_root: &Path,
     cfg: &AppConfig,
-) -> (PatchPlan, HashMap<PathBuf, Option<String>>) {
+) -> (PatchPlan, VirtualFs) {
     let mut previews = Vec::new();
     let mut warnings = doc.warnings.clone();
     let mut has_errors = false;
-    let mut virtual_files: HashMap<PathBuf, Option<String>> = HashMap::new();
-    let mut virtual_binary: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut vfs = VirtualFs::new();
 
     for op in &doc.operations {
         let preview = match op {
             PatchOp::NewFile { path, content } => {
-                preview_new(path, content, project_root, cfg, &mut virtual_files)
+                preview_new(path, content, project_root, cfg, &mut vfs)
             }
-            PatchOp::EditFile { path, blocks } => preview_edit(
-                path,
-                blocks,
-                project_root,
-                cfg,
-                &mut virtual_files,
-                &mut warnings,
-            ),
-            PatchOp::Delete { path } => {
-                preview_delete(path, project_root, cfg, &mut virtual_files, &mut virtual_binary)
+            PatchOp::EditFile { path, blocks } => {
+                preview_edit(path, blocks, project_root, cfg, &mut vfs, &mut warnings)
             }
-            PatchOp::Move { from, to } => {
-                preview_move(from, to, project_root, cfg, &mut virtual_files, &mut virtual_binary)
-            }
+            PatchOp::Delete { path } => preview_delete(path, project_root, cfg, &mut vfs),
+            PatchOp::Move { from, to } => preview_move(from, to, project_root, cfg, &mut vfs),
             PatchOp::Copy {
                 from,
                 to,
                 line_range,
-            } => preview_copy(
-                from,
-                to,
-                *line_range,
-                project_root,
-                cfg,
-                &mut virtual_files,
-                &mut virtual_binary,
-            ),
+            } => preview_copy(from, to, *line_range, project_root, cfg, &mut vfs),
             PatchOp::Download { url, to, extract } => {
-                preview_download(url, to, *extract, project_root, cfg, &mut virtual_files)
+                preview_download(url, to, *extract, project_root, cfg)
             }
             PatchOp::RunCommand {
                 command,
@@ -264,10 +246,10 @@ pub(crate) fn build_plan_with_overlay(
                 cwd,
             } => preview_run(command, *shell, cwd.as_deref(), project_root, cfg),
             PatchOp::Archive { from, to } => {
-                preview_archive(from, to, project_root, cfg, &mut virtual_files, &virtual_binary)
+                preview_archive(from, to, project_root, cfg, &vfs)
             }
             PatchOp::Extract { from, to } => {
-                preview_extract(from, to, project_root, cfg, &mut virtual_files, &virtual_binary)
+                preview_extract(from, to, project_root, cfg, &vfs)
             }
             PatchOp::PackRequest {
                 items,
@@ -281,7 +263,7 @@ pub(crate) fn build_plan_with_overlay(
                 *outline_only,
                 project_root,
                 cfg,
-                &virtual_files,
+                &vfs,
             ),
         };
         if matches!(preview.status, OpStatus::Error(_)) {
@@ -296,7 +278,7 @@ pub(crate) fn build_plan_with_overlay(
             warnings,
             has_errors,
         },
-        virtual_files,
+        vfs,
     )
 }
 
@@ -1009,6 +991,10 @@ pub fn reapply_snapshot_with_password<PW>(
 where
     PW: FnMut(&str, Option<&str>) -> Option<String>,
 {
+    let mut record_loaded = record.clone();
+    backup::ensure_snapshot_details(&mut record_loaded)?;
+    let record = &record_loaded;
+
     if record.manifest.raw_patch.trim().is_empty() {
         return Err(format!(
             "Snapshot '{}' cannot be re-applied because it was created by an older version without raw_patch data.",
@@ -1272,62 +1258,248 @@ enum VfsFileState {
     Missing,
 }
 
-fn is_descendant_of_deleted_dir(
-    virtual_files: &HashMap<PathBuf, Option<String>>,
-    abs_path: &Path,
-    project_root: &Path,
-) -> bool {
-    for anc in abs_path.ancestors().skip(1) {
-        if !anc.starts_with(project_root) || anc == project_root {
-            break;
-        }
-        match virtual_files.get(anc) {
-            Some(None) => return true,
-            Some(Some(_)) => return false,
-            None => {}
+/// Encapsulated in-memory dry-run overlay tracking stacked file, directory, and binary mutations.
+pub(crate) struct VirtualFs {
+    files: HashMap<PathBuf, Option<String>>,
+    binary: std::collections::HashSet<PathBuf>,
+}
+
+impl VirtualFs {
+    pub(crate) fn new() -> Self {
+        Self {
+            files: HashMap::new(),
+            binary: std::collections::HashSet::new(),
         }
     }
-    false
+
+    pub(crate) fn get_overlay(&self, abs_path: &Path) -> Option<Option<&str>> {
+        self.files.get(abs_path).map(|v| v.as_deref())
+    }
+
+    fn is_descendant_of_deleted_dir(&self, abs_path: &Path, project_root: &Path) -> bool {
+        for anc in abs_path.ancestors().skip(1) {
+            if !anc.starts_with(project_root) || anc == project_root {
+                break;
+            }
+            match self.files.get(anc) {
+                Some(None) => return true,
+                Some(Some(_)) => return false,
+                None => {}
+            }
+        }
+        false
+    }
+
+    fn has_virtual_children(&self, dir_abs: &Path) -> bool {
+        self.files
+            .iter()
+            .any(|(k, v)| v.is_some() && k != dir_abs && k.starts_with(dir_abs))
+    }
+
+    fn read_text(&self, abs_path: &Path, project_root: &Path) -> Result<VfsFileState, String> {
+        if let Some(entry) = self.files.get(abs_path) {
+            return Ok(match entry {
+                Some(txt) => VfsFileState::Exists(txt.clone()),
+                None => VfsFileState::Deleted,
+            });
+        }
+        if self.is_descendant_of_deleted_dir(abs_path, project_root) {
+            return Ok(VfsFileState::Deleted);
+        }
+        if !abs_path.exists() {
+            return Ok(VfsFileState::Missing);
+        }
+        fs::read_to_string(abs_path)
+            .map(VfsFileState::Exists)
+            .map_err(|e| format!("Cannot read file: {e}"))
+    }
+
+    fn write_text(&mut self, abs_path: PathBuf, content: String) {
+        self.binary.remove(&abs_path);
+        self.files.insert(abs_path, Some(content));
+    }
+
+    fn mark_binary(&mut self, abs_path: PathBuf) {
+        self.files.remove(&abs_path);
+        self.binary.insert(abs_path);
+    }
+
+    fn exists_any(&self, abs_path: &Path, project_root: &Path, require_file: bool) -> bool {
+        if self.binary.contains(abs_path) {
+            return true;
+        }
+        let has_v_children = self.has_virtual_children(abs_path);
+        match self.files.get(abs_path) {
+            Some(Some(_)) => true,
+            Some(None) => !require_file && has_v_children,
+            None => {
+                (!require_file && has_v_children)
+                    || (!self.is_descendant_of_deleted_dir(abs_path, project_root)
+                        && if require_file {
+                            abs_path.is_file()
+                        } else {
+                            abs_path.exists()
+                        })
+            }
+        }
+    }
+
+    fn is_dir_or_virtual(&self, abs_path: &Path) -> bool {
+        abs_path.is_dir() || self.has_virtual_children(abs_path)
+    }
+
+    fn delete_path(&mut self, abs_path: &Path, is_dir: bool) {
+        if is_dir {
+            let keys: Vec<PathBuf> = self
+                .files
+                .keys()
+                .filter(|k| *k == abs_path || k.starts_with(abs_path))
+                .cloned()
+                .collect();
+            for k in keys {
+                self.files.insert(k, None);
+            }
+            self.files.insert(abs_path.to_path_buf(), None);
+            self.binary
+                .retain(|p| *p != abs_path && !p.starts_with(abs_path));
+        } else {
+            self.binary.remove(abs_path);
+            self.files.insert(abs_path.to_path_buf(), None);
+        }
+    }
+
+    fn lookup_source_kind(
+        &self,
+        from_abs: &Path,
+        project_root: &Path,
+        from_label: &str,
+    ) -> Result<(bool, Option<String>), String> {
+        if self.binary.contains(from_abs) {
+            return Ok((false, None));
+        }
+        let has_v_children = self.has_virtual_children(from_abs);
+        match self.files.get(from_abs) {
+            Some(Some(txt)) => Ok((false, Some(txt.clone()))),
+            Some(None) if has_v_children => Ok((true, None)),
+            Some(None) => Err(format!(
+                "Source '{from_label}' was moved or deleted by an earlier operation."
+            )),
+            None => {
+                if self.is_descendant_of_deleted_dir(from_abs, project_root) {
+                    return Err(format!(
+                        "Source '{from_label}' was moved or deleted by an earlier operation."
+                    ));
+                }
+                if !from_abs.exists() && !has_v_children {
+                    return Err(format!("Source '{from_label}' does not exist."));
+                }
+                if from_abs.is_dir() || has_v_children {
+                    Ok((true, None))
+                } else {
+                    Ok((false, fs::read_to_string(from_abs).ok()))
+                }
+            }
+        }
+    }
+
+    fn move_path(
+        &mut self,
+        from_abs: &Path,
+        to_abs: &Path,
+        is_dir: bool,
+        cached_content: Option<String>,
+    ) {
+        if is_dir {
+            self.remap_dir(from_abs, to_abs);
+            let moved_bins: Vec<PathBuf> = self
+                .binary
+                .iter()
+                .filter(|p| *p != from_abs && p.starts_with(from_abs))
+                .cloned()
+                .collect();
+            for old_b in moved_bins {
+                self.binary.remove(&old_b);
+                if let Ok(rel) = old_b.strip_prefix(from_abs) {
+                    self.binary.insert(to_abs.join(rel));
+                }
+            }
+        } else {
+            self.binary.remove(from_abs);
+            self.files.insert(from_abs.to_path_buf(), None);
+            if let Some(txt) = cached_content {
+                self.write_text(to_abs.to_path_buf(), txt);
+            } else {
+                self.mark_binary(to_abs.to_path_buf());
+            }
+        }
+    }
+
+    fn remap_dir(&mut self, from_abs: &Path, to_abs: &Path) {
+        const MAX_VFS_DIR_FILES: usize = 2_000;
+        let mut disk_files = Vec::new();
+        if from_abs.is_dir() && self.files.get(from_abs) != Some(&None) {
+            collect_disk_text_files(from_abs, &mut disk_files, MAX_VFS_DIR_FILES);
+        }
+
+        let existing_keys: Vec<PathBuf> = self
+            .files
+            .keys()
+            .filter(|k| *k != from_abs && k.starts_with(from_abs))
+            .cloned()
+            .collect();
+        let mut handled_sources = std::collections::HashSet::with_capacity(existing_keys.len());
+        for old_key in existing_keys {
+            handled_sources.insert(old_key.clone());
+            if let Some(val) = self.files.insert(old_key.clone(), None) {
+                if let Ok(rel) = old_key.strip_prefix(from_abs) {
+                    self.files.insert(to_abs.join(rel), val);
+                }
+            }
+        }
+
+        for (old_file, txt) in disk_files {
+            if handled_sources.contains(&old_file) {
+                continue;
+            }
+            if let Ok(rel) = old_file.strip_prefix(from_abs) {
+                let new_file = to_abs.join(rel);
+                self.files.insert(old_file, None);
+                self.files.insert(new_file, Some(txt));
+            }
+        }
+        self.files.insert(from_abs.to_path_buf(), None);
+    }
+
+    fn copy_dir(&mut self, from_abs: &Path, to_abs: &Path) {
+        const MAX_VFS_DIR_FILES: usize = 2_000;
+        if from_abs.is_dir() && self.files.get(from_abs) != Some(&None) {
+            let mut disk_files = Vec::new();
+            collect_disk_text_files(from_abs, &mut disk_files, MAX_VFS_DIR_FILES);
+            for (src_file, txt) in disk_files {
+                if self.files.get(&src_file) == Some(&None) {
+                    continue;
+                }
+                if let Ok(rel) = src_file.strip_prefix(from_abs) {
+                    self.files.entry(to_abs.join(rel)).or_insert(Some(txt));
+                }
+            }
+        }
+
+        let existing_entries: Vec<(PathBuf, Option<String>)> = self
+            .files
+            .iter()
+            .filter(|(k, _)| *k != from_abs && k.starts_with(from_abs))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (src_key, val) in existing_entries {
+            if let Ok(rel) = src_key.strip_prefix(from_abs) {
+                self.files.insert(to_abs.join(rel), val);
+            }
+        }
+    }
 }
 
-fn has_virtual_children(
-    virtual_files: &HashMap<PathBuf, Option<String>>,
-    dir_abs: &Path,
-) -> bool {
-    virtual_files
-        .iter()
-        .any(|(k, v)| v.is_some() && k != dir_abs && k.starts_with(dir_abs))
-}
-
-fn vfs_read_file_text(
-    virtual_files: &HashMap<PathBuf, Option<String>>,
-    abs_path: &Path,
-    project_root: &Path,
-) -> Result<VfsFileState, String> {
-    if let Some(entry) = virtual_files.get(abs_path) {
-        return Ok(match entry {
-            Some(txt) => VfsFileState::Exists(txt.clone()),
-            None => VfsFileState::Deleted,
-        });
-    }
-    if is_descendant_of_deleted_dir(virtual_files, abs_path, project_root) {
-        return Ok(VfsFileState::Deleted);
-    }
-    if !abs_path.exists() {
-        return Ok(VfsFileState::Missing);
-    }
-    match fs::read_to_string(abs_path) {
-        Ok(s) => Ok(VfsFileState::Exists(s)),
-        Err(e) => Err(format!("Cannot read file: {e}")),
-    }
-}
-
-/// Collects UTF-8 text files under a directory on disk without exceeding safety limits.
-fn collect_disk_text_files(
-    dir: &Path,
-    out: &mut Vec<(PathBuf, String)>,
-    limit: usize,
-) {
+fn collect_disk_text_files(dir: &Path, out: &mut Vec<(PathBuf, String)>, limit: usize) {
     if out.len() >= limit {
         return;
     }
@@ -1354,113 +1526,20 @@ fn collect_disk_text_files(
     }
 }
 
-fn remap_dir_in_vfs(
-    from_abs: &Path,
-    to_abs: &Path,
-    virtual_files: &mut HashMap<PathBuf, Option<String>>,
-) {
-    const MAX_VFS_DIR_FILES: usize = 2_000;
-
-    let mut disk_files = Vec::new();
-    if from_abs.is_dir() && virtual_files.get(from_abs) != Some(&None) {
-        collect_disk_text_files(from_abs, &mut disk_files, MAX_VFS_DIR_FILES);
-    }
-
-    // 1. Remap pre-existing VFS entries under `from_abs` to `to_abs` first
-    let existing_keys: Vec<PathBuf> = virtual_files
-        .keys()
-        .filter(|k| *k != from_abs && k.starts_with(from_abs))
-        .cloned()
-        .collect();
-    let mut handled_sources = std::collections::HashSet::with_capacity(existing_keys.len());
-    for old_key in existing_keys {
-        handled_sources.insert(old_key.clone());
-        if let Some(val) = virtual_files.insert(old_key.clone(), None) {
-            if let Ok(rel) = old_key.strip_prefix(from_abs) {
-                let new_key = to_abs.join(rel);
-                virtual_files.insert(new_key, val);
-            }
-        }
-    }
-
-    // 2. Snapshot untouched disk text files under `from_abs` into `to_abs`
-    for (old_file, txt) in disk_files {
-        if handled_sources.contains(&old_file) {
-            continue;
-        }
-        if let Ok(rel) = old_file.strip_prefix(from_abs) {
-            let new_file = to_abs.join(rel);
-            virtual_files.insert(old_file, None);
-            virtual_files.insert(new_file, Some(txt));
-        }
-    }
-
-    virtual_files.insert(from_abs.to_path_buf(), None);
-}
-
-fn copy_dir_in_vfs(
-    from_abs: &Path,
-    to_abs: &Path,
-    virtual_files: &mut HashMap<PathBuf, Option<String>>,
-) {
-    const MAX_VFS_DIR_FILES: usize = 2_000;
-
-    if from_abs.is_dir() && virtual_files.get(from_abs) != Some(&None) {
-        let mut disk_files = Vec::new();
-        collect_disk_text_files(from_abs, &mut disk_files, MAX_VFS_DIR_FILES);
-        for (src_file, txt) in disk_files {
-            if virtual_files.get(&src_file) == Some(&None) {
-                continue;
-            }
-            if let Ok(rel) = src_file.strip_prefix(from_abs) {
-                let dst_file = to_abs.join(rel);
-                virtual_files.entry(dst_file).or_insert(Some(txt));
-            }
-        }
-    }
-
-    let existing_entries: Vec<(PathBuf, Option<String>)> = virtual_files
-        .iter()
-        .filter(|(k, _)| *k != from_abs && k.starts_with(from_abs))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    for (src_key, val) in existing_entries {
-        if let Ok(rel) = src_key.strip_prefix(from_abs) {
-            virtual_files.insert(to_abs.join(rel), val);
-        }
-    }
-}
-
-fn mark_dir_deleted_in_vfs(
-    dir_abs: &Path,
-    virtual_files: &mut HashMap<PathBuf, Option<String>>,
-) {
-    let keys: Vec<PathBuf> = virtual_files
-        .keys()
-        .filter(|k| *k == dir_abs || k.starts_with(dir_abs))
-        .cloned()
-        .collect();
-    for k in keys {
-        virtual_files.insert(k, None);
-    }
-    virtual_files.insert(dir_abs.to_path_buf(), None);
-}
-
 fn preview_new(
     rel_path: &str,
     content: &str,
     project_root: &Path,
     cfg: &AppConfig,
-    virtual_files: &mut HashMap<PathBuf, Option<String>>,
+    vfs: &mut VirtualFs,
 ) -> OpPreview {
     match resolve_safe_path(project_root, rel_path, cfg) {
         Err(e) => OpPreview::error("NEW", rel_path, e),
         Ok(abs_path) => {
-            let (exists, old_text) =
-                match vfs_read_file_text(virtual_files, &abs_path, project_root) {
-                    Ok(VfsFileState::Exists(txt)) => (true, txt),
-                    _ => (false, String::new()),
-                };
+            let (exists, old_text) = match vfs.read_text(&abs_path, project_root) {
+                Ok(VfsFileState::Exists(txt)) => (true, txt),
+                _ => (false, String::new()),
+            };
 
             let old_lf = old_text.replace("\r\n", "\n");
             let expanded_lf = match expand_from_directives(
@@ -1469,7 +1548,7 @@ fn preview_new(
                 if exists { Some(&old_lf) } else { None },
                 project_root,
                 cfg,
-                virtual_files,
+                vfs,
             ) {
                 Ok(s) => s,
                 Err(e) => return OpPreview::error("NEW", rel_path, e),
@@ -1486,7 +1565,7 @@ fn preview_new(
             let added = diff.iter().filter(|l| matches!(l, DiffLine::Added(_))).count();
             let removed = diff.iter().filter(|l| matches!(l, DiffLine::Removed(_))).count();
 
-            virtual_files.insert(abs_path.clone(), Some(final_content.clone()));
+            vfs.write_text(abs_path.clone(), final_content.clone());
 
             OpPreview {
                 badge: "NEW",
@@ -1516,7 +1595,7 @@ fn preview_edit(
     blocks: &[EditBlock],
     project_root: &Path,
     cfg: &AppConfig,
-    virtual_files: &mut HashMap<PathBuf, Option<String>>,
+    vfs: &mut VirtualFs,
     warnings: &mut Vec<String>,
 ) -> OpPreview {
     let abs_path = match resolve_safe_path(project_root, rel_path, cfg) {
@@ -1524,7 +1603,7 @@ fn preview_edit(
         Err(e) => return OpPreview::error("EDIT", rel_path, e),
     };
 
-    let raw_old = match vfs_read_file_text(virtual_files, &abs_path, project_root) {
+    let raw_old = match vfs.read_text(&abs_path, project_root) {
         Ok(VfsFileState::Exists(s)) => s,
         Ok(VfsFileState::Deleted) => {
             return OpPreview::error(
@@ -1546,7 +1625,6 @@ fn preview_edit(
     let was_crlf = cfg.preserve_line_endings && raw_old.contains("\r\n");
     let old_lf = raw_old.replace("\r\n", "\n");
 
-    // Pre-resolve all @@FROM references against the pre-edit snapshot so moving blocks within the same file never shifts or loses lines
     let mut resolved_blocks = Vec::with_capacity(blocks.len());
     for b in blocks {
         let expanded = match expand_from_directives(
@@ -1555,7 +1633,7 @@ fn preview_edit(
             Some(&old_lf),
             project_root,
             cfg,
-            virtual_files,
+            vfs,
         ) {
             Ok(s) => s,
             Err(e) => return OpPreview::error("EDIT", rel_path, e),
@@ -1566,7 +1644,6 @@ fn preview_edit(
         });
     }
 
-    // Respect explicit @@FMT lf / @@FMT crlf overrides when choosing final line endings
     let explicit_crlf = resolved_blocks.iter().rev().find_map(|b| match b.target {
         EditTarget::Format(FormatMode::Crlf) => Some(true),
         EditTarget::Format(FormatMode::Lf) => Some(false),
@@ -1584,7 +1661,7 @@ fn preview_edit(
             let added = diff.iter().filter(|l| matches!(l, DiffLine::Added(_))).count();
             let removed = diff.iter().filter(|l| matches!(l, DiffLine::Removed(_))).count();
 
-            virtual_files.insert(abs_path.clone(), Some(final_content.clone()));
+            vfs.write_text(abs_path.clone(), final_content.clone());
 
             OpPreview {
                 badge: "EDIT",
@@ -1610,8 +1687,7 @@ fn preview_delete(
     rel_path: &str,
     project_root: &Path,
     cfg: &AppConfig,
-    virtual_files: &mut HashMap<PathBuf, Option<String>>,
-    virtual_binary: &mut std::collections::HashSet<PathBuf>,
+    vfs: &mut VirtualFs,
 ) -> OpPreview {
     if !cfg.allow_file_deletion {
         return OpPreview::error(
@@ -1623,28 +1699,11 @@ fn preview_delete(
     match resolve_safe_path(project_root, rel_path, cfg) {
         Err(e) => OpPreview::error("DEL", rel_path, e),
         Ok(abs_path) => {
-            let has_v_children = has_virtual_children(virtual_files, &abs_path);
-            let exists = virtual_binary.contains(&abs_path)
-                || match virtual_files.get(&abs_path) {
-                    Some(Some(_)) => true,
-                    Some(None) => has_v_children,
-                    None => {
-                        has_v_children
-                            || (!is_descendant_of_deleted_dir(virtual_files, &abs_path, project_root)
-                                && abs_path.exists())
-                    }
-                };
-            if !exists {
+            if !vfs.exists_any(&abs_path, project_root, false) {
                 return OpPreview::error("DEL", rel_path, "Target file/folder does not exist.");
             }
-            let is_dir = abs_path.is_dir() || has_v_children;
-            if is_dir {
-                mark_dir_deleted_in_vfs(&abs_path, virtual_files);
-                virtual_binary.retain(|p| *p != abs_path && !p.starts_with(&abs_path));
-            } else {
-                virtual_binary.remove(&abs_path);
-                virtual_files.insert(abs_path.clone(), None);
-            }
+            let is_dir = vfs.is_dir_or_virtual(&abs_path);
+            vfs.delete_path(&abs_path, is_dir);
 
             OpPreview {
                 badge: "DEL",
@@ -1673,8 +1732,7 @@ fn preview_move(
     to: &str,
     project_root: &Path,
     cfg: &AppConfig,
-    virtual_files: &mut HashMap<PathBuf, Option<String>>,
-    virtual_binary: &mut std::collections::HashSet<PathBuf>,
+    vfs: &mut VirtualFs,
 ) -> OpPreview {
     let title = format!("{from} -> {to}");
     if !cfg.allow_file_move {
@@ -1694,94 +1752,19 @@ fn preview_move(
         Err(e) => return OpPreview::error("MOV", title, e),
     };
 
-    let has_v_children = has_virtual_children(virtual_files, &from_abs);
-    let is_v_binary = virtual_binary.contains(&from_abs);
-    let (is_dir, cached_content) = if is_v_binary {
-        (false, None)
-    } else {
-        match virtual_files.get(&from_abs) {
-        Some(Some(txt)) => (false, Some(txt.clone())),
-        Some(None) if has_v_children => (true, None),
-        Some(None) => {
-            return OpPreview {
-                badge: "MOV",
-                title,
-                status: OpStatus::Error(format!(
-                    "Source '{from}' was moved or deleted by an earlier operation."
-                )),
-                danger_warning: None,
-                added_lines: 0,
-                removed_lines: 0,
-                diff_lines: vec![],
-                action: None,
-            }
-        }
-        None => {
-            if is_descendant_of_deleted_dir(virtual_files, &from_abs, project_root) {
-                return OpPreview {
-                    badge: "MOV",
-                    title,
-                    status: OpStatus::Error(format!(
-                        "Source '{from}' was moved or deleted by an earlier operation."
-                    )),
-                    danger_warning: None,
-                    added_lines: 0,
-                    removed_lines: 0,
-                    diff_lines: vec![],
-                    action: None,
-                };
-            }
-            if !from_abs.exists() && !has_v_children {
-                return OpPreview {
-                    badge: "MOV",
-                    title,
-                    status: OpStatus::Error(format!("Source '{from}' does not exist.")),
-                    danger_warning: None,
-                    added_lines: 0,
-                    removed_lines: 0,
-                    diff_lines: vec![],
-                    action: None,
-                };
-            }
-            if from_abs.is_dir() || has_v_children {
-                (true, None)
-            } else {
-                (false, fs::read_to_string(&from_abs).ok())
-            }
-        }
-    }
+    let (is_dir, cached_content) = match vfs.lookup_source_kind(&from_abs, project_root, from) {
+        Ok(res) => res,
+        Err(e) => return OpPreview::error("MOV", title, e),
     };
 
-    if is_dir {
-        if to_abs != from_abs && to_abs.starts_with(&from_abs) {
-            return OpPreview::error(
-                "MOV",
-                title,
-                format!("Cannot move directory '{from}' inside itself ('{to}')."),
-            );
-        }
-        remap_dir_in_vfs(&from_abs, &to_abs, virtual_files);
-        let moved_bins: Vec<PathBuf> = virtual_binary
-            .iter()
-            .filter(|p| *p != &from_abs && p.starts_with(&from_abs))
-            .cloned()
-            .collect();
-        for old_b in moved_bins {
-            virtual_binary.remove(&old_b);
-            if let Ok(rel) = old_b.strip_prefix(&from_abs) {
-                virtual_binary.insert(to_abs.join(rel));
-            }
-        }
-    } else {
-        virtual_binary.remove(&from_abs);
-        virtual_files.insert(from_abs.clone(), None);
-        if let Some(txt) = cached_content {
-            virtual_binary.remove(&to_abs);
-            virtual_files.insert(to_abs.clone(), Some(txt));
-        } else {
-            virtual_binary.insert(to_abs.clone());
-        }
+    if is_dir && to_abs != from_abs && to_abs.starts_with(&from_abs) {
+        return OpPreview::error(
+            "MOV",
+            title,
+            format!("Cannot move directory '{from}' inside itself ('{to}')."),
+        );
     }
+    vfs.move_path(&from_abs, &to_abs, is_dir, cached_content);
 
     OpPreview {
         badge: "MOV",
@@ -1807,8 +1790,7 @@ fn preview_copy(
     line_range: Option<(usize, usize)>,
     project_root: &Path,
     cfg: &AppConfig,
-    virtual_files: &mut HashMap<PathBuf, Option<String>>,
-    virtual_binary: &mut std::collections::HashSet<PathBuf>,
+    vfs: &mut VirtualFs,
 ) -> OpPreview {
     let title = match line_range {
         Some((s, e)) => format!("{from}:{s}-{e} -> {to}"),
@@ -1824,63 +1806,9 @@ fn preview_copy(
         Err(e) => return OpPreview::error("CPY", title, e),
     };
 
-    // Check source availability (virtual overlay first, then disk)
-    let has_v_children = has_virtual_children(virtual_files, &from_abs);
-    let is_v_binary = virtual_binary.contains(&from_abs);
-    let (is_dir_src, source_text) = if is_v_binary {
-        (false, None)
-    } else {
-        match virtual_files.get(&from_abs) {
-        Some(Some(txt)) => (false, Some(txt.clone())),
-        Some(None) if has_v_children => (true, None),
-        Some(None) => {
-            return OpPreview {
-                badge: "CPY",
-                title,
-                status: OpStatus::Error(format!(
-                    "Source '{from}' was moved or deleted by an earlier operation."
-                )),
-                danger_warning: None,
-                added_lines: 0,
-                removed_lines: 0,
-                diff_lines: vec![],
-                action: None,
-            }
-        }
-        None => {
-            if is_descendant_of_deleted_dir(virtual_files, &from_abs, project_root) {
-                return OpPreview {
-                    badge: "CPY",
-                    title,
-                    status: OpStatus::Error(format!(
-                        "Source '{from}' was moved or deleted by an earlier operation."
-                    )),
-                    danger_warning: None,
-                    added_lines: 0,
-                    removed_lines: 0,
-                    diff_lines: vec![],
-                    action: None,
-                };
-            }
-            if !from_abs.exists() && !has_v_children {
-                return OpPreview {
-                    badge: "CPY",
-                    title,
-                    status: OpStatus::Error(format!("Source '{from}' does not exist.")),
-                    danger_warning: None,
-                    added_lines: 0,
-                    removed_lines: 0,
-                    diff_lines: vec![],
-                    action: None,
-                };
-            }
-            if from_abs.is_dir() || has_v_children {
-                (true, None)
-            } else {
-                (false, fs::read_to_string(&from_abs).ok())
-            }
-        }
-    }
+    let (is_dir_src, source_text) = match vfs.lookup_source_kind(&from_abs, project_root, from) {
+        Ok(res) => res,
+        Err(e) => return OpPreview::error("CPY", title, e),
     };
 
     // Binary file or directory copy (only allowed when no line slice is requested)
@@ -1893,9 +1821,9 @@ fn preview_copy(
             );
         }
         if is_dir_src {
-            copy_dir_in_vfs(&from_abs, &to_abs, virtual_files);
+            vfs.copy_dir(&from_abs, &to_abs);
         } else {
-            virtual_binary.insert(to_abs.clone());
+            vfs.mark_binary(to_abs.clone());
         }
         return OpPreview {
             badge: "CPY",
@@ -1949,7 +1877,7 @@ fn preview_copy(
         copied_lf.clone()
     };
 
-    let old_dst = match virtual_files.get(&to_abs) {
+    let old_dst = match vfs.get_overlay(&to_abs) {
         Some(Some(c)) => c.replace("\r\n", "\n"),
         Some(None) => String::new(),
         None => fs::read_to_string(&to_abs)
@@ -1961,7 +1889,7 @@ fn preview_copy(
     let added = diff.iter().filter(|l| matches!(l, DiffLine::Added(_))).count();
     let removed = diff.iter().filter(|l| matches!(l, DiffLine::Removed(_))).count();
 
-    virtual_files.insert(to_abs.clone(), Some(final_content.clone()));
+    vfs.write_text(to_abs.clone(), final_content.clone());
 
     let note = match line_range {
         Some((s, e)) => format!("Will copy lines {s}-{e} from '{from}'"),
@@ -1989,7 +1917,6 @@ fn preview_download(
     extract: bool,
     project_root: &Path,
     cfg: &AppConfig,
-    _virtual_files: &mut HashMap<PathBuf, Option<String>>,
 ) -> OpPreview {
     let title = if extract {
         format!("{to} (extract)")
@@ -2145,8 +2072,7 @@ fn preview_archive(
     to: &str,
     project_root: &Path,
     cfg: &AppConfig,
-    virtual_files: &mut HashMap<PathBuf, Option<String>>,
-    virtual_binary: &std::collections::HashSet<PathBuf>,
+    vfs: &VirtualFs,
 ) -> OpPreview {
     let title = format!("{from} -> {to}");
     if let Err(e) = archive::detect_kind_by_name(to) {
@@ -2162,12 +2088,7 @@ fn preview_archive(
         Err(e) => return OpPreview::error("ZIP", title, e),
     };
 
-    let exists = virtual_binary.contains(&from_abs)
-        || match virtual_files.get(&from_abs) {
-            Some(Some(_)) => true,
-            Some(None) => false,
-            None => from_abs.exists(),
-        };
+    let exists = vfs.exists_any(&from_abs, project_root, false);
     if !exists {
         return OpPreview::error("ZIP", title, format!("Source '{from}' does not exist."));
     }
@@ -2200,8 +2121,7 @@ fn preview_extract(
     to: &str,
     project_root: &Path,
     cfg: &AppConfig,
-    virtual_files: &mut HashMap<PathBuf, Option<String>>,
-    virtual_binary: &std::collections::HashSet<PathBuf>,
+    vfs: &VirtualFs,
 ) -> OpPreview {
     let clean_to = to.trim_end_matches('/');
     let title = format!("{from} -> {clean_to}/");
@@ -2218,12 +2138,7 @@ fn preview_extract(
         Err(e) => return OpPreview::error("UNZIP", title, e),
     };
 
-    let exists = virtual_binary.contains(&from_abs)
-        || match virtual_files.get(&from_abs) {
-            Some(Some(_)) => true,
-            Some(None) => false,
-            None => from_abs.is_file(),
-        };
+    let exists = vfs.exists_any(&from_abs, project_root, true);
     if !exists {
         return OpPreview::error(
             "UNZIP",
@@ -2266,7 +2181,7 @@ fn preview_pack_request(
     outline_only: bool,
     project_root: &Path,
     cfg: &AppConfig,
-    virtual_files: &HashMap<PathBuf, Option<String>>,
+    vfs: &VirtualFs,
 ) -> OpPreview {
     let title = if items.len() == 1 {
         match items[0].line_range {
@@ -2286,7 +2201,7 @@ fn preview_pack_request(
             Err(e) => return OpPreview::error("PACK", title, e),
         };
 
-        let content = match vfs_read_file_text(virtual_files, &abs, project_root) {
+        let content = match vfs.read_text(&abs, project_root) {
             Ok(VfsFileState::Exists(s)) => s,
             Ok(VfsFileState::Deleted) => {
                 return OpPreview::error(
@@ -2401,7 +2316,7 @@ pub(crate) fn expand_from_directives(
     current_snapshot_lf: Option<&str>,
     project_root: &Path,
     cfg: &AppConfig,
-    virtual_files: &HashMap<PathBuf, Option<String>>,
+    vfs: &VirtualFs,
 ) -> Result<String, String> {
     if !text.contains("@@FROM ") {
         return Ok(text.to_string());
@@ -2441,7 +2356,7 @@ pub(crate) fn expand_from_directives(
                         ));
                     }
                 } else {
-                    match vfs_read_file_text(virtual_files, &src_abs, project_root) {
+                    match vfs.read_text(&src_abs, project_root) {
                         Ok(VfsFileState::Exists(txt)) => txt.replace("\r\n", "\n"),
                         Ok(VfsFileState::Deleted) => {
                             return Err(format!(

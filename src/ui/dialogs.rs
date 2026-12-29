@@ -351,19 +351,13 @@ impl AiPatchApp {
         let mut close_dialog = false;
         let mut start_clone = false;
 
-        egui::Window::new("Clone Git Repository")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size([490.0, 315.0])
-            .frame(
-                egui::Frame::new()
-                    .fill(p.card_bg)
-                    .stroke(Stroke::new(1.5_f32, p.accent))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::same(18)),
-            )
-            .show(ctx, |ui| {
+        theme::fluent_modal(
+            ctx,
+            "Clone Git Repository",
+            p.accent,
+            [490.0, 315.0],
+            p,
+            |ui| {
                 if self.git_available == Some(false) {
                     egui::Frame::new()
                         .fill(p.warning_bg)
@@ -587,19 +581,13 @@ impl AiPatchApp {
             let actual_mb = prompt.size_bytes as f64 / 1_048_576.0;
             let limit_mb = prompt.limit_bytes as f64 / 1_048_576.0;
 
-            egui::Window::new("Download Size Limit Exceeded")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .fixed_size([470.0, 195.0])
-                .frame(
-                    egui::Frame::new()
-                        .fill(p.card_bg)
-                        .stroke(Stroke::new(1.5_f32, p.warning))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::same(18)),
-                )
-                .show(ctx, |ui| {
+            theme::fluent_modal(
+                ctx,
+                "Download Size Limit Exceeded",
+                p.warning,
+                [470.0, 195.0],
+                p,
+                |ui| {
                     ui.label(
                         RichText::new(format!(
                             "This file is {:.1} MB, which exceeds your configured limit of {:.0} MB.",
@@ -650,19 +638,13 @@ impl AiPatchApp {
         if let Some(mut prompt) = self.archive_password_prompt.take() {
             let mut submit: Option<Option<String>> = None;
 
-            egui::Window::new("Encrypted ZIP Password Required")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .fixed_size([450.0, 210.0])
-                .frame(
-                    egui::Frame::new()
-                        .fill(p.card_bg)
-                        .stroke(Stroke::new(1.5_f32, p.accent))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::same(18)),
-                )
-                .show(ctx, |ui| {
+            theme::fluent_modal(
+                ctx,
+                "Encrypted ZIP Password Required",
+                p.accent,
+                [450.0, 210.0],
+                p,
+                |ui| {
                     ui.label(
                         RichText::new(format!(
                             "Archive '{}' is password-protected.",
