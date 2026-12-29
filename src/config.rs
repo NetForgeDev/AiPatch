@@ -60,6 +60,55 @@ impl AccentPreset {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum ThemePreset {
+    #[default]
+    FluentDark,
+    Midnight,
+    TokyoNight,
+    Catppuccin,
+    Nord,
+    Oled,
+    FluentLight,
+    WarmPaper,
+    NordSnow,
+}
+
+impl ThemePreset {
+    pub const ALL: [ThemePreset; 9] = [
+        ThemePreset::FluentDark,
+        ThemePreset::Midnight,
+        ThemePreset::TokyoNight,
+        ThemePreset::Catppuccin,
+        ThemePreset::Nord,
+        ThemePreset::Oled,
+        ThemePreset::FluentLight,
+        ThemePreset::WarmPaper,
+        ThemePreset::NordSnow,
+    ];
+
+    pub fn is_dark(self) -> bool {
+        !matches!(
+            self,
+            ThemePreset::FluentLight | ThemePreset::WarmPaper | ThemePreset::NordSnow
+        )
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemePreset::FluentDark => "Fluent Dark",
+            ThemePreset::Midnight => "Midnight",
+            ThemePreset::TokyoNight => "Tokyo Night",
+            ThemePreset::Catppuccin => "Catppuccin",
+            ThemePreset::Nord => "Nord",
+            ThemePreset::Oled => "OLED Black",
+            ThemePreset::FluentLight => "Fluent Light",
+            ThemePreset::WarmPaper => "Warm Paper",
+            ThemePreset::NordSnow => "Nord Snow",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum ProxyMode {
     #[default]
     Direct,
@@ -239,6 +288,7 @@ pub struct AppConfig {
 
     // --- Appearance & Notifications (Windows 11 Fluent Design 2) ---
     pub dark_mode: bool,
+    pub theme_preset: ThemePreset,
     pub accent_color: AccentPreset,
     pub always_on_top: bool,
     pub ui_scale: f32,
@@ -283,6 +333,7 @@ pub struct ProjectProfile {
     pub terminal_favorites: Vec<String>,
 
     pub dark_mode: bool,
+    pub theme_preset: ThemePreset,
     pub accent_color: AccentPreset,
     pub always_on_top: bool,
     pub ui_scale: f32,
@@ -329,6 +380,7 @@ impl ProjectProfile {
             pack_presets: cfg.pack_presets.clone(),
             terminal_favorites: cfg.terminal_favorites.clone(),
             dark_mode: cfg.dark_mode,
+            theme_preset: cfg.theme_preset,
             accent_color: cfg.accent_color,
             always_on_top: cfg.always_on_top,
             ui_scale: cfg.ui_scale,
@@ -368,6 +420,7 @@ impl ProjectProfile {
         cfg.pack_presets = self.pack_presets.clone();
         cfg.terminal_favorites = self.terminal_favorites.clone();
         cfg.dark_mode = self.dark_mode;
+        cfg.theme_preset = self.theme_preset;
         cfg.accent_color = self.accent_color;
         cfg.always_on_top = self.always_on_top;
         cfg.ui_scale = self.ui_scale;
@@ -448,6 +501,7 @@ impl Default for AppConfig {
             total_patches_applied: 0,
 
             dark_mode: true,
+            theme_preset: ThemePreset::FluentDark,
             accent_color: AccentPreset::Blue,
             always_on_top: false,
             ui_scale: 1.0,
@@ -468,6 +522,17 @@ pub fn prompt_hash(text: &str) -> u64 {
 }
 
 impl AppConfig {
+    /// Resolves the active surface theme cleanly even for older configs lacking `theme_preset`.
+    pub fn effective_theme(&self) -> ThemePreset {
+        if self.dark_mode == self.theme_preset.is_dark() {
+            self.theme_preset
+        } else if self.dark_mode {
+            ThemePreset::FluentDark
+        } else {
+            ThemePreset::FluentLight
+        }
+    }
+
     pub fn default_prompt(&self) -> &str {
         self.synced_default_prompt
             .as_deref()

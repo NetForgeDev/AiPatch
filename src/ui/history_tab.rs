@@ -492,13 +492,7 @@ impl AiPatchApp {
                                     if !rec.manifest.operations.is_empty() {
                                         for op in rec.manifest.operations.iter().take(6) {
                                             let (fg, bg) = theme::op_badge_colors(&op.badge, p);
-                                            theme::badge(ui, &op.badge, fg, bg);
-                                            ui.label(
-                                                RichText::new(&op.target)
-                                                    .monospace()
-                                                    .strong()
-                                                    .size(12.5),
-                                            );
+                                            theme::op_tag(ui, &op.badge, &op.target, fg, bg, p);
                                         }
                                         if rec.manifest.operations.len() > 6 {
                                             ui.label(
@@ -519,10 +513,7 @@ impl AiPatchApp {
                                             "NEW" | "EDIT" | "DEL" | "MOV" | "CPY" | "GET" | "RUN" | "ZIP" | "UNZIP"
                                         ) {
                                             let (fg, bg) = theme::op_badge_colors(first, p);
-                                            theme::badge(ui, first, fg, bg);
-                                            ui.label(
-                                                RichText::new(rest).monospace().strong().size(13.0),
-                                            );
+                                            theme::op_tag(ui, first, rest, fg, bg, p);
                                         } else {
                                             ui.label(
                                                 RichText::new(&rec.manifest.summary)

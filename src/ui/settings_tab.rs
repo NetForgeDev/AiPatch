@@ -1,4 +1,6 @@
-use crate::config::{AccentPreset, AppConfig, ProxyMode, ProxyScheme, ShellKind, StorageLocation};
+use crate::config::{
+    AccentPreset, AppConfig, ProxyMode, ProxyScheme, ShellKind, StorageLocation, ThemePreset,
+};
 use crate::core::net;
 use crate::ui::app::AiPatchApp;
 use crate::ui::theme::{self, FluentPalette};
@@ -47,13 +49,80 @@ impl AiPatchApp {
                     );
                     ui.add_space(4.0);
                     theme::fluent_card(p).show(ui, |ui| {
-                        changed |= theme::setting_toggle_row(
+                        if theme::setting_toggle_row(
                             ui,
                             "Dark Mode",
-                            "Switch between Windows 11 Fluent Dark and Light themes.",
+                            "Switch between Dark and Light surface themes.",
                             &mut self.config.dark_mode,
                             p,
-                        );
+                        ) {
+                            if self.config.dark_mode != self.config.theme_preset.is_dark() {
+                                self.config.theme_preset = if self.config.dark_mode {
+                                    ThemePreset::FluentDark
+                                } else {
+                                    ThemePreset::FluentLight
+                                };
+                            }
+                            changed = true;
+                        }
+                        ui.separator();
+
+                        let active_theme = self.config.effective_theme();
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Surface Theme")
+                                        .color(p.text_primary)
+                                        .strong()
+                                        .size(13.5),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Current theme: {}",
+                                        active_theme.label()
+                                    ))
+                                    .color(p.text_secondary)
+                                    .size(11.5),
+                                );
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                    for (idx, preset) in ThemePreset::ALL.iter().enumerate().rev() {
+                                        let selected = active_theme == *preset;
+                                        if theme::theme_preset_card(
+                                            ui,
+                                            *preset,
+                                            selected,
+                                            self.config.accent_color,
+                                            p,
+                                        ) {
+                                            self.config.theme_preset = *preset;
+                                            self.config.dark_mode = preset.is_dark();
+                                            changed = true;
+                                        }
+                                        // Subtle divider between the 6 dark themes and 3 light themes.
+                                        if idx == 6 {
+                                            let (div_rect, _) = ui.allocate_exact_size(
+                                                egui::Vec2::new(6.0, 18.0),
+                                                egui::Sense::hover(),
+                                            );
+                                            ui.painter().line_segment(
+                                                [
+                                                    egui::pos2(div_rect.center().x, div_rect.top()),
+                                                    egui::pos2(
+                                                        div_rect.center().x,
+                                                        div_rect.bottom(),
+                                                    ),
+                                                ],
+                                                egui::Stroke::new(1.0_f32, p.card_border),
+                                            );
+                                        }
+                                    }
+                                },
+                            );
+                        });
                         ui.separator();
 
                         ui.horizontal(|ui| {

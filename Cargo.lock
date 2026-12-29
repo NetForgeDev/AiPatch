@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "aipatch"
-version = "2.6.3"
+version = "2.6.4"
 dependencies = [
  "arboard",
  "chrono",

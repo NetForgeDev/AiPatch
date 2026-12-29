@@ -5,7 +5,7 @@ use crate::ui::ansi::{
 };
 use crate::ui::app::AiPatchApp;
 use crate::ui::theme::{self, FluentPalette};
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
+use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 
 impl AiPatchApp {
     pub(super) fn render_terminal_tab(
@@ -452,7 +452,15 @@ impl AiPatchApp {
                 self.config.terminal_favorites.remove(idx);
                 self.save_config();
             } else if let Some((cmd, edit_only)) = run_fav {
-                if is_running || edit_only {
+                if is_running {
+                    self.terminal_input = cmd.clone();
+                    self.notify(
+                        format!(
+                            "Loaded '{cmd}' into input — ready to run after active command finishes."
+                        ),
+                        false,
+                    );
+                } else if edit_only {
                     self.terminal_input = cmd;
                 } else {
                     self.spawn_manual_terminal_command(cmd, ctx.clone());
@@ -542,11 +550,7 @@ impl AiPatchApp {
                     );
                 });
             } else {
-                let console_bg = if self.config.dark_mode {
-                    Color32::from_rgb(20, 22, 26)
-                } else {
-                    Color32::from_rgb(248, 249, 251)
-                };
+                let console_bg = p.sidebar_bg;
                 let full_text = self.collect_terminal_text();
                 let line_meta: Vec<(TerminalLineKind, Vec<TerminalSpan>)> = self
                     .terminal_lines

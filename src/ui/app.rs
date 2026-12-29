@@ -1,4 +1,4 @@
-use crate::config::{AccentPreset, AppConfig, ShellKind, StorageLocation};
+use crate::config::{AccentPreset, AppConfig, ShellKind, StorageLocation, ThemePreset};
 use crate::core::applier::{self, ApplyLiveEvent, FixTargetSpec, OpStatus, PatchPlan};
 use crate::core::backup::{self, BackupRecord};
 use crate::core::downloader::{DownloadProgress, TransferControl};
@@ -363,7 +363,7 @@ pub struct AiPatchApp {
 
     // Toast notifications and cached window/theme state
     pub(super) toast: Option<Toast>,
-    theme_applied: Option<(bool, AccentPreset)>,
+    theme_applied: Option<(ThemePreset, AccentPreset)>,
     applied_always_on_top: Option<bool>,
     applied_ui_scale: f32,
     pending_min_size_frames: u8,
@@ -408,7 +408,9 @@ impl AiPatchApp {
         config.load_project_profile(&project_root);
         config.record_recent_project(&project_root);
         let _ = config.save();
-        theme::apply_fluent_style(&cc.egui_ctx, config.dark_mode, config.accent_color);
+        let initial_theme = config.effective_theme();
+        config.theme_preset = initial_theme;
+        theme::apply_fluent_style(&cc.egui_ctx, initial_theme, config.accent_color);
         cc.egui_ctx.set_zoom_factor(config.ui_scale);
 
         // Detect if the updated app ships a newer built-in prompt without touching the user's custom prompt
@@ -438,7 +440,7 @@ impl AiPatchApp {
         let ignore_files_text = config.pack_ignore_file_patterns.join(", ");
         let initial_filter = config.pack_last_filter.clone();
         let prompt_draft = config.active_prompt().to_string();
-        let theme_key = (config.dark_mode, config.accent_color);
+        let theme_key = (initial_theme, config.accent_color);
         let check_on_start = config.check_updates_on_startup;
         let initial_scale = config.ui_scale;
         let initial_clone_parent = project_root
@@ -2616,6 +2618,11 @@ impl AiPatchApp {
                         |ui| {
                             if ui.button(theme_label).clicked() {
                                 self.config.dark_mode = !self.config.dark_mode;
+                                self.config.theme_preset = if self.config.dark_mode {
+                                    ThemePreset::FluentDark
+                                } else {
+                                    ThemePreset::FluentLight
+                                };
                                 self.save_config();
                             }
                         },
@@ -2827,9 +2834,10 @@ impl eframe::App for AiPatchApp {
         self.process_bg_events(ctx);
 
         // Apply live theme or accent color changes
-        let wanted_theme = (self.config.dark_mode, self.config.accent_color);
+        let active_theme = self.config.effective_theme();
+        let wanted_theme = (active_theme, self.config.accent_color);
         if self.theme_applied != Some(wanted_theme) {
-            theme::apply_fluent_style(ctx, self.config.dark_mode, self.config.accent_color);
+            theme::apply_fluent_style(ctx, active_theme, self.config.accent_color);
             self.theme_applied = Some(wanted_theme);
         }
 
@@ -2914,7 +2922,7 @@ impl eframe::App for AiPatchApp {
             }
         }
 
-        let p = FluentPalette::for_theme(self.config.dark_mode, self.config.accent_color);
+        let p = FluentPalette::for_theme_preset(active_theme, self.config.accent_color);
 
         // Minimal floating Windows 11 Fluent toast (bottom-right, zero layout shift, configurable duration)
         let mut dismiss_toast = false;

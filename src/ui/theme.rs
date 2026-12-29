@@ -1,4 +1,4 @@
-use crate::config::AccentPreset;
+use crate::config::{AccentPreset, ThemePreset};
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, Stroke, StrokeKind, Vec2};
 use std::sync::Arc;
 
@@ -54,56 +54,165 @@ pub fn accent_rgb(preset: AccentPreset, dark: bool) -> (Color32, Color32) {
 }
 
 impl FluentPalette {
-    pub fn for_theme(dark: bool, preset: AccentPreset) -> Self {
+    pub fn for_theme_preset(theme: ThemePreset, preset: AccentPreset) -> Self {
+        let dark = theme.is_dark();
         let (accent, accent_text) = accent_rgb(preset, dark);
         let accent_soft = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 30);
 
-        if dark {
-            Self {
-                canvas_bg: Color32::from_rgb(32, 32, 32),
-                sidebar_bg: Color32::from_rgb(24, 24, 24),
-                card_bg: Color32::from_rgb(43, 43, 43),
-                card_border: Color32::from_rgb(60, 60, 60),
-                control_bg: Color32::from_rgb(58, 58, 58),
-                control_border: Color32::from_rgb(86, 86, 86),
-                surface_hover: Color32::from_rgb(68, 68, 68),
-                text_primary: Color32::from_rgb(245, 245, 245),
-                text_secondary: Color32::from_rgb(172, 172, 172),
-                accent,
-                accent_soft,
-                accent_text,
-                success: Color32::from_rgb(108, 203, 95),
-                success_bg: Color32::from_rgba_unmultiplied(108, 203, 95, 32),
-                danger: Color32::from_rgb(255, 138, 148),
-                danger_bg: Color32::from_rgba_unmultiplied(255, 110, 120, 34),
-                warning: Color32::from_rgb(252, 210, 64),
-                warning_bg: Color32::from_rgba_unmultiplied(252, 210, 64, 28),
-                info: accent,
-                info_bg: accent_soft,
-            }
+        // (canvas, sidebar, card, card_border, ctrl, ctrl_border, hover, text_primary, text_secondary)
+        let (
+            canvas_bg,
+            sidebar_bg,
+            card_bg,
+            card_border,
+            control_bg,
+            control_border,
+            surface_hover,
+            text_primary,
+            text_secondary,
+        ) = match theme {
+            ThemePreset::FluentDark => (
+                Color32::from_rgb(32, 32, 32),
+                Color32::from_rgb(24, 24, 24),
+                Color32::from_rgb(43, 43, 43),
+                Color32::from_rgb(60, 60, 60),
+                Color32::from_rgb(58, 58, 58),
+                Color32::from_rgb(86, 86, 86),
+                Color32::from_rgb(68, 68, 68),
+                Color32::from_rgb(245, 245, 245),
+                Color32::from_rgb(172, 172, 172),
+            ),
+            ThemePreset::Midnight => (
+                Color32::from_rgb(13, 17, 23),
+                Color32::from_rgb(9, 13, 19),
+                Color32::from_rgb(22, 27, 34),
+                Color32::from_rgb(48, 54, 61),
+                Color32::from_rgb(33, 38, 45),
+                Color32::from_rgb(62, 70, 79),
+                Color32::from_rgb(42, 49, 58),
+                Color32::from_rgb(230, 237, 243),
+                Color32::from_rgb(139, 148, 158),
+            ),
+            ThemePreset::TokyoNight => (
+                Color32::from_rgb(26, 27, 38),
+                Color32::from_rgb(22, 22, 30),
+                Color32::from_rgb(36, 40, 59),
+                Color32::from_rgb(59, 66, 97),
+                Color32::from_rgb(47, 51, 77),
+                Color32::from_rgb(74, 82, 118),
+                Color32::from_rgb(56, 62, 92),
+                Color32::from_rgb(220, 226, 245),
+                Color32::from_rgb(154, 165, 206),
+            ),
+            ThemePreset::Catppuccin => (
+                Color32::from_rgb(30, 30, 46),
+                Color32::from_rgb(24, 24, 37),
+                Color32::from_rgb(42, 43, 61),
+                Color32::from_rgb(69, 71, 90),
+                Color32::from_rgb(49, 50, 68),
+                Color32::from_rgb(88, 91, 112),
+                Color32::from_rgb(62, 64, 86),
+                Color32::from_rgb(205, 214, 244),
+                Color32::from_rgb(166, 173, 200),
+            ),
+            ThemePreset::Nord => (
+                Color32::from_rgb(46, 52, 64),
+                Color32::from_rgb(36, 41, 51),
+                Color32::from_rgb(59, 66, 82),
+                Color32::from_rgb(76, 86, 106),
+                Color32::from_rgb(67, 76, 94),
+                Color32::from_rgb(94, 106, 128),
+                Color32::from_rgb(78, 88, 108),
+                Color32::from_rgb(236, 239, 244),
+                Color32::from_rgb(180, 190, 206),
+            ),
+            ThemePreset::Oled => (
+                Color32::from_rgb(0, 0, 0),
+                Color32::from_rgb(10, 10, 10),
+                Color32::from_rgb(18, 18, 18),
+                Color32::from_rgb(42, 42, 42),
+                Color32::from_rgb(28, 28, 28),
+                Color32::from_rgb(58, 58, 58),
+                Color32::from_rgb(38, 38, 38),
+                Color32::from_rgb(245, 245, 245),
+                Color32::from_rgb(160, 160, 160),
+            ),
+            ThemePreset::FluentLight => (
+                Color32::from_rgb(243, 243, 243),
+                Color32::from_rgb(235, 235, 235),
+                Color32::from_rgb(255, 255, 255),
+                Color32::from_rgb(224, 224, 224),
+                Color32::from_rgb(236, 236, 236),
+                Color32::from_rgb(186, 186, 186),
+                Color32::from_rgb(228, 228, 228),
+                Color32::from_rgb(24, 24, 24),
+                Color32::from_rgb(96, 96, 96),
+            ),
+            ThemePreset::WarmPaper => (
+                Color32::from_rgb(245, 240, 230),
+                Color32::from_rgb(235, 227, 213),
+                Color32::from_rgb(252, 249, 242),
+                Color32::from_rgb(218, 207, 188),
+                Color32::from_rgb(238, 231, 218),
+                Color32::from_rgb(186, 174, 152),
+                Color32::from_rgb(228, 219, 203),
+                Color32::from_rgb(48, 42, 34),
+                Color32::from_rgb(112, 100, 84),
+            ),
+            ThemePreset::NordSnow => (
+                Color32::from_rgb(236, 239, 244),
+                Color32::from_rgb(224, 229, 237),
+                Color32::from_rgb(248, 250, 252),
+                Color32::from_rgb(206, 214, 226),
+                Color32::from_rgb(229, 233, 240),
+                Color32::from_rgb(178, 188, 204),
+                Color32::from_rgb(218, 224, 235),
+                Color32::from_rgb(46, 52, 64),
+                Color32::from_rgb(92, 102, 120),
+            ),
+        };
+
+        let (success, success_bg, danger, danger_bg, warning, warning_bg) = if dark {
+            (
+                Color32::from_rgb(108, 203, 95),
+                Color32::from_rgba_unmultiplied(108, 203, 95, 32),
+                Color32::from_rgb(255, 138, 148),
+                Color32::from_rgba_unmultiplied(255, 110, 120, 34),
+                Color32::from_rgb(252, 210, 64),
+                Color32::from_rgba_unmultiplied(252, 210, 64, 28),
+            )
         } else {
-            Self {
-                canvas_bg: Color32::from_rgb(243, 243, 243),
-                sidebar_bg: Color32::from_rgb(235, 235, 235),
-                card_bg: Color32::from_rgb(255, 255, 255),
-                card_border: Color32::from_rgb(224, 224, 224),
-                control_bg: Color32::from_rgb(236, 236, 236),
-                control_border: Color32::from_rgb(186, 186, 186),
-                surface_hover: Color32::from_rgb(228, 228, 228),
-                text_primary: Color32::from_rgb(24, 24, 24),
-                text_secondary: Color32::from_rgb(96, 96, 96),
-                accent,
-                accent_soft,
-                accent_text,
-                success: Color32::from_rgb(15, 123, 15),
-                success_bg: Color32::from_rgba_unmultiplied(15, 123, 15, 26),
-                danger: Color32::from_rgb(196, 43, 28),
-                danger_bg: Color32::from_rgba_unmultiplied(196, 43, 28, 26),
-                warning: Color32::from_rgb(157, 93, 0),
-                warning_bg: Color32::from_rgba_unmultiplied(157, 93, 0, 26),
-                info: accent,
-                info_bg: accent_soft,
-            }
+            (
+                Color32::from_rgb(15, 123, 15),
+                Color32::from_rgba_unmultiplied(15, 123, 15, 26),
+                Color32::from_rgb(196, 43, 28),
+                Color32::from_rgba_unmultiplied(196, 43, 28, 26),
+                Color32::from_rgb(157, 93, 0),
+                Color32::from_rgba_unmultiplied(157, 93, 0, 26),
+            )
+        };
+
+        Self {
+            canvas_bg,
+            sidebar_bg,
+            card_bg,
+            card_border,
+            control_bg,
+            control_border,
+            surface_hover,
+            text_primary,
+            text_secondary,
+            accent,
+            accent_soft,
+            accent_text,
+            success,
+            success_bg,
+            danger,
+            danger_bg,
+            warning,
+            warning_bg,
+            info: accent,
+            info_bg: accent_soft,
         }
     }
 }
@@ -171,8 +280,9 @@ pub fn setup_native_fonts(ctx: &egui::Context) {
 }
 
 /// Applies Windows 11 Fluent Design 2 styling with the selected theme and accent color
-pub fn apply_fluent_style(ctx: &egui::Context, dark: bool, preset: AccentPreset) {
-    let p = FluentPalette::for_theme(dark, preset);
+pub fn apply_fluent_style(ctx: &egui::Context, theme: ThemePreset, preset: AccentPreset) {
+    let dark = theme.is_dark();
+    let p = FluentPalette::for_theme_preset(theme, preset);
     let mut style = (*ctx.style()).clone();
 
     style.visuals = if dark {
@@ -183,11 +293,7 @@ pub fn apply_fluent_style(ctx: &egui::Context, dark: bool, preset: AccentPreset)
 
     style.visuals.panel_fill = p.canvas_bg;
     style.visuals.window_fill = p.card_bg;
-    style.visuals.extreme_bg_color = if dark {
-        Color32::from_rgb(24, 24, 24)
-    } else {
-        Color32::from_rgb(248, 248, 248)
-    };
+    style.visuals.extreme_bg_color = p.sidebar_bg;
     style.visuals.faint_bg_color = p.surface_hover;
     style.visuals.slider_trailing_fill = true;
 
@@ -536,14 +642,130 @@ pub fn fluent_modal<R>(
         .show(ctx, add_contents);
 }
 
+/// Atomic single-line badge so `horizontal_wrapped` moves the whole badge instead of wrapping characters vertically.
 pub fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
-    Frame::new()
-        .fill(bg)
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(Margin::symmetric(7, 2))
-        .show(ui, |ui| {
-            ui.label(egui::RichText::new(text).color(fg).strong().size(11.0));
-        });
+    let galley = egui::WidgetText::from(egui::RichText::new(text).color(fg).strong().size(11.0))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        );
+    let pad_x = 7.0;
+    let pad_y = 2.5;
+    let desired = Vec2::new(galley.size().x + pad_x * 2.0, galley.size().y + pad_y * 2.0);
+    let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect_filled(rect, CornerRadius::same(4), bg);
+        let pos = egui::pos2(rect.left() + pad_x, rect.center().y - galley.size().y * 0.5);
+        ui.painter().galley(pos, galley, fg);
+    }
+}
+
+/// Atomic `[BADGE target]` pill for History cards so a badge never wraps vertically or detaches from its path.
+pub fn op_tag(
+    ui: &mut egui::Ui,
+    badge_text: &str,
+    target: &str,
+    fg: Color32,
+    bg: Color32,
+    p: &FluentPalette,
+) {
+    let badge_galley = egui::WidgetText::from(
+        egui::RichText::new(badge_text)
+            .color(fg)
+            .strong()
+            .size(11.0),
+    )
+    .into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let badge_pad_x = 6.5;
+    let badge_w = badge_galley.size().x + badge_pad_x * 2.0;
+
+    let single_line = target.replace("\r\n", " ").replace('\n', " ");
+    let max_chars = 54;
+    let truncated = single_line.chars().count() > max_chars;
+    let display_target = if truncated {
+        format!(
+            "{}…",
+            single_line.chars().take(max_chars - 1).collect::<String>()
+        )
+    } else {
+        single_line
+    };
+    let target_galley = egui::WidgetText::from(
+        egui::RichText::new(&display_target)
+            .monospace()
+            .strong()
+            .size(12.0)
+            .color(p.text_primary),
+    )
+    .into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Monospace,
+    );
+
+    let inner_gap = 7.0;
+    let outer_pad_r = 8.0;
+    let height = badge_galley.size().y.max(target_galley.size().y) + 6.0;
+    let desired_w = badge_w + inner_gap + target_galley.size().x + outer_pad_r;
+    // Clamp against the container's full width (not remaining row width) so wrapped rows move the whole pill down.
+    let max_pill_w = ui.max_rect().width().max(120.0);
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(desired_w.min(max_pill_w), height),
+        egui::Sense::hover(),
+    );
+
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(5),
+            p.canvas_bg,
+            Stroke::new(1.0_f32, p.card_border),
+            StrokeKind::Inside,
+        );
+        let badge_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 1.0, rect.top() + 1.0),
+            egui::pos2(rect.left() + badge_w + 1.0, rect.bottom() - 1.0),
+        );
+        ui.painter().rect_filled(
+            badge_rect,
+            CornerRadius {
+                nw: 4,
+                sw: 4,
+                ne: 0,
+                se: 0,
+            },
+            bg,
+        );
+        let b_pos = egui::pos2(
+            badge_rect.center().x - badge_galley.size().x * 0.5,
+            rect.center().y - badge_galley.size().y * 0.5,
+        );
+        ui.painter().galley(b_pos, badge_galley, fg);
+
+        let text_clip = egui::Rect::from_min_max(
+            egui::pos2(badge_rect.right() + 2.0, rect.top()),
+            egui::pos2(rect.right() - 4.0, rect.bottom()),
+        );
+        let t_pos = egui::pos2(
+            badge_rect.right() + inner_gap,
+            rect.center().y - target_galley.size().y * 0.5,
+        );
+        ui.painter()
+            .with_clip_rect(text_clip)
+            .galley(t_pos, target_galley, p.text_primary);
+    }
+
+    if truncated {
+        resp.on_hover_text(target);
+    }
 }
 
 /// Shared semantic color mapping for patch operation badges (DRY across Patch & History tabs).
@@ -940,6 +1162,68 @@ pub fn setting_percent_slider_row(
         return true;
     }
     false
+}
+
+/// Compact minimalist two-tone swatch tile for selecting a surface `ThemePreset` on a single row.
+pub fn theme_preset_card(
+    ui: &mut egui::Ui,
+    theme: ThemePreset,
+    selected: bool,
+    accent_preset: AccentPreset,
+    p: &FluentPalette,
+) -> bool {
+    let preview = FluentPalette::for_theme_preset(theme, accent_preset);
+    let desired = Vec2::new(36.0, 24.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let radius = CornerRadius::same(5);
+        ui.painter().rect_filled(rect, radius, preview.canvas_bg);
+
+        let sb_rect =
+            egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + 11.0, rect.bottom()));
+        ui.painter().rect_filled(
+            sb_rect,
+            CornerRadius {
+                nw: 5,
+                sw: 5,
+                ne: 0,
+                se: 0,
+            },
+            preview.sidebar_bg,
+        );
+
+        let dot_center = egui::pos2(rect.left() + 23.5, rect.center().y);
+        ui.painter().circle_filled(dot_center, 3.2, preview.accent);
+
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, preview.card_border),
+            StrokeKind::Inside,
+        );
+
+        if selected {
+            ui.painter().rect_stroke(
+                rect.expand(2.0),
+                CornerRadius::same(7),
+                Stroke::new(2.0_f32, p.accent),
+                StrokeKind::Outside,
+            );
+        } else if resp.hovered() {
+            ui.painter().rect_stroke(
+                rect.expand(1.5),
+                CornerRadius::same(6),
+                Stroke::new(1.2_f32, p.text_secondary),
+                StrokeKind::Outside,
+            );
+        }
+    }
+
+    resp.on_hover_text(theme.label()).clicked()
 }
 
 /// Clickable circular Fluent accent color swatch
