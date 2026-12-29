@@ -55,9 +55,7 @@ fn walk_dir(root: &Path, dir: &Path, cfg: &AppConfig, out: &mut Vec<ProjectFileI
         };
 
         if file_type.is_dir() {
-            if is_ignored_folder(&name, cfg)
-                || matches!(name.as_str(), "deps" | "incremental" | ".fingerprint")
-            {
+            if is_ignored_folder(&name, cfg) {
                 continue;
             }
             walk_dir(root, &path, cfg, out);
@@ -227,9 +225,7 @@ fn append_tree_dir(
         };
         let is_dir = ft.is_dir();
         if is_dir {
-            if is_ignored_folder(&name, cfg)
-                || matches!(name.as_str(), "deps" | "incremental" | ".fingerprint")
-            {
+            if is_ignored_folder(&name, cfg) {
                 continue;
             }
             entries.push((name, entry.path(), true));
@@ -501,29 +497,7 @@ pub fn pack_context(
         let Ok(content) = fs::read_to_string(&full) else {
             continue;
         };
-
-        if outline_only {
-            let line_cnt = content.lines().count();
-            out.push_str(&format!(
-                "=== OUTLINE: {} ({line_cnt} lines) ===\n",
-                f.rel_path
-            ));
-            out.push_str(&extract_file_outline(&content, &f.rel_path));
-            out.push('\n');
-        } else {
-            out.push_str(&format!("=== FILE: {} ===\n", f.rel_path));
-            if include_line_numbers {
-                for (idx, line) in content.lines().enumerate() {
-                    out.push_str(&format!("{}| {}\n", idx + 1, line));
-                }
-            } else {
-                out.push_str(&content);
-                if !content.ends_with('\n') {
-                    out.push('\n');
-                }
-            }
-            out.push('\n');
-        }
+        append_formatted_file(&mut out, &f.rel_path, &content, include_line_numbers, outline_only);
     }
 
     let est_tokens = out.len() / 4;
@@ -561,17 +535,22 @@ pub fn pack_requested_context(
         let lines: Vec<&str> = content.lines().collect();
 
         if let Some((start, end)) = item.line_range {
-            if start == 0 || end < start || end > lines.len() {
+            let total = lines.len();
+            if start == 0 || end < start || start > total {
                 return Err(format!(
-                    "Requested slice {start}-{end} is out of bounds for '{norm_rel}' ({} lines).",
-                    lines.len()
+                    "Requested slice {start}-{end} is out of bounds for '{norm_rel}' ({total} lines)."
                 ));
             }
+            let clamped_end = end.min(total);
+            let clamp_note = if clamped_end < end {
+                format!(" [clamped from {end}]")
+            } else {
+                String::new()
+            };
             out.push_str(&format!(
-                "=== FILE: {norm_rel} (lines {start}-{end} of {}) ===\n",
-                lines.len()
+                "=== FILE: {norm_rel} (lines {start}-{clamped_end} of {total}{clamp_note}) ===\n"
             ));
-            for ln in start..=end {
+            for ln in start..=clamped_end {
                 let text = lines[ln - 1];
                 if include_line_numbers {
                     out.push_str(&format!("{ln}| {text}\n"));
@@ -581,31 +560,43 @@ pub fn pack_requested_context(
                 }
             }
             out.push('\n');
-        } else if outline_only {
-            out.push_str(&format!(
-                "=== OUTLINE: {norm_rel} ({} lines) ===\n",
-                lines.len()
-            ));
-            out.push_str(&extract_file_outline(&content, &norm_rel));
-            out.push('\n');
         } else {
-            out.push_str(&format!("=== FILE: {norm_rel} ===\n"));
-            if include_line_numbers {
-                for (idx, line) in lines.iter().enumerate() {
-                    out.push_str(&format!("{}| {}\n", idx + 1, line));
-                }
-            } else {
-                out.push_str(&content);
-                if !content.ends_with('\n') {
-                    out.push('\n');
-                }
-            }
-            out.push('\n');
+            append_formatted_file(&mut out, &norm_rel, &content, include_line_numbers, outline_only);
         }
     }
 
     let est_tokens = out.len() / 4;
     Ok((out, selected_paths, est_tokens))
+}
+
+/// Shared DRY formatter for full, numbered, or outline-only file sections in packed AI context.
+fn append_formatted_file(
+    out: &mut String,
+    rel_path: &str,
+    content: &str,
+    include_line_numbers: bool,
+    outline_only: bool,
+) {
+    if outline_only {
+        let line_cnt = content.lines().count();
+        out.push_str(&format!("=== OUTLINE: {rel_path} ({line_cnt} lines) ===\n"));
+        out.push_str(&extract_file_outline(content, rel_path));
+        out.push('\n');
+        return;
+    }
+
+    out.push_str(&format!("=== FILE: {rel_path} ===\n"));
+    if include_line_numbers {
+        for (idx, line) in content.lines().enumerate() {
+            out.push_str(&format!("{}| {}\n", idx + 1, line));
+        }
+    } else {
+        out.push_str(content);
+        if !content.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out.push('\n');
 }
 
 fn has_known_binary_ext(path: &Path) -> bool {

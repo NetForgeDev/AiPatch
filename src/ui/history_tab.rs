@@ -1,4 +1,4 @@
-use crate::core::applier;
+
 use crate::core::backup::{self, BackupRecord};
 use crate::ui::app::{AiPatchApp, ConfirmAction, HistoryDetailTab};
 use crate::ui::theme::{self, FluentPalette};
@@ -142,15 +142,8 @@ impl AiPatchApp {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if sel_count > 0 {
-                            let del_btn = egui::Button::new(
-                                RichText::new(format!("Delete Selected ({sel_count})"))
-                                    .color(p.danger)
-                                    .strong(),
-                            )
-                            .fill(p.danger_bg)
-                            .stroke(Stroke::new(1.0_f32, p.danger))
-                            .corner_radius(CornerRadius::same(6));
-
+                            let del_btn =
+                                theme::danger_button(&format!("Delete Selected ({sel_count})"), p);
                             if ui.add(del_btn).clicked() {
                                 self.confirm_action = Some(ConfirmAction::DeleteSelectedSnapshots(
                                     selected_all.clone(),
@@ -250,14 +243,8 @@ impl AiPatchApp {
                                 selected_restored.clone(),
                             ));
                         }
-                        let del_btn = egui::Button::new(
-                            RichText::new(format!("Delete Selected ({sel_count})"))
-                                .color(p.danger)
-                                .strong(),
-                        )
-                        .fill(p.danger_bg)
-                        .stroke(Stroke::new(1.0_f32, p.danger))
-                        .corner_radius(CornerRadius::same(6));
+                        let del_btn =
+                            theme::danger_button(&format!("Delete Selected ({sel_count})"), p);
                         if ui.add(del_btn).clicked() {
                             self.confirm_action = Some(ConfirmAction::DeleteSelectedSnapshots(
                                 selected_all.clone(),
@@ -271,21 +258,6 @@ impl AiPatchApp {
         let mut copy_patch_text: Option<String> = None;
         let mut reload_patch_text: Option<String> = None;
 
-        let pill_tab_btn = |label: &str, active: bool| -> egui::Button<'static> {
-            egui::Button::new(
-                RichText::new(label.to_string())
-                    .color(if active { p.accent_text } else { p.text_primary })
-                    .strong()
-                    .size(12.5),
-            )
-            .fill(if active { p.accent } else { p.control_bg })
-            .stroke(if active {
-                Stroke::NONE
-            } else {
-                Stroke::new(1.0_f32, p.control_border)
-            })
-            .corner_radius(CornerRadius::same(6))
-        };
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Frame::new()
@@ -324,6 +296,7 @@ impl AiPatchApp {
                                     _ => (p.success, p.success_bg),
                                 };
 
+                                let can_restore = !rec.manifest.entries.is_empty();
                                 if card_w >= 680.0 {
                                     ui.horizontal(|ui| {
                                         if theme::fluent_checkbox(ui, &mut is_selected, "", p)
@@ -352,7 +325,6 @@ impl AiPatchApp {
                                             .color(p.text_secondary),
                                         );
 
-                                        let can_restore = !rec.manifest.entries.is_empty();
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
@@ -452,7 +424,10 @@ impl AiPatchApp {
                                         }
                                         if rec.manifest.status == "RESTORED" {
                                             if ui
-                                                .add(theme::primary_button("Re-apply", p))
+                                                .add_enabled(
+                                                    !busy,
+                                                    theme::primary_button("Re-apply", p),
+                                                )
                                                 .clicked()
                                             {
                                                 self.confirm_action = Some(
@@ -462,14 +437,23 @@ impl AiPatchApp {
                                                 );
                                             }
                                         } else if ui
-                                            .add(theme::primary_button("Restore Snapshot", p))
+                                            .add_enabled(
+                                                !busy && can_restore,
+                                                theme::primary_button("Restore Snapshot", p),
+                                            )
+                                            .on_disabled_hover_text(
+                                                "Shell-only snapshot has no file entries to restore",
+                                            )
                                             .clicked()
                                         {
                                             self.confirm_action = Some(
                                                 ConfirmAction::RestoreSingleSnapshot(rec.clone()),
                                             );
                                         }
-                                        if ui.button("Delete").clicked() {
+                                        if ui
+                                            .add_enabled(!busy, egui::Button::new("Delete"))
+                                            .clicked()
+                                        {
                                             self.confirm_action = Some(
                                                 ConfirmAction::DeleteSingleSnapshot(rec.clone()),
                                             );
@@ -482,12 +466,7 @@ impl AiPatchApp {
                                 ui.horizontal_wrapped(|ui| {
                                     if !rec.manifest.operations.is_empty() {
                                         for op in rec.manifest.operations.iter().take(6) {
-                                            let (fg, bg) = match op.badge.as_str() {
-                                                "NEW" => (p.success, p.success_bg),
-                                                "EDIT" | "GET" | "ZIP" | "UNZIP" => (p.info, p.info_bg),
-                                                "DEL" => (p.danger, p.danger_bg),
-                                                _ => (p.warning, p.warning_bg),
-                                            };
+                                            let (fg, bg) = theme::op_badge_colors(&op.badge, p);
                                             theme::badge(ui, &op.badge, fg, bg);
                                             ui.label(
                                                 RichText::new(&op.target)
@@ -514,12 +493,7 @@ impl AiPatchApp {
                                             first,
                                             "NEW" | "EDIT" | "DEL" | "MOV" | "CPY" | "GET" | "RUN" | "ZIP" | "UNZIP"
                                         ) {
-                                            let (fg, bg) = match first {
-                                                "NEW" => (p.success, p.success_bg),
-                                                "EDIT" | "GET" | "ZIP" | "UNZIP" => (p.info, p.info_bg),
-                                                "DEL" => (p.danger, p.danger_bg),
-                                                _ => (p.warning, p.warning_bg),
-                                            };
+                                            let (fg, bg) = theme::op_badge_colors(first, p);
                                             theme::badge(ui, first, fg, bg);
                                             ui.label(
                                                 RichText::new(rest).monospace().strong().size(13.0),
@@ -553,13 +527,13 @@ impl AiPatchApp {
                                             self.history_detail_tab == HistoryDetailTab::RawPatch;
 
                                         if ui
-                                            .add(pill_tab_btn("Before / After", ba_active))
+                                            .add(theme::pill_button("Before / After", ba_active, p))
                                             .clicked()
                                         {
                                             self.history_detail_tab = HistoryDetailTab::BeforeAfter;
                                         }
                                         if ui
-                                            .add(pill_tab_btn("Original AI Patch", raw_active))
+                                            .add(theme::pill_button("Original AI Patch", raw_active, p))
                                             .clicked()
                                         {
                                             self.history_detail_tab = HistoryDetailTab::RawPatch;
@@ -629,7 +603,7 @@ impl AiPatchApp {
                                                                 op.badge, op.target
                                                             );
                                                             if ui
-                                                                .add(pill_tab_btn(&lbl, active))
+                                                                .add(theme::pill_button(&lbl, active, p))
                                                                 .clicked()
                                                             {
                                                                 self.selected_history_op_idx = idx;
@@ -645,12 +619,7 @@ impl AiPatchApp {
                                                 let op = &rec.manifest.operations[idx];
 
                                                 ui.horizontal(|ui| {
-                                                    let (fg, bg) = match op.badge.as_str() {
-                                                        "NEW" => (p.success, p.success_bg),
-                                                        "EDIT" | "GET" | "ZIP" | "UNZIP" => (p.info, p.info_bg),
-                                                        "DEL" => (p.danger, p.danger_bg),
-                                                        _ => (p.warning, p.warning_bg),
-                                                    };
+                                                    let (fg, bg) = theme::op_badge_colors(&op.badge, p);
                                                     theme::badge(ui, &op.badge, fg, bg);
                                                     ui.label(
                                                         RichText::new(&op.target)
@@ -1239,63 +1208,11 @@ impl AiPatchApp {
                 }
                 ConfirmAction::ReapplySingleSnapshot(rec) => {
                     self.selected_history_ids.remove(&rec.manifest.id);
-                    self.spawn_history_worker(ctx.clone(), false, true, move |cfg, _| {
-                        match applier::reapply_snapshot(&rec, cfg) {
-                            Ok(n) => (
-                                Ok(format!(
-                                    "Re-applied snapshot {} ({n} operation(s))!",
-                                    rec.manifest.id
-                                )),
-                                None,
-                            ),
-                            Err(e) => (Ok(String::new()), Some((e, rec.manifest.raw_patch))),
-                        }
-                    });
+                    self.spawn_reapply_worker(ctx.clone(), vec![rec]);
                 }
-                ConfirmAction::ReapplySelectedSnapshots(mut list) => {
-                    list.sort_by(|a, b| {
-                        a.manifest
-                            .timestamp_secs
-                            .cmp(&b.manifest.timestamp_secs)
-                            .then_with(|| a.manifest.id.cmp(&b.manifest.id))
-                    });
+                ConfirmAction::ReapplySelectedSnapshots(list) => {
                     self.selected_history_ids.clear();
-                    self.spawn_history_worker(ctx.clone(), false, true, move |cfg, _| {
-                        let total = list.len();
-                        let mut ok_snaps = 0usize;
-                        let mut ok_ops = 0usize;
-                        let mut failed: Option<(String, String)> = None;
-
-                        for rec in &list {
-                            match applier::reapply_snapshot(rec, cfg) {
-                                Ok(n) => {
-                                    ok_snaps += 1;
-                                    ok_ops += n;
-                                }
-                                Err(e) => {
-                                    failed = Some((
-                                        format!(
-                                            "Re-applied {ok_snaps}/{total} snapshot(s), then stopped on '{}':\n\n{e}",
-                                            rec.manifest.summary
-                                        ),
-                                        rec.manifest.raw_patch.clone(),
-                                    ));
-                                    break;
-                                }
-                            }
-                        }
-
-                        if let Some(err_pair) = failed {
-                            (Ok(String::new()), Some(err_pair))
-                        } else {
-                            (
-                                Ok(format!(
-                                    "Re-applied {ok_snaps} snapshot(s) ({ok_ops} operation(s))!"
-                                )),
-                                None,
-                            )
-                        }
-                    });
+                    self.spawn_reapply_worker(ctx.clone(), list);
                 }
                 ConfirmAction::ClearAllHistory => {
                     self.selected_history_ids.clear();

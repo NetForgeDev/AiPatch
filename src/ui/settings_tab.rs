@@ -4,7 +4,7 @@ use crate::config::{
 use crate::core::net;
 use crate::ui::app::AiPatchApp;
 use crate::ui::theme::{self, FluentPalette};
-use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
+use eframe::egui::{self, Margin, RichText};
 
 impl AiPatchApp {
     pub(super) fn render_settings_tab(
@@ -19,7 +19,7 @@ impl AiPatchApp {
                 if ui.button("Reset to Defaults").clicked() {
                     let saved_prompt = self.config.custom_prompt.clone();
                     let saved_last_dir = self.config.last_project_dir.clone();
-                    self.config = AppConfig::default();
+                    self.config = AppConfig::default_for_environment();
                     self.config.custom_prompt = saved_prompt;
                     self.config.last_project_dir = saved_last_dir;
                     self.sync_ignore_texts();
@@ -491,9 +491,7 @@ impl AiPatchApp {
                                         }
                                     }
                                 }
-                                if port_resp.lost_focus() {
-                                    port_buf = self.config.proxy.port.to_string();
-                                } else if !port_resp.has_focus() {
+                                if port_resp.lost_focus() || !port_resp.has_focus() {
                                     port_buf = self.config.proxy.port.to_string();
                                 }
                                 ui.data_mut(|d| d.insert_temp(port_id, port_buf));
@@ -752,14 +750,8 @@ impl AiPatchApp {
                                 );
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let reset_btn = egui::Button::new(
-                                    RichText::new("Reset Config & Backups...")
-                                        .color(p.danger)
-                                        .strong(),
-                                )
-                                .fill(p.danger_bg)
-                                .stroke(Stroke::new(1.0_f32, p.danger))
-                                .corner_radius(CornerRadius::same(6));
+                                let reset_btn =
+                                    theme::danger_button("Reset Config & Backups...", p);
                                 if ui.add(reset_btn).clicked() {
                                     self.reset_keep_prompt = true;
                                     self.confirm_action =

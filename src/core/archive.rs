@@ -178,6 +178,7 @@ where
     // Pass 1: Read raw headers (works on encrypted entries without password) to validate paths and detect encryption
     let mut planned_rel_paths = Vec::new();
     let mut first_encrypted_idx: Option<usize> = None;
+    let mut probe_candidate: Option<(usize, u64)> = None;
 
     for i in 0..entry_count {
         let raw_entry = archive
@@ -188,15 +189,21 @@ where
         resolve_safe_path(project_root, &full_rel, cfg)?;
         if !raw_entry.is_dir() {
             planned_rel_paths.push(full_rel);
-            if raw_entry.encrypted() && first_encrypted_idx.is_none() {
-                first_encrypted_idx = Some(i);
+            if raw_entry.encrypted() {
+                if first_encrypted_idx.is_none() {
+                    first_encrypted_idx = Some(i);
+                }
+                let sz = raw_entry.size();
+                if sz > 0 && probe_candidate.is_none_or(|(_, best)| sz < best) {
+                    probe_candidate = Some((i, sz));
+                }
             }
         }
     }
 
-    // If any entry is encrypted, prompt for & verify password BEFORE modifying disk
+    // Probe the smallest non-empty encrypted entry (up to 1 MB) so ZipCrypto CRC32 and AES HMAC verify before disk writes.
     let mut password: Option<String> = None;
-    if let Some(enc_idx) = first_encrypted_idx {
+    if let Some(enc_idx) = probe_candidate.map(|(i, _)| i).or(first_encrypted_idx) {
         let mut last_err: Option<String> = None;
         loop {
             if control.is_cancelled() {
@@ -207,17 +214,30 @@ where
             };
             match archive.by_index_decrypt(enc_idx, candidate.as_bytes()) {
                 Ok(mut probe) => {
-                    // Read a small probe buffer to verify decryption/HMAC integrity
-                    let mut sink = [0u8; 4096];
-                    match probe.read(&mut sink) {
-                        Ok(_) => {
-                            password = Some(candidate);
-                            break;
-                        }
-                        Err(_) => {
-                            last_err = Some("Incorrect password or corrupted encrypted entry.".into());
+                    let mut sink = [0u8; 8192];
+                    let mut read_total = 0usize;
+                    let max_probe = 1024 * 1024;
+                    let mut probe_ok = true;
+                    loop {
+                        match probe.read(&mut sink) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                read_total += n;
+                                if read_total >= max_probe {
+                                    break;
+                                }
+                            }
+                            Err(_) => {
+                                probe_ok = false;
+                                break;
+                            }
                         }
                     }
+                    if probe_ok {
+                        password = Some(candidate);
+                        break;
+                    }
+                    last_err = Some("Incorrect password or corrupted encrypted entry.".into());
                 }
                 Err(ZipError::InvalidPassword) => {
                     last_err = Some("Incorrect password — please try again.".into());
@@ -288,7 +308,7 @@ where
         copy_bounded(&mut entry, &mut out_f, &mut total_written, max_extract_bytes)?;
 
         files_done += 1;
-        if files_done % 10 == 0 || files_done == planned_rel_paths.len() {
+        if files_done.is_multiple_of(10) || files_done == planned_rel_paths.len() {
             on_extract_tick(files_done, total_files);
         }
     }
@@ -398,7 +418,7 @@ where
             copy_bounded(&mut entry, &mut out_f, &mut total_written, max_extract_bytes)?;
 
             files_done += 1;
-            if files_done % 10 == 0 || files_done == planned_rel_paths.len() {
+            if files_done.is_multiple_of(10) || files_done == planned_rel_paths.len() {
                 on_extract_tick(files_done, total_files);
             }
         }

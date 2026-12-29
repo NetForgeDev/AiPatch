@@ -244,6 +244,31 @@ pub fn primary_button(text: &str, p: &FluentPalette) -> egui::Button<'static> {
         .corner_radius(CornerRadius::same(6))
 }
 
+/// Shared semantic danger action button (Stop / Cancel / Delete / Reset).
+pub fn danger_button(text: &str, p: &FluentPalette) -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new(text.to_string()).color(p.danger).strong())
+        .fill(p.danger_bg)
+        .stroke(Stroke::new(1.0_f32, p.danger))
+        .corner_radius(CornerRadius::same(6))
+}
+
+/// Shared selectable pill/tab button used across History and filter bars.
+pub fn pill_button(text: &str, active: bool, p: &FluentPalette) -> egui::Button<'static> {
+    egui::Button::new(
+        egui::RichText::new(text.to_string())
+            .color(if active { p.accent_text } else { p.text_primary })
+            .strong()
+            .size(12.5),
+    )
+    .fill(if active { p.accent } else { p.control_bg })
+    .stroke(if active {
+        Stroke::NONE
+    } else {
+        Stroke::new(1.0_f32, p.control_border)
+    })
+    .corner_radius(CornerRadius::same(6))
+}
+
 pub fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
     Frame::new()
         .fill(bg)
@@ -252,6 +277,32 @@ pub fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
         .show(ui, |ui| {
             ui.label(egui::RichText::new(text).color(fg).strong().size(11.0));
         });
+}
+
+/// Shared semantic color mapping for patch operation badges (DRY across Patch & History tabs).
+pub fn op_badge_colors(badge: &str, p: &FluentPalette) -> (Color32, Color32) {
+    match badge {
+        "NEW" => (p.success, p.success_bg),
+        "EDIT" | "GET" | "ZIP" | "UNZIP" | "PACK" => (p.info, p.info_bg),
+        "DEL" => (p.danger, p.danger_bg),
+        _ => (p.warning, p.warning_bg),
+    }
+}
+
+/// Records text copied internally from an AiPatch TextEdit so Clipboard Auto-Watch ignores it.
+pub fn record_internal_copy(ctx: &egui::Context, text: &str) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("internal_clipboard_copy"), text.to_string()));
+}
+
+pub fn take_internal_copy(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| {
+        let id = egui::Id::new("internal_clipboard_copy");
+        let val = d.get_temp::<String>(id);
+        if val.is_some() {
+            d.remove::<String>(id);
+        }
+        val
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -500,6 +551,7 @@ pub fn setting_toggle_row(
 }
 
 /// Aligned numeric slider row paired with a directly editable text box (no drag cursor)
+#[allow(clippy::too_many_arguments)]
 pub fn setting_u64_slider_row(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -1013,7 +1065,9 @@ pub fn attach_text_context_menu(
             if has_selection {
                 let b0 = char_to_byte_idx(text, sel_start_c);
                 let b1 = char_to_byte_idx(text, sel_end_c);
-                ui.ctx().copy_text(text[b0..b1].to_string());
+                let copied = text[b0..b1].to_string();
+                record_internal_copy(ui.ctx(), &copied);
+                ui.ctx().copy_text(copied);
                 text.replace_range(b0..b1, "");
                 if let Some(mut st) = egui::text_edit::TextEditState::load(ui.ctx(), resp.id) {
                     st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
@@ -1022,6 +1076,7 @@ pub fn attach_text_context_menu(
                     st.store(ui.ctx(), resp.id);
                 }
             } else {
+                record_internal_copy(ui.ctx(), text);
                 ui.ctx().copy_text(text.clone());
                 text.clear();
             }
@@ -1035,8 +1090,11 @@ pub fn attach_text_context_menu(
             if has_selection {
                 let b0 = char_to_byte_idx(text, sel_start_c);
                 let b1 = char_to_byte_idx(text, sel_end_c);
-                ui.ctx().copy_text(text[b0..b1].to_string());
+                let copied = text[b0..b1].to_string();
+                record_internal_copy(ui.ctx(), &copied);
+                ui.ctx().copy_text(copied);
             } else {
+                record_internal_copy(ui.ctx(), text);
                 ui.ctx().copy_text(text.clone());
             }
         }

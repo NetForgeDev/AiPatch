@@ -20,7 +20,9 @@ pub fn build_download_agent(
 ) -> Result<ureq::Agent, String> {
     let mut builder = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(connect_timeout_secs)))
-        .timeout_recv_response(Some(Duration::from_secs(connect_timeout_secs.max(30))));
+        .timeout_recv_response(Some(Duration::from_secs(connect_timeout_secs.max(30))))
+        // Per-read timeout unblocks stalled streams for Cancel without cutting long active downloads.
+        .timeout_per_read(Some(Duration::from_secs(connect_timeout_secs.max(20))));
 
     builder = apply_ureq_proxy(builder, proxy)?;
     Ok(builder.build().into())

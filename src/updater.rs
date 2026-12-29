@@ -110,10 +110,6 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
 
 /// Checks GitHub Releases for a newer version of AiPatch
 pub fn check_app_update(proxy: &ProxyConfig) -> Result<Option<ReleaseInfo>, String> {
-    if GITHUB_OWNER == "YOUR_GITHUB_USERNAME" {
-        return Err("Set your GITHUB_OWNER in src/updater.rs before checking updates.".into());
-    }
-
     let agent = net::build_http_agent(proxy, 12)?;
     let body = agent
         .get(&github_latest_release_api())
@@ -279,6 +275,28 @@ where
     Ok(())
 }
 
+/// Atomically swaps the running binary with rollback on error, then relaunches the new binary.
+fn swap_and_relaunch(
+    current_exe: &std::path::Path,
+    new_bin: &std::path::Path,
+    old_bin: &std::path::Path,
+) -> Result<(), String> {
+    let _ = fs::remove_file(old_bin);
+    fs::rename(current_exe, old_bin).map_err(|e| {
+        let _ = fs::remove_file(new_bin);
+        format!("Cannot replace running executable (permission issue?): {e}")
+    })?;
+    if let Err(e) = fs::rename(new_bin, current_exe) {
+        let _ = fs::rename(old_bin, current_exe);
+        let _ = fs::remove_file(new_bin);
+        return Err(format!("Failed to finalize update: {e}"));
+    }
+    Command::new(current_exe)
+        .spawn()
+        .map_err(|e| format!("Updated successfully, but failed to relaunch automatically: {e}"))?;
+    Ok(())
+}
+
 /// Downloads with live progress callback, verifies the executable payload, swaps in place, and relaunches.
 pub fn download_and_replace_exe<F>(
     download_url: &str,
@@ -294,27 +312,8 @@ where
             std::env::current_exe().map_err(|e| format!("Cannot locate current executable: {e}"))?;
         let new_exe = with_appended_ext(&current_exe, "new");
         let old_exe = with_appended_ext(&current_exe, "old");
-
         download_verified_pe(download_url, &new_exe, proxy, &mut on_progress)?;
-
-        let _ = fs::remove_file(&old_exe);
-
-        fs::rename(&current_exe, &old_exe).map_err(|e| {
-            let _ = fs::remove_file(&new_exe);
-            format!("Cannot swap running executable (permission issue?): {e}")
-        })?;
-
-        if let Err(e) = fs::rename(&new_exe, &current_exe) {
-            let _ = fs::rename(&old_exe, &current_exe);
-            let _ = fs::remove_file(&new_exe);
-            return Err(format!("Failed to finalize update: {e}"));
-        }
-
-        Command::new(&current_exe)
-            .spawn()
-            .map_err(|e| format!("Updated successfully, but failed to relaunch automatically: {e}"))?;
-
-        Ok(())
+        swap_and_relaunch(&current_exe, &new_exe, &old_exe)
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -410,23 +409,7 @@ where
         return Err(e);
     }
 
-    let _ = fs::remove_file(&old_bin);
-    fs::rename(&current_exe, &old_bin).map_err(|e| {
-        let _ = fs::remove_file(&new_bin);
-        format!("Cannot replace running binary (permission issue?): {e}")
-    })?;
-
-    if let Err(e) = fs::rename(&new_bin, &current_exe) {
-        let _ = fs::rename(&old_bin, &current_exe);
-        let _ = fs::remove_file(&new_bin);
-        return Err(format!("Failed to finalize update: {e}"));
-    }
-
-    Command::new(&current_exe)
-        .spawn()
-        .map_err(|e| format!("Updated successfully, but failed to relaunch automatically: {e}"))?;
-
-    Ok(())
+    swap_and_relaunch(&current_exe, &new_bin, &old_bin)
 }
 
 /// Downloads `AiPatch-Setup.exe` into `%TEMP%` and launches a silent upgrade that relaunches AiPatch afterward.
@@ -498,10 +481,6 @@ pub fn check_prompt_update(
     current_prompt: &str,
     proxy: &ProxyConfig,
 ) -> Result<Option<String>, String> {
-    if GITHUB_OWNER == "YOUR_GITHUB_USERNAME" {
-        return Err("Set your GITHUB_OWNER in src/updater.rs before checking prompt updates.".into());
-    }
-
     let agent = net::build_http_agent(proxy, 12)?;
     let remote = agent
         .get(&github_prompt_raw_url())

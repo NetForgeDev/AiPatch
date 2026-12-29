@@ -503,7 +503,14 @@ impl AppConfig {
         if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
             PathBuf::from(local_app_data).join("aipatch")
         } else if let Ok(home) = std::env::var("HOME") {
-            PathBuf::from(home).join(".config").join("aipatch")
+            if cfg!(target_os = "macos") {
+                PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("aipatch")
+            } else {
+                PathBuf::from(home).join(".config").join("aipatch")
+            }
         } else {
             Self::exe_dir().join(".aipatch")
         }
@@ -536,7 +543,7 @@ impl AppConfig {
         self.data_dir().join("config.json")
     }
 
-    /// Adds/moves a project path to the top of Recent Projects (deduplicated, max 12 entries)
+    /// Adds/moves a project path to the top of Recent Projects (deduplicated, max 30 entries)
     pub fn record_recent_project(&mut self, project_root: &Path) {
         let key = normalize_project_key(project_root);
         let display = project_root.to_string_lossy().to_string();
@@ -752,13 +759,15 @@ impl AppConfig {
         let _ = fs::remove_file(Self::pointer_file_path());
         remove_owned_storage_items(&Self::exe_dir().join(".aipatch"));
 
-        *self = Self::default();
+        *self = Self::default_for_environment();
         self.custom_prompt = saved_prompt;
         self.save()
     }
 
     pub fn is_internal_data_path(&self, path: &Path) -> bool {
-        path.starts_with(self.data_dir())
+        let data_key = normalize_project_key(&self.data_dir());
+        let path_key = normalize_project_key(path);
+        path_key == data_key || path_key.starts_with(&format!("{data_key}/"))
     }
 }
 
@@ -796,7 +805,11 @@ pub fn normalize_project_key(path: &Path) -> String {
     while s.len() > 3 && s.ends_with('/') {
         s.pop();
     }
-    s.to_lowercase()
+    if cfg!(windows) {
+        s.to_lowercase()
+    } else {
+        s
+    }
 }
 
 fn remove_owned_storage_items(dir: &Path) {
@@ -851,7 +864,7 @@ pub fn build_prompt_from_config(base: &str, cfg: &AppConfig) -> String {
     let mut out: Vec<String> = Vec::with_capacity(raw_lines.len() + 4);
     let mut split_replaced = false;
 
-    for (idx, &line) in raw_lines.iter().enumerate() {
+    for &line in &raw_lines {
         let t = line.trim_start();
 
         // Filter optional capability sections (6 = @@GET/@@ZIP/@@UNZIP, 7 = @@RUN, 8 = @@PACK)
@@ -903,7 +916,6 @@ pub fn build_prompt_from_config(base: &str, cfg: &AppConfig) -> String {
         // Insert optional user preferences cleanly right before the final instruction line
         let extra = cfg.prompt_extra_note.trim();
         if !extra.is_empty() && t.starts_with("If no task is given yet") {
-            let _ = idx;
             out.push(format!("EXTRA USER INSTRUCTIONS:\n{extra}"));
             out.push(String::new());
         }
@@ -934,8 +946,10 @@ mod tests {
         // Unrelated user file inside dir_a MUST survive migration untouched!
         fs::write(dir_a.join("my_personal_notes.txt"), "keep me!").unwrap();
 
-        let mut cfg = AppConfig::default();
-        cfg.storage_location = StorageLocation::CustomFolder(dir_a.to_string_lossy().to_string());
+        let mut cfg = AppConfig {
+            storage_location: StorageLocation::CustomFolder(dir_a.to_string_lossy().to_string()),
+            ..Default::default()
+        };
         cfg.save().unwrap();
 
         // Moving into a subfolder of itself must be rejected
@@ -970,11 +984,13 @@ mod tests {
 
     #[test]
     fn dynamic_prompt_builder_toggles_capabilities_and_split_modes() {
-        let mut cfg = AppConfig::default();
-        cfg.prompt_split_mode = PromptSplitMode::SingleReply;
-        cfg.prompt_include_run = false;
-        cfg.prompt_include_quality = false;
-        cfg.prompt_extra_note = "Always explain changes in Persian.".into();
+        let mut cfg = AppConfig {
+            prompt_split_mode: PromptSplitMode::SingleReply,
+            prompt_include_run: false,
+            prompt_include_quality: false,
+            prompt_extra_note: "Always explain changes in Persian.".into(),
+            ..Default::default()
+        };
 
         let out = build_prompt_from_config(MAGIC_PROMPT, &cfg);
         assert!(out.contains("output ALL changes in a single reply without splitting"));

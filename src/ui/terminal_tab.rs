@@ -1,6 +1,9 @@
 use crate::config::ShellKind;
 use crate::core::net;
-use crate::ui::app::{AiPatchApp, AnsiColor, TerminalLineKind, TerminalSpan};
+use crate::ui::ansi::{
+    ansi_to_color, classify_terminal_line_color, TerminalLineKind, TerminalSpan,
+};
+use crate::ui::app::AiPatchApp;
 use crate::ui::theme::{self, FluentPalette};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 
@@ -46,16 +49,8 @@ impl AiPatchApp {
                     theme::badge(ui, "RUNNING", p.warning, p.warning_bg);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if is_running {
-                        let stop_btn = egui::Button::new(
-                            RichText::new("Stop Process").color(p.danger).strong(),
-                        )
-                        .fill(p.danger_bg)
-                        .stroke(Stroke::new(1.0_f32, p.danger))
-                        .corner_radius(CornerRadius::same(6));
-                        if ui.add(stop_btn).clicked() {
-                            self.cancel_active_execution();
-                        }
+                    if is_running && ui.add(theme::danger_button("Stop Process", p)).clicked() {
+                        self.cancel_active_execution();
                     }
                     if ui
                         .button(expand_lbl)
@@ -171,16 +166,8 @@ impl AiPatchApp {
                 {
                     self.terminal_expanded = !self.terminal_expanded;
                 }
-                if is_running {
-                    let stop_btn = egui::Button::new(
-                        RichText::new("Stop Process").color(p.danger).strong(),
-                    )
-                    .fill(p.danger_bg)
-                    .stroke(Stroke::new(1.0_f32, p.danger))
-                    .corner_radius(CornerRadius::same(6));
-                    if ui.add(stop_btn).clicked() {
-                        self.cancel_active_execution();
-                    }
+                if is_running && ui.add(theme::danger_button("Stop Process", p)).clicked() {
+                    self.cancel_active_execution();
                 }
             });
         }
@@ -266,19 +253,24 @@ impl AiPatchApp {
                 });
             } else {
                 ui.horizontal(|ui| {
+                    let (sh_primary, sh_alt) = if cfg!(windows) {
+                        ("PowerShell", "CMD")
+                    } else {
+                        ("pwsh", "Shell (sh)")
+                    };
                     egui::ComboBox::from_id_salt("terminal_shell_combo")
                         .selected_text(match self.terminal_shell {
-                            ShellKind::Auto | ShellKind::PowerShell => "PowerShell",
-                            ShellKind::Cmd => "CMD",
+                            ShellKind::Cmd => sh_alt,
+                            ShellKind::Auto | ShellKind::PowerShell => sh_primary,
                         })
                         .width(105.0)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(
                                 &mut self.terminal_shell,
                                 ShellKind::PowerShell,
-                                "PowerShell",
+                                sh_primary,
                             );
-                            ui.selectable_value(&mut self.terminal_shell, ShellKind::Cmd, "CMD");
+                            ui.selectable_value(&mut self.terminal_shell, ShellKind::Cmd, sh_alt);
                         });
 
                     let btns_w = 190.0;
@@ -314,10 +306,11 @@ impl AiPatchApp {
                         self.terminal_history_cursor = None;
                     }
 
-                    // Standard Up/Down arrow navigation through previous commands (single-line mode so multi-line cursor movement stays natural)
+                    // Allow Up/Down arrow history browsing on single-line input AND while stepping through history entries (including multi-line ones).
                     if !is_running
                         && resp.has_focus()
-                        && !self.terminal_input.contains('\n')
+                        && (self.terminal_history_cursor.is_some()
+                            || !self.terminal_input.contains('\n'))
                         && !self.terminal_cmd_history.is_empty()
                     {
                         let up = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
@@ -729,65 +722,4 @@ impl AiPatchApp {
     }
 }
 
-fn ansi_to_color(color: AnsiColor, dark: bool, p: &FluentPalette) -> Color32 {
-    match color {
-        AnsiColor::Default => p.text_primary,
-        AnsiColor::Muted => p.text_secondary,
-        AnsiColor::Red => p.danger,
-        AnsiColor::Green => p.success,
-        AnsiColor::Yellow => p.warning,
-        AnsiColor::Blue => {
-            if dark {
-                Color32::from_rgb(108, 182, 255)
-            } else {
-                Color32::from_rgb(0, 102, 204)
-            }
-        }
-        AnsiColor::Magenta => {
-            if dark {
-                Color32::from_rgb(210, 158, 255)
-            } else {
-                Color32::from_rgb(136, 46, 186)
-            }
-        }
-        AnsiColor::Cyan => {
-            if dark {
-                Color32::from_rgb(86, 212, 221)
-            } else {
-                Color32::from_rgb(0, 128, 128)
-            }
-        }
-    }
-}
-
-/// Standard terminal color classification for plain lines (both stdout and stderr):
-/// keeps normal progress output (like `git push` / `cargo`) crisp default text,
-/// and highlights real errors, warnings, and key build/test milestones.
-fn classify_terminal_line_color(line: &str, p: &FluentPalette) -> Color32 {
-    let t = line.trim_start();
-    let lc = t.to_lowercase();
-    if lc.starts_with("error:")
-        || lc.starts_with("error[")
-        || lc.starts_with("fatal:")
-        || lc.starts_with("thread '") && lc.contains("panicked at")
-        || lc.contains("test result: failed")
-        || lc.starts_with("err!")
-    {
-        return p.danger;
-    }
-    if lc.starts_with("warning:")
-        || lc.starts_with("warning[")
-        || lc.starts_with("warn:")
-        || lc.starts_with("hint:")
-    {
-        return p.warning;
-    }
-    if lc.starts_with("finished ")
-        || lc.contains("test result: ok.")
-        || lc.starts_with("compiling ")
-        || lc.starts_with("running ")
-    {
-        return p.success;
-    }
-    p.text_primary
-}
+// ANSI coloring and plain-line classification moved to `src/ui/ansi.rs`.

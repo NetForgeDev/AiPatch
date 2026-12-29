@@ -31,7 +31,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
 
     while i < lines.len() {
         let line_no = i + 1;
-        let norm_line = normalize_directive_case(lines[i].trim_end());
+        let norm_line = normalize_directive_case(lines[i].trim());
         let line = norm_line.as_str();
 
         if let Some(rest) = line.strip_prefix("@@NEW ") {
@@ -495,7 +495,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                 let mut body: Vec<String> = Vec::new();
                 let mut closed = false;
                 while i < lines.len() {
-                    if lines[i].trim() == "@@END" {
+                    if normalize_directive_case(lines[i].trim()) == "@@END" {
                         closed = true;
                         i += 1;
                         break;
@@ -562,12 +562,13 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                 while i < lines.len() {
                     let cur_no = i + 1;
                     let cur = lines[i].trim();
-                    if cur == "@@END" {
+                    let cur_norm = normalize_directive_case(cur);
+                    if cur_norm == "@@END" {
                         closed = true;
                         i += 1;
                         break;
                     }
-                    if is_top_level_directive(cur) {
+                    if is_top_level_directive(&cur_norm) {
                         break;
                     }
                     if cur.is_empty() || cur.starts_with('#') {
@@ -746,6 +747,7 @@ fn normalize_directive_case(line: &str) -> String {
             | "FMT"
             | "CASE"
             | "LINE"
+            | "FROM"
     );
     if is_known && kw != kw_upper {
         let mut out = String::with_capacity(line.len());
@@ -938,47 +940,41 @@ fn parse_line_range(input: &str, line_no: usize) -> Result<(usize, usize), Parse
     }
 }
 
-/// Unescapes literal \@@<KEYWORD> lines so files containing @@END/@@FIND can be patched safely
+/// Single source of truth for literal `@@` directive keywords that require `\@@` escaping inside payloads.
+pub(crate) fn is_directive_content_keyword(after_at: &str) -> bool {
+    matches!(
+        after_at,
+        "END" | "FIND" | "WITH" | "AFTER" | "BEFORE" | "..." | "RUN" | "PACK" | "DEDUP" | "SORT"
+            | "TRIM"
+    ) || [
+        "NEW ", "EDIT ", "LINE ", "DEL ", "MOV ", "CPY ", "GET ", "GET* ", "RUN ", "RUN:",
+        "RUN(", "ZIP ", "UNZIP ", "PACK ", "DEDUP ", "SORT ", "TRIM ", "WRAP ", "WRAP:",
+        "FMT ", "CASE ", "SUB ", "SUB* ", "REGEX ", "REGEX* ", "FROM ",
+    ]
+    .iter()
+    .any(|prefix| after_at.starts_with(prefix))
+}
+
+/// Public classifier reused by UI syntax highlighting so directive lists stay DRY.
+pub fn is_top_level_directive_line(trimmed: &str) -> bool {
+    let norm = normalize_directive_case(trimmed);
+    is_top_level_directive(&norm)
+}
+
+/// Public classifier reused by UI syntax highlighting for sub-directives inside `@@EDIT`.
+pub fn is_edit_sub_directive_line(trimmed: &str) -> bool {
+    let norm = normalize_directive_case(trimmed);
+    is_edit_sub_directive(&norm)
+        || norm == "@@WITH"
+        || norm == "@@..."
+        || norm.starts_with("@@FROM ")
+}
+
+/// Unescapes literal \@@<KEYWORD> lines so files containing @@END/@@FIND/@@FROM can be patched safely
 fn unescape_directive_line(line: &str) -> String {
     let trimmed = line.trim_start();
     if let Some(after_slash) = trimmed.strip_prefix("\\@@") {
-        let is_keyword = after_slash == "END"
-            || after_slash == "FIND"
-            || after_slash == "WITH"
-            || after_slash == "AFTER"
-            || after_slash == "BEFORE"
-            || after_slash == "..."
-            || after_slash.starts_with("NEW ")
-            || after_slash.starts_with("EDIT ")
-            || after_slash.starts_with("LINE ")
-            || after_slash.starts_with("DEL ")
-            || after_slash.starts_with("MOV ")
-            || after_slash.starts_with("CPY ")
-            || after_slash.starts_with("GET ")
-            || after_slash.starts_with("GET* ")
-            || after_slash == "RUN"
-            || after_slash.starts_with("RUN ")
-            || after_slash.starts_with("RUN:")
-            || after_slash.starts_with("RUN(")
-            || after_slash.starts_with("ZIP ")
-            || after_slash.starts_with("UNZIP ")
-            || after_slash == "PACK"
-            || after_slash.starts_with("PACK ")
-            || after_slash == "DEDUP"
-            || after_slash.starts_with("DEDUP ")
-            || after_slash == "SORT"
-            || after_slash.starts_with("SORT ")
-            || after_slash == "TRIM"
-            || after_slash.starts_with("TRIM ")
-            || after_slash.starts_with("WRAP ")
-            || after_slash.starts_with("WRAP:")
-            || after_slash.starts_with("FMT ")
-            || after_slash.starts_with("CASE ")
-            || after_slash.starts_with("SUB ")
-            || after_slash.starts_with("SUB* ")
-            || after_slash.starts_with("REGEX ")
-            || after_slash.starts_with("REGEX* ");
-        if is_keyword {
+        if is_directive_content_keyword(after_slash) {
             let leading_len = line.len() - trimmed.len();
             let mut out = String::with_capacity(line.len() - 1);
             out.push_str(&line[..leading_len]);
@@ -1332,345 +1328,7 @@ fn has_unclosed_block(body_lines: &[&str]) -> bool {
     open_blocks > 0
 }
 
-/// Losslessly serializes a PatchDocument back into canonical @@ patch syntax (used after in-place Fix Mode merges)
-pub fn serialize_patch(doc: &PatchDocument) -> String {
-    let mut out = Vec::new();
-    for op in &doc.operations {
-        match op {
-            PatchOp::NewFile { path, content } => {
-                out.push(format!("@@NEW {path}"));
-                for line in content.split('\n') {
-                    out.push(escape_directive_line(line));
-                }
-                out.push("@@END".into());
-                out.push(String::new());
-            }
-            PatchOp::EditFile { path, blocks } => {
-                out.push(format!("@@EDIT {path}"));
-                for b in blocks {
-                    match &b.target {
-                        EditTarget::Find(FindPattern::Exact(needle)) => {
-                            out.push("@@FIND".into());
-                            for line in needle.split('\n') {
-                                out.push(escape_directive_line(line));
-                            }
-                            out.push("@@WITH".into());
-                            if !b.replacement.is_empty() {
-                                for line in b.replacement.split('\n') {
-                                    out.push(escape_directive_line(line));
-                                }
-                            }
-                        }
-                        EditTarget::Find(FindPattern::Range { start, end }) => {
-                            out.push("@@FIND".into());
-                            for line in start.split('\n') {
-                                out.push(escape_directive_line(line));
-                            }
-                            out.push("@@...".into());
-                            for line in end.split('\n') {
-                                out.push(escape_directive_line(line));
-                            }
-                            out.push("@@WITH".into());
-                            if !b.replacement.is_empty() {
-                                for line in b.replacement.split('\n') {
-                                    out.push(escape_directive_line(line));
-                                }
-                            }
-                        }
-                        EditTarget::InsertAfter(anchor) => {
-                            out.push("@@AFTER".into());
-                            for line in anchor.split('\n') {
-                                out.push(escape_directive_line(line));
-                            }
-                            out.push("@@WITH".into());
-                            if !b.replacement.is_empty() {
-                                for line in b.replacement.split('\n') {
-                                    out.push(escape_directive_line(line));
-                                }
-                            }
-                        }
-                        EditTarget::InsertBefore(anchor) => {
-                            out.push("@@BEFORE".into());
-                            for line in anchor.split('\n') {
-                                out.push(escape_directive_line(line));
-                            }
-                            out.push("@@WITH".into());
-                            if !b.replacement.is_empty() {
-                                for line in b.replacement.split('\n') {
-                                    out.push(escape_directive_line(line));
-                                }
-                            }
-                        }
-                        EditTarget::Sub { old, replace_all } => {
-                            let kw = if *replace_all { "@@SUB*" } else { "@@SUB" };
-                            if b.replacement.is_empty() {
-                                out.push(format!("{kw} {old} @@>"));
-                            } else {
-                                out.push(format!("{kw} {old} @@> {}", b.replacement));
-                            }
-                        }
-                        EditTarget::Regex {
-                            pattern,
-                            replace_all,
-                        } => {
-                            let kw = if *replace_all { "@@REGEX*" } else { "@@REGEX" };
-                            if b.replacement.is_empty() {
-                                out.push(format!("{kw} {pattern} @@>"));
-                            } else {
-                                out.push(format!("{kw} {pattern} @@> {}", b.replacement));
-                            }
-                        }
-                        EditTarget::Dedup {
-                            case_insensitive,
-                            line_range,
-                        } => {
-                            let mut s = String::from("@@DEDUP");
-                            if *case_insensitive {
-                                s.push_str(" i");
-                            }
-                            if let Some((a, b)) = line_range {
-                                s.push_str(&format!(" {a}-{b}"));
-                            }
-                            out.push(s);
-                        }
-                        EditTarget::Sort { mode, line_range } => {
-                            let mut s = String::from("@@SORT");
-                            match mode {
-                                SortMode::Asc => {}
-                                SortMode::AscIgnoreCase => s.push_str(" i"),
-                                SortMode::Desc => s.push_str(" desc"),
-                                SortMode::DescIgnoreCase => s.push_str(" desc i"),
-                                SortMode::Numeric => s.push_str(" num"),
-                                SortMode::LengthAsc => s.push_str(" len"),
-                                SortMode::Reverse => s.push_str(" rev"),
-                            }
-                            if let Some((a, b)) = line_range {
-                                s.push_str(&format!(" {a}-{b}"));
-                            }
-                            out.push(s);
-                        }
-                        EditTarget::Trim { mode, line_range } => {
-                            let mut s = String::from("@@TRIM");
-                            match mode {
-                                TrimMode::Default => {}
-                                TrimMode::Both => s.push_str(" both"),
-                                TrimMode::EmptyOnly => s.push_str(" empty"),
-                            }
-                            if let Some((a, b)) = line_range {
-                                s.push_str(&format!(" {a}-{b}"));
-                            }
-                            out.push(s);
-                        }
-                        EditTarget::Wrap {
-                            prefix,
-                            suffix,
-                            line_range,
-                        } => {
-                            let head = match line_range {
-                                Some((a, b)) => format!("@@WRAP:{a}-{b}"),
-                                None => "@@WRAP".to_string(),
-                            };
-                            if suffix.is_empty() {
-                                out.push(format!("{head} {prefix} @@>"));
-                            } else if prefix.is_empty() {
-                                out.push(format!("{head} @@> {suffix}"));
-                            } else {
-                                out.push(format!("{head} {prefix} @@> {suffix}"));
-                            }
-                        }
-                        EditTarget::Format(fmt) => {
-                            let mode_str = match fmt {
-                                FormatMode::JsonPretty => "json",
-                                FormatMode::JsonMinify => "json-min",
-                                FormatMode::Lf => "lf",
-                                FormatMode::Crlf => "crlf",
-                            };
-                            out.push(format!("@@FMT {mode_str}"));
-                        }
-                        EditTarget::Case { mode, line_range } => {
-                            let mode_str = match mode {
-                                CaseMode::Upper => "upper",
-                                CaseMode::Lower => "lower",
-                                CaseMode::Title => "title",
-                                CaseMode::Snake => "snake",
-                                CaseMode::Camel => "camel",
-                                CaseMode::Pascal => "pascal",
-                            };
-                            let mut s = format!("@@CASE {mode_str}");
-                            if let Some((a, b)) = line_range {
-                                s.push_str(&format!(" {a}-{b}"));
-                            }
-                            out.push(s);
-                        }
-                        EditTarget::LineRange { start, end } => {
-                            if start == end {
-                                out.push(format!("@@LINE {start}"));
-                            } else {
-                                out.push(format!("@@LINE {start}-{end}"));
-                            }
-                            out.push("@@WITH".into());
-                            if !b.replacement.is_empty() {
-                                for line in b.replacement.split('\n') {
-                                    out.push(escape_directive_line(line));
-                                }
-                            }
-                        }
-                    }
-                }
-                out.push("@@END".into());
-                out.push(String::new());
-            }
-            PatchOp::Delete { path } => {
-                out.push(format!("@@DEL {path}"));
-                out.push(String::new());
-            }
-            PatchOp::Move { from, to } => {
-                out.push(format!("@@MOV {from} -> {to}"));
-                out.push(String::new());
-            }
-            PatchOp::Copy {
-                from,
-                to,
-                line_range,
-            } => {
-                if let Some((s, e)) = line_range {
-                    out.push(format!("@@CPY {from}:{s}-{e} -> {to}"));
-                } else {
-                    out.push(format!("@@CPY {from} -> {to}"));
-                }
-                out.push(String::new());
-            }
-            PatchOp::Download { url, to, extract } => {
-                if *extract {
-                    out.push(format!("@@GET {url} -> {to} (extract)"));
-                } else {
-                    out.push(format!("@@GET {url} -> {to}"));
-                }
-                out.push(String::new());
-            }
-            PatchOp::RunCommand {
-                command,
-                shell,
-                cwd,
-            } => {
-                let mut head = String::from("@@RUN");
-                match shell {
-                    CommandShell::Default => {}
-                    CommandShell::PowerShell => head.push_str(":ps"),
-                    CommandShell::Cmd => head.push_str(":cmd"),
-                }
-                if let Some(dir) = cwd {
-                    head.push_str(&format!("({dir})"));
-                }
-                if command.contains('\n') {
-                    out.push(head);
-                    for line in command.split('\n') {
-                        out.push(escape_directive_line(line));
-                    }
-                    out.push("@@END".into());
-                } else {
-                    out.push(format!("{head} {command}"));
-                }
-                out.push(String::new());
-            }
-            PatchOp::Archive { from, to } => {
-                out.push(format!("@@ZIP {from} -> {to}"));
-                out.push(String::new());
-            }
-            PatchOp::Extract { from, to } => {
-                out.push(format!("@@UNZIP {from} -> {to}"));
-                out.push(String::new());
-            }
-            PatchOp::PackRequest {
-                items,
-                include_tree,
-                include_line_numbers,
-                outline_only,
-            } => {
-                let mut flags = Vec::new();
-                if *include_tree {
-                    flags.push("tree");
-                }
-                if *outline_only {
-                    flags.push("outline");
-                }
-                if !*include_line_numbers {
-                    flags.push("nolines");
-                }
-                if flags.is_empty() {
-                    out.push("@@PACK".into());
-                } else {
-                    out.push(format!("@@PACK {}", flags.join(" ")));
-                }
-                for item in items {
-                    if let Some((s, e)) = item.line_range {
-                        out.push(format!("{}:{s}-{e}", item.path));
-                    } else {
-                        out.push(item.path.clone());
-                    }
-                }
-                out.push("@@END".into());
-                out.push(String::new());
-            }
-        }
-    }
-    while out.last().is_some_and(|l| l.is_empty()) {
-        out.pop();
-    }
-    out.join("\n")
-}
-
-fn escape_directive_line(line: &str) -> String {
-    let trimmed = line.trim_start();
-    if let Some(after_at) = trimmed.strip_prefix("@@") {
-        let is_keyword = after_at == "END"
-            || after_at == "FIND"
-            || after_at == "WITH"
-            || after_at == "AFTER"
-            || after_at == "BEFORE"
-            || after_at == "..."
-            || after_at.starts_with("NEW ")
-            || after_at.starts_with("EDIT ")
-            || after_at.starts_with("LINE ")
-            || after_at.starts_with("DEL ")
-            || after_at.starts_with("MOV ")
-            || after_at.starts_with("CPY ")
-            || after_at.starts_with("GET ")
-            || after_at.starts_with("GET* ")
-            || after_at == "RUN"
-            || after_at.starts_with("RUN ")
-            || after_at.starts_with("RUN:")
-            || after_at.starts_with("RUN(")
-            || after_at.starts_with("ZIP ")
-            || after_at.starts_with("UNZIP ")
-            || after_at == "PACK"
-            || after_at.starts_with("PACK ")
-            || after_at == "DEDUP"
-            || after_at.starts_with("DEDUP ")
-            || after_at == "SORT"
-            || after_at.starts_with("SORT ")
-            || after_at == "TRIM"
-            || after_at.starts_with("TRIM ")
-            || after_at.starts_with("WRAP ")
-            || after_at.starts_with("WRAP:")
-            || after_at.starts_with("FMT ")
-            || after_at.starts_with("CASE ")
-            || after_at.starts_with("SUB ")
-            || after_at.starts_with("SUB* ")
-            || after_at.starts_with("REGEX ")
-            || after_at.starts_with("REGEX* ");
-        if is_keyword {
-            let leading = line.len() - trimmed.len();
-            let mut out = String::with_capacity(line.len() + 1);
-            out.push_str(&line[..leading]);
-            out.push('\\');
-            out.push_str(trimmed);
-            return out;
-        }
-    }
-    line.to_string()
-}
-
+pub use crate::core::parser_ser::serialize_patch;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2083,6 +1741,35 @@ bar();
         let doc = parse_patch(&input, true).expect("should recover cleanly with warnings");
         assert_eq!(doc.operations.len(), 2);
         assert!(doc.warnings.len() >= 2, "Warnings: {:?}", doc.warnings);
+    }
+
+    #[test]
+    fn handles_indented_directives_lowercase_end_in_run_pack_and_from_escape() {
+        let input = [
+            "  @@DEL obsolete.txt",
+            "@@RUN",
+            "echo hi",
+            "@@end",
+            "@@PACK",
+            "src/main.rs",
+            "@@end",
+            "@@NEW docs.md",
+            "\\@@FROM other.rs:1-3",
+            "@@END",
+        ]
+        .join("\n");
+
+        assert!(is_likely_patch(&input));
+        let doc = parse_patch(&input, true).expect("should parse cleanly");
+        assert_eq!(doc.operations.len(), 4);
+        match &doc.operations[3] {
+            PatchOp::NewFile { content, .. } => {
+                assert_eq!(content, "@@FROM other.rs:1-3");
+            }
+            _ => panic!("Expected NewFile"),
+        }
+        let ser = serialize_patch(&doc);
+        assert!(ser.contains("\\@@FROM other.rs:1-3"));
     }
 
     #[test]

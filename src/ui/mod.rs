@@ -1,5 +1,9 @@
 pub mod about_tab;
 pub mod app;
+pub mod ansi;
+pub mod win32_focus;
+pub mod dialogs;
+pub mod shell_helpers;
 pub mod history_tab;
 pub mod pack_tab;
 pub mod patch_tab;

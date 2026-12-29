@@ -1,5 +1,5 @@
 use crate::core::applier::{self, DiffLine, OpStatus};
-use crate::core::backup;
+
 use crate::ui::app::AiPatchApp;
 use crate::core::downloader::DownloadPhase;
 use crate::core::parser;
@@ -38,7 +38,16 @@ impl AiPatchApp {
             })
             .unwrap_or((0, 0, false, 0));
 
-        let can_apply = selected_ops > 0 && !selected_has_errors && !self.applying_patch;
+        let has_shell = self
+            .current_plan
+            .as_ref()
+            .is_some_and(applier::plan_has_shell_commands);
+        let blocked_by_terminal = has_shell && self.terminal_running;
+        let can_apply =
+            selected_ops > 0 && !selected_has_errors && !self.applying_patch && !blocked_by_terminal;
+        if errored_ops == 0 {
+            self.patch_errors_only = false;
+        }
         let is_pack_only = self
             .current_plan
             .as_ref()
@@ -78,47 +87,42 @@ impl AiPatchApp {
                     ui.label(RichText::new("Applying changes...").color(p.accent).size(12.0));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_enabled(can_apply, theme::primary_button(&apply_lbl, p))
-                        .clicked()
-                    {
+                    let apply_resp =
+                        ui.add_enabled(can_apply, theme::primary_button(&apply_lbl, p));
+                    let apply_clicked = if blocked_by_terminal {
+                        apply_resp
+                            .on_disabled_hover_text(
+                                "Stop or wait for the active Terminal command before applying @@RUN",
+                            )
+                            .clicked()
+                    } else {
+                        apply_resp.clicked()
+                    };
+                    if apply_clicked {
                         self.execute_current_plan(ctx.clone(), false);
                     }
-                    if let Some(last) = self.last_backup.clone() {
-                        if ui
-                            .add_enabled(!self.applying_patch, egui::Button::new("Undo Last"))
+                    if self.last_backup.is_some()
+                        && ui
+                            .add_enabled(
+                                !self.applying_patch && !self.running_history_op,
+                                egui::Button::new("Undo Last"),
+                            )
                             .clicked()
-                        {
-                            match backup::restore_snapshot(&last) {
-                                Ok(n) => {
-                                    self.notify(format!("Restored {n} item(s) from backup!"), false);
-                                    self.last_backup = None;
-                                    self.files_loaded = false;
-                                }
-                                Err(e) => self.notify(e, true),
-                            }
-                        }
+                    {
+                        self.undo_last_backup_async(ctx.clone());
                     }
                     if ui
                         .add_enabled(!self.applying_patch, egui::Button::new("Paste Clipboard"))
                         .clicked()
                     {
-                        self.paste_patch_from_clipboard();
+                        self.paste_patch_from_clipboard(ctx);
                     }
                     if has_visible_content
                         && ui
                             .add_enabled(!self.applying_patch, egui::Button::new("Clear"))
                             .clicked()
                     {
-                        self.raw_input.clear();
-                        self.excluded_patch_indices.clear();
-                        self.patch_filter.clear();
-                        self.current_doc = None;
-                        self.active_fix_targets.clear();
-                        self.current_plan = None;
-                        self.parse_error = None;
-                        self.parse_error_line = None;
-                        self.parse_error_report = None;
+                        self.clear_patch_state();
                     }
                     theme::fluent_checkbox(ui, &mut self.show_raw_editor, "Raw Editor", p);
                 });
@@ -139,41 +143,35 @@ impl AiPatchApp {
                         .add_enabled(!self.applying_patch, egui::Button::new("Clear"))
                         .clicked()
                 {
-                    self.raw_input.clear();
-                    self.excluded_patch_indices.clear();
-                    self.patch_filter.clear();
-                    self.current_doc = None;
-                    self.active_fix_targets.clear();
-                    self.current_plan = None;
-                    self.parse_error = None;
-                    self.parse_error_line = None;
-                    self.parse_error_report = None;
+                    self.clear_patch_state();
                 }
                 if ui
                     .add_enabled(!self.applying_patch, egui::Button::new("Paste Clipboard"))
                     .clicked()
                 {
-                    self.paste_patch_from_clipboard();
+                    self.paste_patch_from_clipboard(ctx);
                 }
-                if let Some(last) = self.last_backup.clone() {
-                    if ui
-                        .add_enabled(!self.applying_patch, egui::Button::new("Undo Last"))
+                if self.last_backup.is_some()
+                    && ui
+                        .add_enabled(
+                            !self.applying_patch && !self.running_history_op,
+                            egui::Button::new("Undo Last"),
+                        )
                         .clicked()
-                    {
-                        match backup::restore_snapshot(&last) {
-                            Ok(n) => {
-                                self.notify(format!("Restored {n} item(s) from backup!"), false);
-                                self.last_backup = None;
-                                self.files_loaded = false;
-                            }
-                            Err(e) => self.notify(e, true),
-                        }
-                    }
-                }
-                if ui
-                    .add_enabled(can_apply, theme::primary_button(&apply_lbl, p))
-                    .clicked()
                 {
+                    self.undo_last_backup_async(ctx.clone());
+                }
+                let apply_resp = ui.add_enabled(can_apply, theme::primary_button(&apply_lbl, p));
+                let apply_clicked = if blocked_by_terminal {
+                    apply_resp
+                        .on_disabled_hover_text(
+                            "Stop or wait for the active Terminal command before applying @@RUN",
+                        )
+                        .clicked()
+                } else {
+                    apply_resp.clicked()
+                };
+                if apply_clicked {
                     self.execute_current_plan(ctx.clone(), false);
                 }
             });
@@ -194,47 +192,42 @@ impl AiPatchApp {
                         let inner_w = (avail_w - 24.0).max(130.0);
                         ui.set_width(inner_w);
                         ui.set_max_width(inner_w);
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let cancel_btn = egui::Button::new(
-                                RichText::new("Cancel").color(p.danger).strong(),
-                            )
-                            .fill(p.danger_bg)
-                            .stroke(Stroke::new(1.0_f32, p.danger))
-                            .corner_radius(CornerRadius::same(6));
-                            if ui.add(cancel_btn).clicked() {
-                                self.cancel_active_execution();
-                            }
-                            let pause_lbl = if self.download_paused {
-                                "Resume"
-                            } else {
-                                "Pause"
+                        // Wrap inside horizontal() so row height stays bounded instead of filling CentralPanel vertically.
+                        ui.horizontal(|ui| {
+                            let phase_txt = match dl.phase {
+                                DownloadPhase::Connecting => "CONNECTING",
+                                DownloadPhase::Downloading => "DOWNLOADING",
+                                DownloadPhase::Paused => "PAUSED",
+                                DownloadPhase::Extracting => "EXTRACTING",
+                                DownloadPhase::Done => "DONE",
                             };
-                            if ui.button(pause_lbl).clicked() {
-                                self.toggle_download_pause();
-                            }
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                let phase_txt = match dl.phase {
-                                    DownloadPhase::Connecting => "CONNECTING",
-                                    DownloadPhase::Downloading => "DOWNLOADING",
-                                    DownloadPhase::Paused => "PAUSED",
-                                    DownloadPhase::Extracting => "EXTRACTING",
-                                    DownloadPhase::Done => "DONE",
-                                };
-                                let (fg, bg) = if dl.phase == DownloadPhase::Paused {
-                                    (p.warning, p.warning_bg)
+                            let (fg, bg) = if dl.phase == DownloadPhase::Paused {
+                                (p.warning, p.warning_bg)
+                            } else {
+                                (p.accent, p.accent_soft)
+                            };
+                            theme::badge(ui, phase_txt, fg, bg);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&dl.op_label)
+                                        .monospace()
+                                        .strong()
+                                        .size(12.5),
+                                )
+                                .truncate(),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(theme::danger_button("Cancel", p)).clicked() {
+                                    self.cancel_active_execution();
+                                }
+                                let pause_lbl = if self.download_paused {
+                                    "Resume"
                                 } else {
-                                    (p.accent, p.accent_soft)
+                                    "Pause"
                                 };
-                                theme::badge(ui, phase_txt, fg, bg);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&dl.op_label)
-                                            .monospace()
-                                            .strong()
-                                            .size(12.5),
-                                    )
-                                    .truncate(),
-                                );
+                                if ui.button(pause_lbl).clicked() {
+                                    self.toggle_download_pause();
+                                }
                             });
                         });
                         ui.add_space(4.0);
@@ -442,22 +435,7 @@ impl AiPatchApp {
                         let is_err_line = err_line == Some(line_idx + 1);
                         let trimmed = chunk.trim_start();
                         let t = trimmed.trim_end();
-                        if t.starts_with("@@NEW ")
-                            || t.starts_with("@@EDIT ")
-                            || t.starts_with("@@DEL ")
-                            || t.starts_with("@@MOV ")
-                            || t.starts_with("@@CPY ")
-                            || t.starts_with("@@GET ")
-                            || t.starts_with("@@GET* ")
-                            || t == "@@RUN"
-                            || t.starts_with("@@RUN ")
-                            || t.starts_with("@@RUN:")
-                            || t.starts_with("@@RUN(")
-                            || t.starts_with("@@ZIP ")
-                            || t.starts_with("@@UNZIP ")
-                            || t == "@@PACK"
-                            || t.starts_with("@@PACK ")
-                        {
+                        if parser::is_top_level_directive_line(t) {
                             if let Some(space_pos) = chunk.find(' ') {
                                 let (kw, rest) = chunk.split_at(space_pos);
                                 let mut f_kw =
@@ -473,30 +451,9 @@ impl AiPatchApp {
                             }
                         }
 
-                        let color = if t == "@@END" {
+                        let color = if t.eq_ignore_ascii_case("@@END") {
                             accent_col
-                        } else if t == "@@FIND"
-                            || t == "@@AFTER"
-                            || t == "@@BEFORE"
-                            || t == "@@WITH"
-                            || t == "@@..."
-                            || t == "@@DEDUP"
-                            || t.starts_with("@@DEDUP ")
-                            || t == "@@SORT"
-                            || t.starts_with("@@SORT ")
-                            || t == "@@TRIM"
-                            || t.starts_with("@@TRIM ")
-                            || t.starts_with("@@WRAP ")
-                            || t.starts_with("@@WRAP:")
-                            || t.starts_with("@@FMT ")
-                            || t.starts_with("@@CASE ")
-                            || t.starts_with("@@SUB ")
-                            || t.starts_with("@@SUB* ")
-                            || t.starts_with("@@REGEX ")
-                            || t.starts_with("@@REGEX* ")
-                            || t.starts_with("@@LINE ")
-                            || t.starts_with("@@FROM ")
-                        {
+                        } else if parser::is_edit_sub_directive_line(t) {
                             warn_col
                         } else {
                             text_col
@@ -616,10 +573,18 @@ impl AiPatchApp {
             };
             let msg = if targets.len() == 1 {
                 let fix = &targets[0];
-                let blk = fix
-                    .failing_block_idx
-                    .map(|i| format!(" (Block #{})", i + 1))
-                    .unwrap_or_default();
+                let blk = if fix.failing_block_indices.is_empty() {
+                    String::new()
+                } else if fix.failing_block_indices.len() == 1 {
+                    format!(" (Block #{})", fix.failing_block_indices[0] + 1)
+                } else {
+                    let nums: Vec<String> = fix
+                        .failing_block_indices
+                        .iter()
+                        .map(|i| format!("#{}", i + 1))
+                        .collect();
+                    format!(" (Blocks {})", nums.join(", "))
+                };
                 format!(
                     "Waiting for fix on '{}'{blk} — copy AI's reply to merge in-place.",
                     fix.path
@@ -660,18 +625,29 @@ impl AiPatchApp {
                 "{errored_ops} operations failed — copy all compact error excerpts together and auto-merge AI's fix."
             );
             let act_lbl = format!("Copy All Errors for AI ({errored_ops})");
-            if theme::fluent_action_banner(
+            let filter_lbl = if self.patch_errors_only {
+                "Show All Ops"
+            } else {
+                "Show Errors Only"
+            };
+            if let Some(clicked) = theme::fluent_action_banner(
                 ui,
                 p.danger_bg,
                 p.danger,
                 Some((&badge_lbl, p.danger, p.card_bg)),
                 &msg,
                 p.text_primary,
-                &[theme::BannerAction::danger(&act_lbl)],
+                &[
+                    theme::BannerAction::normal(filter_lbl),
+                    theme::BannerAction::danger(&act_lbl),
+                ],
                 p,
-            ) == Some(0)
-            {
-                self.copy_all_errors_for_ai();
+            ) {
+                if clicked == 0 {
+                    self.patch_errors_only = !self.patch_errors_only;
+                } else {
+                    self.copy_all_errors_for_ai();
+                }
             }
             ui.add_space(8.0);
         }
@@ -730,7 +706,7 @@ impl AiPatchApp {
             }
 
             if plan.previews.is_empty() {
-                self.render_empty_patch_state(ui, p);
+                self.render_empty_patch_state(ui, ctx, p);
                 return;
             }
 
@@ -760,6 +736,22 @@ impl AiPatchApp {
                             }
                             if ui.button("Select All").clicked() {
                                 self.excluded_patch_indices.clear();
+                            }
+                            if errored_ops > 0 {
+                                let e_lbl = format!("Errors Only ({errored_ops})");
+                                let active = self.patch_errors_only;
+                                let e_btn = egui::Button::new(
+                                    RichText::new(e_lbl)
+                                        .color(if active { p.accent_text } else { p.danger })
+                                        .strong()
+                                        .size(12.0),
+                                )
+                                .fill(if active { p.danger } else { p.danger_bg })
+                                .stroke(Stroke::new(1.0_f32, p.danger))
+                                .corner_radius(CornerRadius::same(6));
+                                if ui.add(e_btn).clicked() {
+                                    self.patch_errors_only = !self.patch_errors_only;
+                                }
                             }
                             ui.label(
                                 RichText::new(format!("Selected: {selected_ops}/{total_ops}"))
@@ -818,7 +810,12 @@ impl AiPatchApp {
                     .show(ui, |ui| {
                         let mut shown = 0usize;
                         let mut copy_error_ctx: Option<(usize, String, String)> = None;
+                        let mut enable_run_clicked = false;
                         for (idx, item) in plan.previews.iter().enumerate() {
+                            if self.patch_errors_only && !matches!(item.status, OpStatus::Error(_))
+                            {
+                                continue;
+                            }
                             if !q.is_empty()
                                 && !item.title.to_lowercase().contains(&q)
                                 && !item.badge.to_lowercase().contains(&q)
@@ -843,12 +840,7 @@ impl AiPatchApp {
                                             }
                                         }
 
-                                        let (fg, bg) = match item.badge {
-                                            "NEW" => (p.success, p.success_bg),
-                                            "EDIT" | "GET" | "ZIP" | "UNZIP" | "PACK" => (p.info, p.info_bg),
-                                            "DEL" => (p.danger, p.danger_bg),
-                                            _ => (p.warning, p.warning_bg),
-                                        };
+                                        let (fg, bg) = theme::op_badge_colors(item.badge, p);
                                         theme::badge(ui, item.badge, fg, bg);
 
                                         let title_color = if included {
@@ -941,16 +933,50 @@ impl AiPatchApp {
                                                 )
                                                 .wrap(),
                                             );
-                                            ui.add_space(4.0);
-                                            if ui
-                                                .button("Copy File & Error for AI")
-                                                .on_hover_text(
-                                                    "Copies the error and compact numbered excerpt so AI can return a fix to merge in-place.",
-                                                )
-                                                .clicked()
-                                            {
-                                                copy_error_ctx =
-                                                    Some((idx, item.title.clone(), err.clone()));
+                                            if applier::op_is_blocked_by_settings(err) {
+                                                if item.badge == "RUN" {
+                                                    ui.add_space(4.0);
+                                                    if ui
+                                                        .add(theme::primary_button(
+                                                            "Allow @@RUN (Manual Apply)",
+                                                            p,
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        enable_run_clicked = true;
+                                                    }
+                                                }
+                                            } else {
+                                                ui.add_space(4.0);
+                                                let real_target = self
+                                                    .current_doc
+                                                    .as_ref()
+                                                    .and_then(|d| d.operations.get(idx))
+                                                    .map(|op| match op {
+                                                        crate::core::model::PatchOp::NewFile {
+                                                            path,
+                                                            ..
+                                                        }
+                                                        | crate::core::model::PatchOp::EditFile {
+                                                            path,
+                                                            ..
+                                                        }
+                                                        | crate::core::model::PatchOp::Delete {
+                                                            path,
+                                                        } => path.clone(),
+                                                        _ => item.title.clone(),
+                                                    })
+                                                    .unwrap_or_else(|| item.title.clone());
+                                                if ui
+                                                    .button("Copy File & Error for AI")
+                                                    .on_hover_text(
+                                                        "Copies the error and compact numbered excerpt so AI can return a fix to merge in-place.",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    copy_error_ctx =
+                                                        Some((idx, real_target, err.clone()));
+                                                }
                                             }
                                         }
                                     }
@@ -1082,6 +1108,15 @@ impl AiPatchApp {
                             ui.add_space(8.0);
                         }
 
+                        if enable_run_clicked {
+                            self.config.allow_shell_commands = true;
+                            self.save_config();
+                            self.refresh_preview();
+                            self.notify(
+                                "Shell commands (@@RUN) enabled (manual Apply still required).",
+                                false,
+                            );
+                        }
                         if let Some((op_idx, path, err)) = copy_error_ctx {
                             self.copy_error_context_for_ai(op_idx, &path, &err);
                         }
@@ -1097,11 +1132,29 @@ impl AiPatchApp {
                     });
             });
         } else if self.parse_error.is_none() {
-            self.render_empty_patch_state(ui, p);
+            self.render_empty_patch_state(ui, ctx, p);
         }
     }
 
-    fn render_empty_patch_state(&mut self, ui: &mut egui::Ui, p: &FluentPalette) {
+    fn clear_patch_state(&mut self) {
+        self.raw_input.clear();
+        self.excluded_patch_indices.clear();
+        self.patch_filter.clear();
+        self.patch_errors_only = false;
+        self.current_doc = None;
+        self.active_fix_targets.clear();
+        self.current_plan = None;
+        self.parse_error = None;
+        self.parse_error_line = None;
+        self.parse_error_report = None;
+    }
+
+    fn render_empty_patch_state(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        p: &FluentPalette,
+    ) {
         theme::fluent_card(p).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.vertical_centered(|ui| {
@@ -1118,7 +1171,7 @@ impl AiPatchApp {
                 ui.horizontal(|ui| {
                     ui.add_space((ui.available_width() - 260.0).max(0.0) * 0.5);
                     if ui.add(theme::primary_button("Paste Clipboard", p)).clicked() {
-                        self.paste_patch_from_clipboard();
+                        self.paste_patch_from_clipboard(ctx);
                     }
                     let raw_btn_lbl = if self.show_raw_editor {
                         "Close Raw Editor"

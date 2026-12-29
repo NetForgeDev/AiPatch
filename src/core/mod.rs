@@ -1,11 +1,15 @@
 pub mod applier;
 pub mod archive;
 pub mod backup;
+pub mod applier_fix;
+pub mod applier_match;
+pub mod diff;
 pub mod downloader;
 pub mod git;
 pub mod model;
 pub mod net;
 pub mod packer;
 pub mod parser;
+pub mod parser_ser;
 pub mod runner;
 pub mod transforms;

@@ -132,7 +132,7 @@ cargo test
 cargo build --release
 ```
 
-The standalone portable binary will be generated at `target/release/AiPatch.exe`.
+The standalone binary will be generated at `target/release/AiPatch.exe` on Windows (or `target/release/AiPatch` on Linux/macOS).
 
 ---
 

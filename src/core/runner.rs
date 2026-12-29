@@ -373,11 +373,11 @@ pub fn run_command_as_admin(
             ("cmd.exe", format!("/K cd /d \"{safe_cwd}\" & {joined}"))
         } else {
             let safe_cwd = cwd_str.replace('\'', "''");
+            let script = format!("Set-Location -LiteralPath '{safe_cwd}'; {trimmed}");
+            let encoded = encode_utf16le_base64(&script);
             (
                 "powershell.exe",
-                format!(
-                    "-NoExit -ExecutionPolicy Bypass -Command \"Set-Location -LiteralPath '{safe_cwd}'; {trimmed}\""
-                ),
+                format!("-NoExit -ExecutionPolicy Bypass -EncodedCommand {encoded}"),
             )
         };
 
@@ -435,6 +435,36 @@ fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(any(windows, test))]
+fn encode_utf16le_base64(input: &str) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(input.len() * 2);
+    for unit in input.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[(triple >> 18) & 0x3F] as char);
+        out.push(TABLE[(triple >> 12) & 0x3F] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(triple >> 6) & 0x3F] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[triple & 0x3F] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 #[cfg(windows)]
 #[link(name = "shell32")]
 extern "system" {
@@ -451,6 +481,12 @@ extern "system" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encodes_utf16le_base64_for_powershell() {
+        assert_eq!(encode_utf16le_base64("a"), "YQA=");
+        assert_eq!(encode_utf16le_base64("Hi"), "SABpAA==");
+    }
 
     #[test]
     fn danger_detector_flags_risky_commands_and_allows_safe_ones() {

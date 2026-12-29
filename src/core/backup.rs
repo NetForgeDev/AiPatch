@@ -87,7 +87,7 @@ pub fn create_snapshot(
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let id = format!("{}_{}", now.as_secs(), now.subsec_millis());
+    let id = format!("{}_{:03}", now.as_secs(), now.subsec_millis());
     let snap_dir = backups_root(cfg).join(&id);
     let files_dir = snap_dir.join("files");
     fs::create_dir_all(&files_dir)
@@ -333,7 +333,7 @@ pub fn restore_snapshot(record: &BackupRecord) -> Result<usize, String> {
     let mut restored_count = 0;
 
     for entry in &record.manifest.entries {
-        let target = project_root.join(&entry.relative_path);
+        let target = validate_restore_target(&project_root, &entry.relative_path)?;
         match &entry.kind {
             BackupEntryKind::DidNotExist => {
                 if target.is_file() {
@@ -352,6 +352,12 @@ pub fn restore_snapshot(record: &BackupRecord) -> Result<usize, String> {
                 }
             }
             BackupEntryKind::OriginalFile { stored_name } => {
+                if fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
+                    return Err(format!(
+                        "Security: refusing to overwrite symlink '{}' during restore.",
+                        entry.relative_path
+                    ));
+                }
                 let backup_file = files_dir.join(stored_name);
                 if !backup_file.is_file() {
                     return Err(format!(
@@ -459,6 +465,45 @@ fn prune_old_backups(cfg: &AppConfig, project_root: &Path) {
     }
 }
 
+fn validate_restore_target(project_root: &Path, rel_path: &str) -> Result<PathBuf, String> {
+    let p = Path::new(rel_path);
+    if p.is_absolute() {
+        return Err(format!(
+            "Security: refusing to restore absolute path '{rel_path}'."
+        ));
+    }
+    for comp in p.components() {
+        if matches!(
+            comp,
+            std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+        ) {
+            return Err(format!(
+                "Security: refusing to restore traversal path '{rel_path}'."
+            ));
+        }
+    }
+    let target = project_root.join(p);
+    if let Ok(canon_root) = fs::canonicalize(project_root) {
+        let mut check = target.as_path();
+        while !check.exists() {
+            match check.parent() {
+                Some(parent) => check = parent,
+                None => break,
+            }
+        }
+        if let Ok(canon_anc) = fs::canonicalize(check) {
+            if !canon_anc.starts_with(&canon_root) {
+                return Err(format!(
+                    "Security: refusing to restore '{rel_path}' outside project root."
+                ));
+            }
+        }
+    }
+    Ok(target)
+}
+
 pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
@@ -472,4 +517,22 @@ pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_target_validator_blocks_traversal_and_absolute_paths() {
+        let root = std::env::temp_dir().join(format!("aipatch_bak_sec_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        assert!(validate_restore_target(&root, "src/main.rs").is_ok());
+        assert!(validate_restore_target(&root, "../outside.txt").is_err());
+        assert!(validate_restore_target(&root, "/etc/passwd").is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }
