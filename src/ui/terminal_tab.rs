@@ -354,7 +354,12 @@ impl AiPatchApp {
                 .inner_margin(Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("term_favorites_scroll")
+                        .max_height(62.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
                         ui.label(
                             RichText::new("Favorites:")
                                 .strong()
@@ -414,7 +419,8 @@ impl AiPatchApp {
                         if pin_btn.clicked() {
                             pin_req = true;
                         }
-                    });
+                            });
+                        });
                 });
 
             if pin_req {

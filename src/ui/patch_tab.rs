@@ -174,7 +174,12 @@ impl AiPatchApp {
                 let mut remove_idx = None;
                 theme::fluent_card(p).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    for (idx, q_raw) in self.queued_patches.iter().enumerate().rev() {
+                    egui::ScrollArea::vertical()
+                        .id_salt("patch_queue_scroll")
+                        .max_height(130.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for (idx, q_raw) in self.queued_patches.iter().enumerate().rev() {
                         let first = q_raw
                             .lines()
                             .find(|l| !l.trim().is_empty())
@@ -214,7 +219,8 @@ impl AiPatchApp {
                                 );
                             });
                         });
-                    }
+                            }
+                        });
                 });
                 if let Some(rm) = remove_idx {
                     self.queued_patches.remove(rm);

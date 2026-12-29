@@ -216,7 +216,12 @@ impl AiPatchApp {
                 .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("pack_presets_scroll")
+                        .max_height(62.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
                         ui.label(
                             RichText::new("Presets:")
                                 .strong()
@@ -275,7 +280,8 @@ impl AiPatchApp {
                                 save_preset_req = true;
                             }
                         });
-                    });
+                            });
+                        });
                 });
 
             if save_preset_req {
