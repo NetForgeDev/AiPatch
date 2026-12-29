@@ -5,8 +5,7 @@ use crate::core::diff::compute_diff;
 pub use crate::core::diff::DiffLine;
 use crate::core::downloader::{self, DownloadProgress, TransferControl};
 use crate::core::model::{
-    CommandShell, EditBlock, EditTarget, FormatMode, PackRequestItem, PatchDocument,
-    PatchOp,
+    CommandShell, EditBlock, EditTarget, FormatMode, PackRequestItem, PatchDocument, PatchOp,
 };
 use crate::core::packer;
 use crate::core::parser;
@@ -245,12 +244,8 @@ pub(crate) fn build_plan_with_overlay(
                 shell,
                 cwd,
             } => preview_run(command, *shell, cwd.as_deref(), project_root, cfg),
-            PatchOp::Archive { from, to } => {
-                preview_archive(from, to, project_root, cfg, &vfs)
-            }
-            PatchOp::Extract { from, to } => {
-                preview_extract(from, to, project_root, cfg, &vfs)
-            }
+            PatchOp::Archive { from, to } => preview_archive(from, to, project_root, cfg, &vfs),
+            PatchOp::Extract { from, to } => preview_extract(from, to, project_root, cfg, &vfs),
             PatchOp::PackRequest {
                 items,
                 include_tree,
@@ -291,10 +286,7 @@ fn truncate_preview(text: String) -> String {
     while !text.is_char_boundary(end) {
         end -= 1;
     }
-    format!(
-        "{}\n\n... [truncated preview after 64 KB]",
-        &text[..end]
-    )
+    format!("{}\n\n... [truncated preview after 64 KB]", &text[..end])
 }
 
 /// Applies a validated patch plan to disk with automatic snapshot backup (before/after + raw patch)
@@ -376,9 +368,7 @@ where
                     });
                 }
                 PlannedAction::MovePath {
-                    from_rel,
-                    to_rel,
-                    ..
+                    from_rel, to_rel, ..
                 } => {
                     touched.push(from_rel.clone());
                     touched.push(to_rel.clone());
@@ -393,9 +383,7 @@ where
                     });
                 }
                 PlannedAction::CopyPath {
-                    from_rel,
-                    to_rel,
-                    ..
+                    from_rel, to_rel, ..
                 } => {
                     touched.push(to_rel.clone());
                     summary_parts.push(format!("CPY {} -> {}", from_rel, to_rel));
@@ -627,10 +615,7 @@ where
             } => {
                 records_updated = true;
                 if !cwd_abs.is_dir() {
-                    let msg = format!(
-                        "Working directory '{}' does not exist.",
-                        cwd_abs.display()
-                    );
+                    let msg = format!("Working directory '{}' does not exist.", cwd_abs.display());
                     failed_indices.push(p_idx);
                     if let Some(idx) = rec_idx {
                         op_records[idx].after_preview = Some(format!("Error: {msg}"));
@@ -841,10 +826,7 @@ where
                             prev_txt.push('\n');
                             prev_txt.push_str(&text);
                             for path in paths {
-                                if !prev_paths
-                                    .iter()
-                                    .any(|p| p.eq_ignore_ascii_case(&path))
-                                {
+                                if !prev_paths.iter().any(|p| p.eq_ignore_ascii_case(&path)) {
                                     prev_paths.push(path);
                                 }
                             }
@@ -928,8 +910,7 @@ fn execute_planned_action(action: &PlannedAction) -> Result<(), String> {
             ..
         } => {
             if let Some(parent) = abs_path.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create folder: {e}"))?;
+                fs::create_dir_all(parent).map_err(|e| format!("Failed to create folder: {e}"))?;
             }
             fs::write(abs_path, new_content).map_err(|e| format!("Failed to write file: {e}"))
         }
@@ -970,9 +951,10 @@ fn execute_planned_action(action: &PlannedAction) -> Result<(), String> {
         | PlannedAction::RunCommand { .. }
         | PlannedAction::ArchivePath { .. }
         | PlannedAction::ExtractPath { .. }
-        | PlannedAction::PackContext { .. } => {
-            Err("Internal: network, archive, pack, and shell actions require streaming execution.".into())
-        }
+        | PlannedAction::PackContext { .. } => Err(
+            "Internal: network, archive, pack, and shell actions require streaming execution."
+                .into(),
+        ),
     }
 }
 
@@ -1172,7 +1154,9 @@ pub fn resolve_safe_path(
 ) -> Result<PathBuf, String> {
     let p = Path::new(rel_path);
     if p.is_absolute() {
-        return Err(format!("Security: absolute path '{rel_path}' is forbidden."));
+        return Err(format!(
+            "Security: absolute path '{rel_path}' is forbidden."
+        ));
     }
     for comp in p.components() {
         match comp {
@@ -1217,7 +1201,9 @@ pub fn resolve_safe_path(
     if cfg.protect_self_executable {
         if let Ok(exe) = std::env::current_exe() {
             if same_path_loose(&abs, &exe) {
-                return Err("Security: cannot modify or delete the running aipatch executable.".into());
+                return Err(
+                    "Security: cannot modify or delete the running aipatch executable.".into(),
+                );
             }
         }
     }
@@ -1562,8 +1548,14 @@ fn preview_new(
             };
 
             let diff = compute_diff(&old_lf, &expanded_lf);
-            let added = diff.iter().filter(|l| matches!(l, DiffLine::Added(_))).count();
-            let removed = diff.iter().filter(|l| matches!(l, DiffLine::Removed(_))).count();
+            let added = diff
+                .iter()
+                .filter(|l| matches!(l, DiffLine::Added(_)))
+                .count();
+            let removed = diff
+                .iter()
+                .filter(|l| matches!(l, DiffLine::Removed(_)))
+                .count();
 
             vfs.write_text(abs_path.clone(), final_content.clone());
 
@@ -1579,7 +1571,8 @@ fn preview_new(
                 },
                 added_lines: added,
                 removed_lines: removed,
-                danger_warning: None, diff_lines: diff,
+                danger_warning: None,
+                diff_lines: diff,
                 action: Some(PlannedAction::WriteFile {
                     rel_path: rel_path.into(),
                     abs_path,
@@ -1658,8 +1651,14 @@ fn preview_edit(
             }
             let final_content = transforms::convert_line_endings(&new_lf, target_crlf);
             let diff = compute_diff(&old_lf, &new_lf);
-            let added = diff.iter().filter(|l| matches!(l, DiffLine::Added(_))).count();
-            let removed = diff.iter().filter(|l| matches!(l, DiffLine::Removed(_))).count();
+            let added = diff
+                .iter()
+                .filter(|l| matches!(l, DiffLine::Added(_)))
+                .count();
+            let removed = diff
+                .iter()
+                .filter(|l| matches!(l, DiffLine::Removed(_)))
+                .count();
 
             vfs.write_text(abs_path.clone(), final_content.clone());
 
@@ -1671,7 +1670,8 @@ fn preview_edit(
                 },
                 added_lines: added,
                 removed_lines: removed,
-                danger_warning: None, diff_lines: diff,
+                danger_warning: None,
+                diff_lines: diff,
                 action: Some(PlannedAction::WriteFile {
                     rel_path: rel_path.into(),
                     abs_path,
@@ -1717,7 +1717,8 @@ fn preview_delete(
                 },
                 added_lines: 0,
                 removed_lines: 0,
-                danger_warning: None, diff_lines: vec![],
+                danger_warning: None,
+                diff_lines: vec![],
                 action: Some(PlannedAction::DeletePath {
                     rel_path: rel_path.into(),
                     abs_path,
@@ -1774,7 +1775,8 @@ fn preview_move(
         },
         added_lines: 0,
         removed_lines: 0,
-        danger_warning: None, diff_lines: vec![],
+        danger_warning: None,
+        diff_lines: vec![],
         action: Some(PlannedAction::MovePath {
             from_rel: from.into(),
             to_rel: to.into(),
@@ -1886,8 +1888,14 @@ fn preview_copy(
     };
 
     let diff = compute_diff(&old_dst, &copied_lf);
-    let added = diff.iter().filter(|l| matches!(l, DiffLine::Added(_))).count();
-    let removed = diff.iter().filter(|l| matches!(l, DiffLine::Removed(_))).count();
+    let added = diff
+        .iter()
+        .filter(|l| matches!(l, DiffLine::Added(_)))
+        .count();
+    let removed = diff
+        .iter()
+        .filter(|l| matches!(l, DiffLine::Removed(_)))
+        .count();
 
     vfs.write_text(to_abs.clone(), final_content.clone());
 
@@ -1902,7 +1910,8 @@ fn preview_copy(
         status: OpStatus::Ready { note },
         added_lines: added,
         removed_lines: removed,
-        danger_warning: None, diff_lines: diff,
+        danger_warning: None,
+        diff_lines: diff,
         action: Some(PlannedAction::WriteFile {
             rel_path: to.into(),
             abs_path: to_abs,
@@ -1956,12 +1965,17 @@ fn preview_download(
 
     let note = if extract {
         if abs_path.exists() {
-            format!("Will download {url} and extract (.zip/.tar.gz) into existing folder '{clean_to}'")
+            format!(
+                "Will download {url} and extract (.zip/.tar.gz) into existing folder '{clean_to}'"
+            )
         } else {
             format!("Will download {url} and extract (.zip/.tar.gz) into new folder '{clean_to}'")
         }
     } else if abs_path.exists() {
-        format!("Will download {url} (overwrites existing file; limit {} MB)", cfg.max_download_mb)
+        format!(
+            "Will download {url} (overwrites existing file; limit {} MB)",
+            cfg.max_download_mb
+        )
     } else {
         format!("Will download {url} (limit {} MB)", cfg.max_download_mb)
     };
@@ -2217,7 +2231,10 @@ fn preview_pack_request(
                 return OpPreview::error(
                     "PACK",
                     title,
-                    format!("Cannot read requested file '{}': file does not exist.", item.path),
+                    format!(
+                        "Cannot read requested file '{}': file does not exist.",
+                        item.path
+                    ),
                 );
             }
             Err(e) => return OpPreview::error("PACK", title, e),
@@ -2334,7 +2351,8 @@ pub(crate) fn expand_from_directives(
                 return Err("@@FROM directive cannot be empty.".into());
             }
 
-            let (src_text_lf, line_range, label) = if let Some(range_part) = spec.strip_prefix(':') {
+            let (src_text_lf, line_range, label) = if let Some(range_part) = spec.strip_prefix(':')
+            {
                 let (s, e) = parse_from_range(range_part)?;
                 let snap = current_snapshot_lf.ok_or_else(|| {
                     format!(
@@ -2408,7 +2426,10 @@ fn parse_from_path_and_range(spec: &str) -> Result<(String, Option<(usize, usize
                 .chars()
                 .all(|c| c.is_ascii_digit() || c == '-' || c.is_whitespace());
         if looks_like_range && !path_part.is_empty() {
-            return Ok((path_part.trim().to_string(), Some(parse_from_range(range_part)?)));
+            return Ok((
+                path_part.trim().to_string(),
+                Some(parse_from_range(range_part)?),
+            ));
         }
     }
     Ok((spec.trim().to_string(), None))
@@ -2484,7 +2505,10 @@ fn big() {
 @@END"#;
 
         let doc = parse_patch(patch, true).unwrap();
-        let cfg = AppConfig { enable_backup_undo: false, ..Default::default() };
+        let cfg = AppConfig {
+            enable_backup_undo: false,
+            ..Default::default()
+        };
 
         let plan = build_plan(&doc, &dir, &cfg);
         assert!(!plan.has_errors, "Plan errors: {:?}", plan.previews);
@@ -2516,7 +2540,10 @@ NEW_4_5
 @@END"#;
 
         let doc = parse_patch(patch, true).unwrap();
-        let cfg = AppConfig { enable_backup_undo: false, ..Default::default() };
+        let cfg = AppConfig {
+            enable_backup_undo: false,
+            ..Default::default()
+        };
 
         let plan = build_plan(&doc, &dir, &cfg);
         assert!(!plan.has_errors);
@@ -2557,7 +2584,10 @@ brand new
 @@END"#;
 
         let doc = parse_patch(patch, true).unwrap();
-        let cfg = AppConfig { storage_location: crate::config::StorageLocation::SystemAppData, ..Default::default() };
+        let cfg = AppConfig {
+            storage_location: crate::config::StorageLocation::SystemAppData,
+            ..Default::default()
+        };
 
         let plan = build_plan(&doc, &dir, &cfg);
         let report = apply_plan(&plan, patch, &dir, &cfg).unwrap();
@@ -2619,7 +2649,10 @@ brand new
         .join("\n");
 
         let doc = parse_patch(&patch, true).unwrap();
-        let cfg = AppConfig { enable_backup_undo: false, ..Default::default() };
+        let cfg = AppConfig {
+            enable_backup_undo: false,
+            ..Default::default()
+        };
 
         let plan = build_plan(&doc, &dir, &cfg);
         assert!(!plan.has_errors);
@@ -2658,7 +2691,10 @@ brand new
         .join("\n");
 
         let doc = parse_patch(&patch, true).unwrap();
-        let cfg = AppConfig { enable_backup_undo: false, ..Default::default() };
+        let cfg = AppConfig {
+            enable_backup_undo: false,
+            ..Default::default()
+        };
 
         let plan = build_plan(&doc, &dir, &cfg);
         assert!(!plan.has_errors, "Errors: {:?}", plan.previews);
@@ -2688,7 +2724,10 @@ brand new
         .join("\n");
 
         let doc = parse_patch(&patch, true).unwrap();
-        let cfg = AppConfig { enable_backup_undo: false, ..Default::default() };
+        let cfg = AppConfig {
+            enable_backup_undo: false,
+            ..Default::default()
+        };
 
         let plan = build_plan(&doc, &dir, &cfg);
         assert!(!plan.has_errors, "Errors: {:?}", plan.previews);
@@ -2749,7 +2788,10 @@ brand new
         .join("\n");
 
         let doc = parse_patch(&patch, true).unwrap();
-        let cfg = AppConfig { enable_backup_undo: false, ..Default::default() };
+        let cfg = AppConfig {
+            enable_backup_undo: false,
+            ..Default::default()
+        };
 
         let plan = build_plan(&doc, &dir, &cfg);
         assert!(!plan.has_errors, "Errors: {:?}", plan.previews);
@@ -2808,7 +2850,10 @@ brand new
         .join("\n");
 
         let doc = parse_patch(&patch, true).unwrap();
-        let cfg = AppConfig { enable_backup_undo: false, ..Default::default() };
+        let cfg = AppConfig {
+            enable_backup_undo: false,
+            ..Default::default()
+        };
 
         let plan = build_plan(&doc, &dir, &cfg);
         assert!(!plan.has_errors, "Errors: {:?}", plan.previews);
@@ -2840,12 +2885,7 @@ brand new
         ]
         .join("\n");
 
-        let fix_patch = [
-            "@@EDIT b.rs",
-            "@@SUB real_old @@> fixed",
-            "@@END",
-        ]
-        .join("\n");
+        let fix_patch = ["@@EDIT b.rs", "@@SUB real_old @@> fixed", "@@END"].join("\n");
 
         let base_doc = parser::parse_patch(&base_patch, true).unwrap();
         let fix_doc = parser::parse_patch(&fix_patch, true).unwrap();
@@ -3010,7 +3050,10 @@ brand new
         .join("\n");
 
         let doc = parse_patch(&patch, true).unwrap();
-        let cfg = AppConfig { enable_backup_undo: false, ..Default::default() };
+        let cfg = AppConfig {
+            enable_backup_undo: false,
+            ..Default::default()
+        };
 
         let plan = build_plan(&doc, &dir, &cfg);
         assert!(!plan.has_errors, "Errors: {:?}", plan.previews);
@@ -3049,7 +3092,9 @@ brand new
         let plan3 = build_plan(&doc3, &dir, &cfg);
         assert!(!plan3.has_errors);
         apply_plan(&plan3, p3, &dir, &cfg).unwrap();
-        assert!(fs::read_to_string(&json_file).unwrap().contains("{\n  \"a\": 1,"));
+        assert!(fs::read_to_string(&json_file)
+            .unwrap()
+            .contains("{\n  \"a\": 1,"));
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3148,7 +3193,10 @@ brand new
         fs::create_dir_all(dir.join("mix")).unwrap();
         fs::write(dir.join("mix/keep_me.txt"), "safe_forever").unwrap();
 
-        let cfg = AppConfig { storage_location: crate::config::StorageLocation::SystemAppData, ..Default::default() };
+        let cfg = AppConfig {
+            storage_location: crate::config::StorageLocation::SystemAppData,
+            ..Default::default()
+        };
 
         // 1. Compress data/ -> bundle.zip
         let zip_patch = "@@ZIP data -> bundle.zip";
@@ -3170,7 +3218,9 @@ brand new
         );
 
         // 3. Undo extraction: sub/ disappears completely while keep_me.txt stays untouched
-        let snap2 = rep2.backup.expect("extract into existing dir must create backup");
+        let snap2 = rep2
+            .backup
+            .expect("extract into existing dir must create backup");
         backup::restore_snapshot(&snap2).unwrap();
         assert!(!dir.join("mix/sub").exists());
         assert_eq!(
@@ -3200,7 +3250,9 @@ brand new
 
         let rep = apply_plan(&plan, patch, &dir, &cfg).unwrap();
         assert!(rep.backup.is_none());
-        let (txt, paths) = rep.packed_context.expect("packed context should be produced");
+        let (txt, paths) = rep
+            .packed_context
+            .expect("packed context should be produced");
         assert_eq!(paths, vec!["src/a.rs".to_string()]);
         assert!(txt.contains("2| L2"));
         assert!(txt.contains("4| L4"));
@@ -3288,7 +3340,11 @@ brand new
         let dir = temp_test_dir("mov_dir_vfs");
         fs::create_dir_all(dir.join("src/dir/nested")).unwrap();
         fs::write(dir.join("src/dir/file.rs"), "pub fn v() -> u32 { 1 }\n").unwrap();
-        fs::write(dir.join("src/dir/nested/keep.rs"), "pub const K: u32 = 7;\n").unwrap();
+        fs::write(
+            dir.join("src/dir/nested/keep.rs"),
+            "pub const K: u32 = 7;\n",
+        )
+        .unwrap();
 
         let patch = [
             "@@MOV src/dir -> sub/src/dir",
@@ -3299,7 +3355,10 @@ brand new
         .join("\n");
 
         let doc = parse_patch(&patch, true).unwrap();
-        let cfg = AppConfig { storage_location: crate::config::StorageLocation::SystemAppData, ..Default::default() };
+        let cfg = AppConfig {
+            storage_location: crate::config::StorageLocation::SystemAppData,
+            ..Default::default()
+        };
 
         let plan = build_plan(&doc, &dir, &cfg);
         assert!(!plan.has_errors, "Errors: {:?}", plan.previews);
@@ -3416,7 +3475,10 @@ brand new
         .join("\n");
 
         let doc = parse_patch(&patch, true).unwrap();
-        let cfg = AppConfig { enable_backup_undo: false, ..Default::default() };
+        let cfg = AppConfig {
+            enable_backup_undo: false,
+            ..Default::default()
+        };
         let plan = build_plan(&doc, &dir, &cfg);
         assert!(!plan.has_errors, "Errors: {:?}", plan.previews);
         apply_plan(&plan, &patch, &dir, &cfg).unwrap();
@@ -3478,7 +3540,10 @@ brand new
         );
         assert!(!ctx.contains("does not exist on disk"), "Ctx:\n{ctx}");
         assert!(!ctx.contains("@@EDIT npm test"), "Ctx:\n{ctx}");
-        assert!(ctx.contains("Shell commands (@@RUN) are disabled"), "Ctx:\n{ctx}");
+        assert!(
+            ctx.contains("Shell commands (@@RUN) are disabled"),
+            "Ctx:\n{ctx}"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -105,8 +105,8 @@ pub(super) fn split_terminal_commands(raw: &str) -> Vec<String> {
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect();
-    if lines.len() <= 1 {
-        return lines.into_iter().map(String::from).collect();
+    if lines.is_empty() {
+        return Vec::new();
     }
 
     let looks_like_script = lines.iter().any(|l| {
@@ -117,7 +117,6 @@ pub(super) fn split_terminal_commands(raw: &str) -> Vec<String> {
             || l.ends_with('\\')
             || l.ends_with('^')
             || l.ends_with('|')
-            || l.ends_with("&&")
             || l.ends_with("||")
             || l.contains("@\"")
             || l.contains("@'")
@@ -135,10 +134,26 @@ pub(super) fn split_terminal_commands(raw: &str) -> Vec<String> {
     });
 
     if looks_like_script {
-        vec![normalized.trim().to_string()]
-    } else {
-        lines.into_iter().map(String::from).collect()
+        return vec![normalized.trim().to_string()];
     }
+
+    // Merge lines ending with `&&` so multi-line `a &&\nb` chains split cleanly too.
+    let mut logical_lines: Vec<String> = Vec::new();
+    for line in lines {
+        if let Some(prev) = logical_lines.last_mut() {
+            if prev.ends_with("&&") {
+                prev.push(' ');
+                prev.push_str(line);
+                continue;
+            }
+        }
+        logical_lines.push(line.to_string());
+    }
+
+    logical_lines
+        .into_iter()
+        .flat_map(|line| crate::core::runner::split_top_level_and_chains(&line))
+        .collect()
 }
 
 pub(super) fn format_command_exit(

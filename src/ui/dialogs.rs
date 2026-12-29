@@ -6,7 +6,11 @@ use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use std::path::PathBuf;
 
 impl AiPatchApp {
-    pub(super) fn render_recent_projects_popover(&mut self, ctx: &egui::Context, p: &FluentPalette) {
+    pub(super) fn render_recent_projects_popover(
+        &mut self,
+        ctx: &egui::Context,
+        p: &FluentPalette,
+    ) {
         if !self.show_recent_projects {
             return;
         }
@@ -37,23 +41,25 @@ impl AiPatchApp {
                         offset: [0, 6],
                         blur: 18,
                         spread: 0,
-                        color: Color32::from_black_alpha(if self.config.dark_mode { 130 } else { 42 }),
+                        color: Color32::from_black_alpha(if self.config.dark_mode {
+                            130
+                        } else {
+                            42
+                        }),
                     })
                     .show(ui, |ui| {
                         ui.set_width(430.0);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Recent Projects").strong().size(13.5));
-                            theme::badge(
-                                ui,
-                                &recents.len().to_string(),
-                                p.accent,
-                                p.accent_soft,
+                            theme::badge(ui, &recents.len().to_string(), p.accent, p.accent_soft);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if recents.len() > 1 && ui.button("Clear Others").clicked() {
+                                        clear_others = true;
+                                    }
+                                },
                             );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if recents.len() > 1 && ui.button("Clear Others").clicked() {
-                                    clear_others = true;
-                                }
-                            });
                         });
                         ui.add_space(6.0);
 
@@ -218,9 +224,11 @@ impl AiPatchApp {
 
                                         if !is_active && card_hit.hovered() && !x_hovered {
                                             prepared.frame.fill = p.surface_hover;
-                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            ui.ctx()
+                                                .set_cursor_icon(egui::CursorIcon::PointingHand);
                                         } else if x_hovered {
-                                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                            ui.ctx()
+                                                .set_cursor_icon(egui::CursorIcon::PointingHand);
                                         }
 
                                         prepared.paint(ui);
@@ -285,7 +293,9 @@ impl AiPatchApp {
                             }
                             if ui
                                 .button("Clone Repo...")
-                                .on_hover_text("Clone any Git repo (GitHub, GitLab, Bitbucket, SSH/HTTPS)")
+                                .on_hover_text(
+                                    "Clone any Git repo (GitHub, GitLab, Bitbucket, SSH/HTTPS)",
+                                )
                                 .clicked()
                             {
                                 open_clone = true;
@@ -332,11 +342,9 @@ impl AiPatchApp {
         // Close on Escape or clicking outside the popover and toggle button
         let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let outside_click = ctx.input(|i| i.pointer.any_pressed())
-            && ctx
-                .input(|i| i.pointer.interact_pos())
-                .is_some_and(|pt| {
-                    !area_resp.response.rect.contains(pt) && !self.projects_btn_rect.contains(pt)
-                });
+            && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|pt| {
+                !area_resp.response.rect.contains(pt) && !self.projects_btn_rect.contains(pt)
+            });
         if esc || outside_click {
             self.show_recent_projects = false;
             self.recent_projects_filter.clear();
@@ -391,14 +399,18 @@ impl AiPatchApp {
                 }
 
                 ui.label(
-                    RichText::new("Repository URL (GitHub, GitLab, Bitbucket, SSH/HTTPS, or owner/repo):")
-                        .strong()
-                        .size(12.5),
+                    RichText::new(
+                        "Repository URL (GitHub, GitLab, Bitbucket, SSH/HTTPS, or owner/repo):",
+                    )
+                    .strong()
+                    .size(12.5),
                 );
                 let url_resp = ui.add_enabled(
                     !self.cloning_in_progress,
                     egui::TextEdit::singleline(&mut self.clone_url)
-                        .hint_text("https://github.com/user/repo.git  or  git@gitlab.com:user/repo.git")
+                        .hint_text(
+                            "https://github.com/user/repo.git  or  git@gitlab.com:user/repo.git",
+                        )
                         .margin(Margin::symmetric(10, 6))
                         .desired_width(f32::INFINITY),
                 );
@@ -412,7 +424,11 @@ impl AiPatchApp {
                 }
 
                 ui.add_space(8.0);
-                ui.label(RichText::new("Destination Parent Folder:").strong().size(12.5));
+                ui.label(
+                    RichText::new("Destination Parent Folder:")
+                        .strong()
+                        .size(12.5),
+                );
                 ui.horizontal(|ui| {
                     let parent_str = self.clone_parent_dir.to_string_lossy().to_string();
                     let mut readonly_dir = parent_str;
@@ -457,11 +473,7 @@ impl AiPatchApp {
                     });
                     ui.add_space(10.0);
                     ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("Branch (optional):")
-                                .strong()
-                                .size(12.0),
-                        );
+                        ui.label(RichText::new("Branch (optional):").strong().size(12.0));
                         let br_resp = ui.add_enabled(
                             !self.cloning_in_progress,
                             egui::TextEdit::singleline(&mut self.clone_branch)
@@ -511,10 +523,7 @@ impl AiPatchApp {
                                 .max_height(64.0)
                                 .show(ui, |ui| {
                                     ui.label(
-                                        RichText::new(err)
-                                            .monospace()
-                                            .size(11.5)
-                                            .color(p.danger),
+                                        RichText::new(err).monospace().size(11.5).color(p.danger),
                                     );
                                 });
                         });
@@ -553,7 +562,8 @@ impl AiPatchApp {
                         }
                     });
                 });
-            });
+            },
+        );
 
         if start_clone {
             let req = CloneRequest {
@@ -625,7 +635,8 @@ impl AiPatchApp {
                             }
                         });
                     });
-                });
+                },
+            );
 
             if let Some(allow) = decision {
                 let _ = prompt.reply_tx.send(allow);
@@ -696,7 +707,8 @@ impl AiPatchApp {
                             }
                         });
                     });
-                });
+                },
+            );
 
             if let Some(choice) = submit {
                 let _ = prompt.reply_tx.send(choice);

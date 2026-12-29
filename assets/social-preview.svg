@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <defs>
+    <linearGradient id="canvasBg" x1="0" y1="0" x2="1280" y2="640" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#090E1A"/>
+      <stop offset="55%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#0B1322"/>
+    </linearGradient>
+    <radialGradient id="glowBlue" cx="0.18" cy="0.22" r="0.48">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowEmerald" cx="0.86" cy="0.80" r="0.48">
+      <stop offset="0%" stop-color="#34D399" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="bgGrid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#94A3B8" stroke-opacity="0.07" stroke-width="1"/>
+    </pattern>
+    <linearGradient id="logoBg" x1="0" y1="0" x2="100" y2="100" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#141E33"/>
+      <stop offset="100%" stop-color="#0B101D"/>
+    </linearGradient>
+    <linearGradient id="chevL" x1="0" y1="25" x2="0" y2="75" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#61D6FF"/>
+      <stop offset="100%" stop-color="#33A3FA"/>
+    </linearGradient>
+    <linearGradient id="chevR" x1="0" y1="25" x2="0" y2="75" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3DEBC2"/>
+      <stop offset="100%" stop-color="#29C78F"/>
+    </linearGradient>
+    <linearGradient id="tokGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-10%" y="-10%" width="125%" height="125%">
+      <feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#000000" flood-opacity="0.62"/>
+    </filter>
+  </defs>
+
+  <rect width="1280" height="640" fill="url(#canvasBg)"/>
+  <rect width="1280" height="640" fill="url(#bgGrid)"/>
+  <rect width="1280" height="640" fill="url(#glowBlue)"/>
+  <rect width="1280" height="640" fill="url(#glowEmerald)"/>
+
+  <!-- Left Column: Brand & Value Proposition -->
+  <g transform="translate(68, 74) scale(0.78)">
+    <rect x="4" y="4" width="92" height="92" rx="22" fill="url(#logoBg)" stroke="#4EA8DE" stroke-opacity="0.48" stroke-width="2.2"/>
+    <path d="M38 35 L22 50 L38 65" fill="none" stroke="url(#chevL)" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M62 35 L78 50 L62 65" fill="none" stroke="url(#chevR)" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M50 32 C51.8 43 57 48.2 65 50 C57 51.8 51.8 57 50 68 C48.2 57 43 51.8 35 50 C43 48.2 48.2 43 50 32 Z" fill="#E6F9FF"/>
+  </g>
+
+  <text x="166" y="128" fill="#F8FAFC" font-family="Segoe UI, system-ui, sans-serif" font-size="54" font-weight="800" letter-spacing="-1.4">AiPatch</text>
+  <rect x="372" y="92" width="76" height="30" rx="15" fill="#60CDFF" fill-opacity="0.14" stroke="#60CDFF" stroke-opacity="0.45"/>
+  <text x="410" y="112" text-anchor="middle" fill="#60CDFF" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700">v2.6.3</text>
+
+  <text x="68" y="198" fill="#E2E8F0" font-family="Segoe UI, system-ui, sans-serif" font-size="30" font-weight="700" letter-spacing="-0.4">
+    Minimal-Token AI Code Patcher — <tspan fill="url(#tokGrad)">Save 75–90%</tspan>
+  </text>
+  <text x="68" y="238" fill="#94A3B8" font-family="Segoe UI, system-ui, sans-serif" font-size="17">Drop a single Rust binary into any repo, copy any @@ patch from ChatGPT,</text>
+  <text x="68" y="264" fill="#94A3B8" font-family="Segoe UI, system-ui, sans-serif" font-size="17">Claude, Gemini, or DeepSeek, preview Myers diffs, and apply with full Undo.</text>
+
+  <!-- Token Savings Card -->
+  <rect x="68" y="296" width="590" height="108" rx="12" fill="#141B2B" fill-opacity="0.88" stroke="#94A3B8" stroke-opacity="0.20"/>
+  <text x="90" y="334" fill="#94A3B8" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="600">Full-File Rewrite</text>
+  <rect x="236" y="324" width="300" height="10" rx="5" fill="#94A3B8" fill-opacity="0.16"/>
+  <rect x="236" y="324" width="300" height="10" rx="5" fill="#F87171" fill-opacity="0.60"/>
+  <text x="636" y="334" text-anchor="end" fill="#FF8A94" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700">~4,000 tok</text>
+
+  <text x="90" y="378" fill="#F8FAFC" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700">AiPatch @@...</text>
+  <rect x="236" y="368" width="300" height="10" rx="5" fill="#94A3B8" fill-opacity="0.16"/>
+  <rect x="236" y="368" width="76" height="10" rx="5" fill="url(#tokGrad)"/>
+  <text x="636" y="378" text-anchor="end" fill="#34D399" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="800">~1,005 tok</text>
+
+  <!-- Feature Pills -->
+  <rect x="68" y="434" width="188" height="34" rx="8" fill="#1E293B" stroke="#94A3B8" stroke-opacity="0.24"/>
+  <text x="162" y="456" text-anchor="middle" fill="#CBD5E1" font-family="Segoe UI, system-ui, sans-serif" font-size="13" font-weight="600">Windows • Linux • macOS</text>
+
+  <rect x="268" y="434" width="164" height="34" rx="8" fill="#1E293B" stroke="#94A3B8" stroke-opacity="0.24"/>
+  <text x="350" y="456" text-anchor="middle" fill="#CBD5E1" font-family="Segoe UI, system-ui, sans-serif" font-size="13" font-weight="600">Pure Rust • Fluent 2</text>
+
+  <rect x="444" y="434" width="132" height="34" rx="8" fill="#1E293B" stroke="#94A3B8" stroke-opacity="0.24"/>
+  <text x="510" y="456" text-anchor="middle" fill="#CBD5E1" font-family="Segoe UI, system-ui, sans-serif" font-size="13" font-weight="600">SHA-256 Verified</text>
+
+  <rect x="588" y="434" width="70" height="34" rx="8" fill="#1E293B" stroke="#94A3B8" stroke-opacity="0.24"/>
+  <text x="623" y="456" text-anchor="middle" fill="#CBD5E1" font-family="Segoe UI, system-ui, sans-serif" font-size="13" font-weight="600">GPL-3.0</text>
+
+  <text x="68" y="520" fill="#64748B" font-family="Segoe UI, system-ui, sans-serif" font-size="13.5" font-weight="600">
+    Smart Clipboard Auto-Watch  •  Myers Diff  •  Built-in Terminal  •  Reversible History
+  </text>
+
+  <!-- Right Column: Floating Patch + Diff Card -->
+  <g filter="url(#cardShadow)">
+    <rect x="706" y="64" width="506" height="512" rx="16" fill="#161B26" stroke="#60CDFF" stroke-opacity="0.30" stroke-width="1.2"/>
+  </g>
+  <rect x="706" y="64" width="506" height="54" rx="16" fill="#1E2432"/>
+  <rect x="706" y="102" width="506" height="16" fill="#1E2432"/>
+  <line x1="706" y1="118" x2="1212" y2="118" stroke="#94A3B8" stroke-opacity="0.16"/>
+
+  <rect x="726" y="79" width="52" height="24" rx="5" fill="#60CDFF" fill-opacity="0.18"/>
+  <text x="752" y="95" text-anchor="middle" fill="#60CDFF" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="800">EDIT</text>
+  <text x="790" y="96" fill="#F1F5F9" font-family="Cascadia Mono, Consolas, monospace" font-size="14" font-weight="700">src/core/sha256.rs</text>
+  <text x="1152" y="96" text-anchor="end" fill="#6CCB5F" font-family="Cascadia Mono, Consolas, monospace" font-size="13.5" font-weight="700">+1</text>
+  <text x="1192" y="96" text-anchor="end" fill="#FF8A94" font-family="Cascadia Mono, Consolas, monospace" font-size="13.5" font-weight="700">-1</text>
+
+  <!-- Protocol Code -->
+  <text x="728" y="152" fill="#60CDFF" font-family="Cascadia Mono, Consolas, monospace" font-size="13.5" font-weight="700">@@EDIT <tspan fill="#6CCB5F" font-weight="400">src/core/sha256.rs</tspan></text>
+  <text x="728" y="180" fill="#FCD240" font-family="Cascadia Mono, Consolas, monospace" font-size="13.5" font-weight="700">@@FIND</text>
+  <text x="728" y="207" fill="#E2E8F0" font-family="Cascadia Mono, Consolas, monospace" font-size="13.5">pub fn sha256_file_hex(path: &amp;Path) {</text>
+  <text x="728" y="234" fill="#FCD240" font-family="Cascadia Mono, Consolas, monospace" font-size="13.5" font-weight="700">@@...</text>
+  <text x="728" y="261" fill="#FCD240" font-family="Cascadia Mono, Consolas, monospace" font-size="13.5" font-weight="700">@@WITH</text>
+  <text x="728" y="288" fill="#E2E8F0" font-family="Cascadia Mono, Consolas, monospace" font-size="13.5">    let mut buf = [0u8; 64 * 1024];</text>
+  <text x="728" y="315" fill="#60CDFF" font-family="Cascadia Mono, Consolas, monospace" font-size="13.5" font-weight="700">@@END</text>
+
+  <!-- Diff Preview Inset -->
+  <rect x="726" y="344" width="466" height="162" rx="9" fill="#10141D" stroke="#94A3B8" stroke-opacity="0.16"/>
+  <text x="742" y="376" fill="#94A3B8" font-family="Cascadia Mono, Consolas, monospace" font-size="13">   let mut hasher = Sha256::new();</text>
+  <rect x="736" y="388" width="446" height="28" rx="4" fill="#FF6E78" fill-opacity="0.16"/>
+  <text x="744" y="407" fill="#FF8A94" font-family="Cascadia Mono, Consolas, monospace" font-size="13">-  let mut buf = [0u8; 32 * 1024];</text>
+  <rect x="736" y="422" width="446" height="28" rx="4" fill="#6CCB5F" fill-opacity="0.16"/>
+  <text x="744" y="441" fill="#6CCB5F" font-family="Cascadia Mono, Consolas, monospace" font-size="13">+  let mut buf = [0u8; 64 * 1024];</text>
+  <text x="742" y="476" fill="#94A3B8" font-family="Cascadia Mono, Consolas, monospace" font-size="13">   loop {</text>
+
+  <!-- Card Footer -->
+  <line x1="706" y1="528" x2="1212" y2="528" stroke="#94A3B8" stroke-opacity="0.14"/>
+  <circle cx="734" cy="552" r="4.5" fill="#34D399"/>
+  <text x="748" y="557" fill="#94A3B8" font-family="Segoe UI, system-ui, sans-serif" font-size="12.5">Ready to Apply • Backup &amp; Undo Enabled</text>
+  <text x="1192" y="557" text-anchor="end" fill="#60CDFF" font-family="Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700">Ctrl+Enter</text>
+</svg>

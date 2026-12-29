@@ -62,7 +62,11 @@ fn myers_diff_middle(old: &[&str], new: &[&str]) -> Option<Vec<DiffLine>> {
     let n = old.len();
     let m = new.len();
     if n == 0 {
-        return Some(new.iter().map(|l| DiffLine::Added((*l).to_string())).collect());
+        return Some(
+            new.iter()
+                .map(|l| DiffLine::Added((*l).to_string()))
+                .collect(),
+        );
     }
     if m == 0 {
         return Some(
@@ -261,7 +265,10 @@ mod tests {
         let new = new_lines.join("\n") + "\n";
         let diff = compute_diff(old, &new);
 
-        let added = diff.iter().filter(|l| matches!(l, DiffLine::Added(_))).count();
+        let added = diff
+            .iter()
+            .filter(|l| matches!(l, DiffLine::Added(_)))
+            .count();
         let removed = diff
             .iter()
             .filter(|l| matches!(l, DiffLine::Removed(_)))

@@ -14,7 +14,8 @@ impl AiPatchApp {
         ctx: &egui::Context,
         p: &FluentPalette,
     ) {
-        let is_running = self.terminal_running || (self.applying_patch && self.terminal_active_cmd.is_some());
+        let is_running =
+            self.terminal_running || (self.applying_patch && self.terminal_active_cmd.is_some());
         let has_logs = !self.terminal_lines.is_empty();
         let has_err = self.has_terminal_error();
         let mut jump_to_bottom_req = false;
@@ -166,7 +167,7 @@ impl AiPatchApp {
 
         // Command input bar (hidden in Expand Log mode unless a running process needs interactive stdin)
         if !self.terminal_expanded || (is_running && self.terminal_stdin_tx.is_some()) {
-        theme::fluent_card(p).show(ui, |ui| {
+            theme::fluent_card(p).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             if is_running && self.terminal_stdin_tx.is_some() {
                 ui.horizontal(|ui| {
@@ -360,77 +361,88 @@ impl AiPatchApp {
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new("Favorites:")
-                                .strong()
-                                .color(p.accent)
-                                .size(12.0),
-                        );
-                        if self.config.terminal_favorites.is_empty() {
-                            ui.label(
-                                RichText::new("Type a frequent command above and click + Pin.")
-                                    .size(11.5)
-                                    .color(p.text_secondary),
-                            );
-                        } else {
-                            for (idx, fav) in self.config.terminal_favorites.iter().enumerate() {
-                                ui.push_id(("term_fav", idx), |ui| {
-                                    let single_line =
-                                        fav.replace("\r\n", "\n").replace('\n', " ⏎ ");
-                                    let short: String = if single_line.chars().count() > 28 {
-                                        format!(
-                                            "{}…",
-                                            single_line.chars().take(27).collect::<String>()
+                                ui.label(
+                                    RichText::new("Favorites:")
+                                        .strong()
+                                        .color(p.accent)
+                                        .size(12.0),
+                                );
+                                if self.config.terminal_favorites.is_empty() {
+                                    ui.label(
+                                        RichText::new(
+                                            "Type a frequent command above and click + Pin.",
                                         )
-                                    } else {
-                                        single_line
-                                    };
-                                    let tip = if is_running {
-                                        format!("{fav}\n(Click to load into input)")
-                                    } else {
-                                        format!(
-                                            "{fav}\n(Click to run • Shift+Click to edit)"
-                                        )
-                                    };
-                                    match theme::action_chip(ui, &short, &tip, "Unpin command", p) {
-                                        theme::ChipAction::Clicked => {
-                                            run_fav = Some((fav.clone(), shift_held));
-                                        }
-                                        theme::ChipAction::Removed => {
-                                            remove_fav_idx = Some(idx);
-                                        }
-                                        theme::ChipAction::None => {}
+                                        .size(11.5)
+                                        .color(p.text_secondary),
+                                    );
+                                } else {
+                                    for (idx, fav) in
+                                        self.config.terminal_favorites.iter().enumerate()
+                                    {
+                                        ui.push_id(("term_fav", idx), |ui| {
+                                            let single_line =
+                                                fav.replace("\r\n", "\n").replace('\n', " ⏎ ");
+                                            let short: String = if single_line.chars().count() > 28
+                                            {
+                                                format!(
+                                                    "{}…",
+                                                    single_line
+                                                        .chars()
+                                                        .take(27)
+                                                        .collect::<String>()
+                                                )
+                                            } else {
+                                                single_line
+                                            };
+                                            let tip = if is_running {
+                                                format!("{fav}\n(Click to load into input)")
+                                            } else {
+                                                format!(
+                                                    "{fav}\n(Click to run • Shift+Click to edit)"
+                                                )
+                                            };
+                                            match theme::action_chip(
+                                                ui,
+                                                &short,
+                                                &tip,
+                                                "Unpin command",
+                                                p,
+                                            ) {
+                                                theme::ChipAction::Clicked => {
+                                                    run_fav = Some((fav.clone(), shift_held));
+                                                }
+                                                theme::ChipAction::Removed => {
+                                                    remove_fav_idx = Some(idx);
+                                                }
+                                                theme::ChipAction::None => {}
+                                            }
+                                        });
                                     }
-                                });
-                            }
-                        }
-                        let pin_lbl = if already_pinned { "Pinned" } else { "+ Pin" };
-                        let pin_btn = ui
-                            .add_enabled(
-                                pin_candidate.is_some() && !already_pinned,
-                                egui::Button::new(pin_lbl),
-                            )
-                            .on_hover_text("Pin current input (or last run command) for this project")
-                            .on_disabled_hover_text(if already_pinned {
-                                "This command is already pinned"
-                            } else {
-                                "Enter or run a command first to pin it"
-                            });
-                        if pin_btn.clicked() {
-                            pin_req = true;
-                        }
+                                }
+                                let pin_lbl = if already_pinned { "Pinned" } else { "+ Pin" };
+                                let pin_btn = ui
+                                    .add_enabled(
+                                        pin_candidate.is_some() && !already_pinned,
+                                        egui::Button::new(pin_lbl),
+                                    )
+                                    .on_hover_text(
+                                        "Pin current input (or last run command) for this project",
+                                    )
+                                    .on_disabled_hover_text(if already_pinned {
+                                        "This command is already pinned"
+                                    } else {
+                                        "Enter or run a command first to pin it"
+                                    });
+                                if pin_btn.clicked() {
+                                    pin_req = true;
+                                }
                             });
                         });
                 });
 
             if pin_req {
                 if let Some(cmd) = pin_candidate {
-                    if !self
-                        .config
-                        .terminal_favorites
-                        .iter()
-                        .any(|x| x == &cmd)
-                    {
+                    if !self.config.terminal_favorites.iter().any(|x| x == &cmd) {
                         self.config.terminal_favorites.push(cmd.clone());
                         self.save_config();
                         self.notify(format!("Pinned command '{cmd}'."), false);

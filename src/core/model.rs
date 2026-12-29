@@ -34,9 +34,15 @@ pub enum EditTarget {
     /// Insert new lines immediately before the matched anchor lines (no anchor repetition in @@WITH)
     InsertBefore(String),
     /// Inline single-line substitution (`@@SUB old @@> new` or `@@SUB* old @@> new` for all occurrences)
-    Sub { old: String, replace_all: bool },
+    Sub {
+        old: String,
+        replace_all: bool,
+    },
     /// Regex replacement (`@@REGEX pat @@> rep` or `@@REGEX* pat @@> rep`; supports $1/$2 capture groups)
-    Regex { pattern: String, replace_all: bool },
+    Regex {
+        pattern: String,
+        replace_all: bool,
+    },
     /// Remove duplicate lines preserving first-seen order (`@@DEDUP [i] [start-end]`)
     Dedup {
         case_insensitive: bool,
@@ -66,7 +72,10 @@ pub enum EditTarget {
         line_range: Option<(usize, usize)>,
     },
     /// Inclusive 1-based line range (start..=end)
-    LineRange { start: usize, end: usize },
+    LineRange {
+        start: usize,
+        end: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

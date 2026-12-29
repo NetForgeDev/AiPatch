@@ -19,7 +19,10 @@ pub fn is_likely_patch(input: &str) -> bool {
 }
 
 /// Parses raw AI patch text into structured patch operations
-pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<PatchDocument, ParseError> {
+pub fn parse_patch(
+    raw_input: &str,
+    block_lazy_placeholders: bool,
+) -> Result<PatchDocument, ParseError> {
     // Normalize CRLF to LF during parsing (the applier preserves each target file's original line endings)
     let normalized = raw_input.replace("\r\n", "\n");
     let cleaned = strip_outer_markdown_fence(&normalized);
@@ -315,7 +318,9 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                 } else if cur.starts_with("@@WRAP ") || cur.starts_with("@@WRAP:") {
                     let raw_norm = normalize_directive_case(lines[i].trim_start());
                     let raw_line = raw_norm.as_str();
-                    let (line_range, rest) = if let Some(after_colon) = raw_line.strip_prefix("@@WRAP:") {
+                    let (line_range, rest) = if let Some(after_colon) =
+                        raw_line.strip_prefix("@@WRAP:")
+                    {
                         let Some((range_tok, pair_rest)) = after_colon.split_once(' ') else {
                             return Err(ParseError {
                                 line: cur_line_no,
@@ -397,7 +402,9 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                             .unwrap_or_default();
                         return Err(ParseError {
                             line: cur_line_no,
-                            message: format!("Expected @@WITH right after @@LINE in '{path}'{found}."),
+                            message: format!(
+                                "Expected @@WITH right after @@LINE in '{path}'{found}."
+                            ),
                         });
                     }
                     i += 1;
@@ -458,7 +465,9 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
             if parts.len() != 2 {
                 return Err(ParseError {
                     line: line_no,
-                    message: "Invalid @@CPY syntax. Expected: @@CPY src/path[:start-end] -> dst/path".into(),
+                    message:
+                        "Invalid @@CPY syntax. Expected: @@CPY src/path[:start-end] -> dst/path"
+                            .into(),
                 });
             }
             let (from, line_range) = parse_copy_source(parts[0], line_no)?;
@@ -469,8 +478,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                 line_range,
             });
             i += 1;
-        }
-        else if let Some((extract_star, rest)) = line
+        } else if let Some((extract_star, rest)) = line
             .strip_prefix("@@GET* ")
             .map(|r| (true, r))
             .or_else(|| line.strip_prefix("@@GET ").map(|r| (false, r)))
@@ -522,8 +530,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
                 shell,
                 cwd,
             });
-        }
-        else if let Some(rest) = line.strip_prefix("@@ZIP ") {
+        } else if let Some(rest) = line.strip_prefix("@@ZIP ") {
             let parts: Vec<&str> = rest.split("->").collect();
             if parts.len() != 2 {
                 return Err(ParseError {
@@ -550,8 +557,7 @@ pub fn parse_patch(raw_input: &str, block_lazy_placeholders: bool) -> Result<Pat
             let to = clean_path(parts[1], line_no)?;
             operations.push(PatchOp::Extract { from, to });
             i += 1;
-        }
-        else if line == "@@PACK" || line.starts_with("@@PACK ") {
+        } else if line == "@@PACK" || line.starts_with("@@PACK ") {
             let header_rest = line.strip_prefix("@@PACK").unwrap_or("").trim();
             let (mut include_tree, mut include_line_numbers, mut outline_only, mut items) =
                 parse_pack_header(header_rest, line_no)?;
@@ -665,11 +671,7 @@ fn next_non_empty_line<'a>(lines: &'a [&'a str], mut idx: usize) -> Option<(usiz
 
 /// Decides whether an @@END closes the current @@EDIT block or was an extra inner @@END between sub-blocks.
 /// When inner @@ENDs are used, also consumes a matching double outer @@END cleanly.
-fn should_close_edit_after_end(
-    lines: &[&str],
-    i: &mut usize,
-    used_inner_end: &mut bool,
-) -> bool {
+fn should_close_edit_after_end(lines: &[&str], i: &mut usize, used_inner_end: &mut bool) -> bool {
     if let Some((_, next_t)) = next_non_empty_line(lines, *i) {
         let next_norm = normalize_directive_case(next_t);
         if is_edit_sub_directive(&next_norm) {
@@ -921,7 +923,9 @@ fn parse_line_range(input: &str, line_no: usize) -> Result<(usize, usize), Parse
         if start == 0 || end < start {
             return Err(ParseError {
                 line: line_no,
-                message: format!("Invalid line range {start}-{end} (must be 1-based and start <= end)."),
+                message: format!(
+                    "Invalid line range {start}-{end} (must be 1-based and start <= end)."
+                ),
             });
         }
         Ok((start, end))
@@ -944,12 +948,21 @@ fn parse_line_range(input: &str, line_no: usize) -> Result<(usize, usize), Parse
 pub(crate) fn is_directive_content_keyword(after_at: &str) -> bool {
     matches!(
         after_at,
-        "END" | "FIND" | "WITH" | "AFTER" | "BEFORE" | "..." | "RUN" | "PACK" | "DEDUP" | "SORT"
+        "END"
+            | "FIND"
+            | "WITH"
+            | "AFTER"
+            | "BEFORE"
+            | "..."
+            | "RUN"
+            | "PACK"
+            | "DEDUP"
+            | "SORT"
             | "TRIM"
     ) || [
-        "NEW ", "EDIT ", "LINE ", "DEL ", "MOV ", "CPY ", "GET ", "GET* ", "RUN ", "RUN:",
-        "RUN(", "ZIP ", "UNZIP ", "PACK ", "DEDUP ", "SORT ", "TRIM ", "WRAP ", "WRAP:",
-        "FMT ", "CASE ", "SUB ", "SUB* ", "REGEX ", "REGEX* ", "FROM ",
+        "NEW ", "EDIT ", "LINE ", "DEL ", "MOV ", "CPY ", "GET ", "GET* ", "RUN ", "RUN:", "RUN(",
+        "ZIP ", "UNZIP ", "PACK ", "DEDUP ", "SORT ", "TRIM ", "WRAP ", "WRAP:", "FMT ", "CASE ",
+        "SUB ", "SUB* ", "REGEX ", "REGEX* ", "FROM ",
     ]
     .iter()
     .any(|prefix| after_at.starts_with(prefix))
@@ -1041,8 +1054,15 @@ fn parse_wrap_pair(rest: &str, line_no: usize) -> Result<(String, String), Parse
     Ok((prefix, suffix))
 }
 
-fn parse_copy_source(raw: &str, line_no: usize) -> Result<(String, Option<(usize, usize)>), ParseError> {
-    let trimmed = raw.trim().trim_matches('`').trim_matches('"').trim_matches('\'');
+fn parse_copy_source(
+    raw: &str,
+    line_no: usize,
+) -> Result<(String, Option<(usize, usize)>), ParseError> {
+    let trimmed = raw
+        .trim()
+        .trim_matches('`')
+        .trim_matches('"')
+        .trim_matches('\'');
     if let Some((path_part, range_part)) = trimmed.rsplit_once(':') {
         let looks_like_range = !range_part.is_empty()
             && range_part
@@ -1127,16 +1147,13 @@ fn parse_get_op(rest: &str, line_no: usize) -> Result<(String, String, bool), Pa
     let mut dst_raw = parts[1].trim();
     let mut extract = false;
     for suffix in ["(extract)", "[extract]", "(unzip)", "[unzip]"] {
-        if let Some(stripped) = dst_raw
-            .strip_suffix(suffix)
-            .or_else(|| {
-                if dst_raw.to_lowercase().ends_with(suffix) {
-                    Some(&dst_raw[..dst_raw.len() - suffix.len()])
-                } else {
-                    None
-                }
-            })
-        {
+        if let Some(stripped) = dst_raw.strip_suffix(suffix).or_else(|| {
+            if dst_raw.to_lowercase().ends_with(suffix) {
+                Some(&dst_raw[..dst_raw.len() - suffix.len()])
+            } else {
+                None
+            }
+        }) {
             dst_raw = stripped.trim();
             extract = true;
             break;
@@ -1208,7 +1225,11 @@ fn parse_run_header(
 }
 
 fn clean_path(raw: &str, line_no: usize) -> Result<String, ParseError> {
-    let p = raw.trim().trim_matches('`').trim_matches('"').trim_matches('\'');
+    let p = raw
+        .trim()
+        .trim_matches('`')
+        .trim_matches('"')
+        .trim_matches('\'');
     if p.is_empty() {
         return Err(ParseError {
             line: line_no,

@@ -39,11 +39,13 @@ pub fn split_document_by_exclusions(
     let remapped_targets: Vec<FixTargetSpec> = active_fix_targets
         .iter()
         .filter_map(|t| {
-            old_to_new_skipped.get(&t.op_idx).map(|&new_idx| FixTargetSpec {
-                op_idx: new_idx,
-                path: t.path.clone(),
-                failing_block_indices: t.failing_block_indices.clone(),
-            })
+            old_to_new_skipped
+                .get(&t.op_idx)
+                .map(|&new_idx| FixTargetSpec {
+                    op_idx: new_idx,
+                    path: t.path.clone(),
+                    failing_block_indices: t.failing_block_indices.clone(),
+                })
         })
         .collect();
 
@@ -332,10 +334,9 @@ fn edit_targets_overlap(a: &EditTarget, b: &EditTarget) -> bool {
         | (EditTarget::InsertAfter(x), EditTarget::InsertAfter(y)) => {
             normalize_anchor_text(x) == normalize_anchor_text(y)
         }
-        (
-            EditTarget::Find(FindPattern::Exact(x)),
-            EditTarget::Find(FindPattern::Exact(y)),
-        ) => normalize_anchor_text(x) == normalize_anchor_text(y),
+        (EditTarget::Find(FindPattern::Exact(x)), EditTarget::Find(FindPattern::Exact(y))) => {
+            normalize_anchor_text(x) == normalize_anchor_text(y)
+        }
         (
             EditTarget::Find(FindPattern::Range { start: s1, end: e1 }),
             EditTarget::Find(FindPattern::Range { start: s2, end: e2 }),
@@ -378,19 +379,47 @@ fn summarize_op_blocks(op: Option<&PatchOp>, failing_block_indices: &[usize]) ->
         };
         let desc = match &b.target {
             EditTarget::Find(FindPattern::Exact(s)) => {
-                let first: String = s.lines().next().unwrap_or("").trim().chars().take(36).collect();
+                let first: String = s
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(36)
+                    .collect();
                 format!("@@FIND `{first}`")
             }
             EditTarget::Find(FindPattern::Range { start, .. }) => {
-                let first: String = start.lines().next().unwrap_or("").trim().chars().take(36).collect();
+                let first: String = start
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(36)
+                    .collect();
                 format!("@@FIND `{first}` @@...")
             }
             EditTarget::InsertAfter(s) => {
-                let first: String = s.lines().next().unwrap_or("").trim().chars().take(36).collect();
+                let first: String = s
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(36)
+                    .collect();
                 format!("@@AFTER `{first}`")
             }
             EditTarget::InsertBefore(s) => {
-                let first: String = s.lines().next().unwrap_or("").trim().chars().take(36).collect();
+                let first: String = s
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(36)
+                    .collect();
                 format!("@@BEFORE `{first}`")
             }
             EditTarget::Sub { old, replace_all } => {
@@ -398,7 +427,10 @@ fn summarize_op_blocks(op: Option<&PatchOp>, failing_block_indices: &[usize]) ->
                 let short: String = old.chars().take(36).collect();
                 format!("{kw} `{short}`")
             }
-            EditTarget::Regex { pattern, replace_all } => {
+            EditTarget::Regex {
+                pattern,
+                replace_all,
+            } => {
                 let kw = if *replace_all { "@@REGEX*" } else { "@@REGEX" };
                 let short: String = pattern.chars().take(36).collect();
                 format!("{kw} `{short}`")
@@ -477,7 +509,10 @@ pub fn build_multi_error_context_for_fix(
             "--- ERROR {}/{total_failed}: `{rel_path}` ---\n",
             idx + 1
         ));
-        if let Some(non_edit) = op.as_ref().and_then(|o| format_non_edit_op_error(o, err_msg)) {
+        if let Some(non_edit) = op
+            .as_ref()
+            .and_then(|o| format_non_edit_op_error(o, err_msg))
+        {
             if !op_is_blocked_by_settings(err_msg) {
                 actionable_count += 1;
             }

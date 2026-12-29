@@ -238,25 +238,37 @@ pub fn fluent_card(p: &FluentPalette) -> Frame {
 }
 
 pub fn primary_button(text: &str, p: &FluentPalette) -> egui::Button<'static> {
-    egui::Button::new(egui::RichText::new(text.to_string()).color(p.accent_text).strong())
-        .fill(p.accent)
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(6))
+    egui::Button::new(
+        egui::RichText::new(text.to_string())
+            .color(p.accent_text)
+            .strong(),
+    )
+    .fill(p.accent)
+    .stroke(Stroke::NONE)
+    .corner_radius(CornerRadius::same(6))
 }
 
 /// Shared semantic danger action button (Stop / Cancel / Delete / Reset).
 pub fn danger_button(text: &str, p: &FluentPalette) -> egui::Button<'static> {
-    egui::Button::new(egui::RichText::new(text.to_string()).color(p.danger).strong())
-        .fill(p.danger_bg)
-        .stroke(Stroke::new(1.0_f32, p.danger))
-        .corner_radius(CornerRadius::same(6))
+    egui::Button::new(
+        egui::RichText::new(text.to_string())
+            .color(p.danger)
+            .strong(),
+    )
+    .fill(p.danger_bg)
+    .stroke(Stroke::new(1.0_f32, p.danger))
+    .corner_radius(CornerRadius::same(6))
 }
 
 /// Shared selectable pill/tab button used across History and filter bars.
 pub fn pill_button(text: &str, active: bool, p: &FluentPalette) -> egui::Button<'static> {
     egui::Button::new(
         egui::RichText::new(text.to_string())
-            .color(if active { p.accent_text } else { p.text_primary })
+            .color(if active {
+                p.accent_text
+            } else {
+                p.text_primary
+            })
             .strong()
             .size(12.5),
     )
@@ -368,10 +380,14 @@ pub fn action_chip(
             p.text_secondary
         };
         let x_st = Stroke::new(1.4_f32, x_col);
-        ui.painter()
-            .line_segment([egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)], x_st);
-        ui.painter()
-            .line_segment([egui::pos2(c.x + r, c.y - r), egui::pos2(c.x - r, c.y + r)], x_st);
+        ui.painter().line_segment(
+            [egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)],
+            x_st,
+        );
+        ui.painter().line_segment(
+            [egui::pos2(c.x + r, c.y - r), egui::pos2(c.x - r, c.y + r)],
+            x_st,
+        );
     }
 
     let resp = if rm_hovered {
@@ -599,12 +615,12 @@ fn render_banner_button(ui: &mut egui::Ui, act: &BannerAction<'_>, p: &FluentPal
     let btn = match act.style {
         BannerActionStyle::Normal => egui::Button::new(act.label),
         BannerActionStyle::Primary => primary_button(act.label, p),
-        BannerActionStyle::Danger => egui::Button::new(
-            egui::RichText::new(act.label).color(p.danger).strong(),
-        )
-        .fill(p.danger_bg)
-        .stroke(Stroke::new(1.0_f32, p.danger))
-        .corner_radius(CornerRadius::same(6)),
+        BannerActionStyle::Danger => {
+            egui::Button::new(egui::RichText::new(act.label).color(p.danger).strong())
+                .fill(p.danger_bg)
+                .stroke(Stroke::new(1.0_f32, p.danger))
+                .corner_radius(CornerRadius::same(6))
+        }
     };
     let resp = ui.add(btn);
     if let Some(tip) = act.tooltip {
@@ -840,11 +856,7 @@ pub fn setting_u64_slider_row(
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     if !unit.is_empty() {
-                        ui.label(
-                            egui::RichText::new(unit)
-                                .color(p.text_secondary)
-                                .size(11.5),
-                        );
+                        ui.label(egui::RichText::new(unit).color(p.text_secondary).size(11.5));
                     }
                 },
             );
@@ -864,8 +876,7 @@ pub fn setting_u64_slider_row(
             );
 
             let ctx_changed = attach_text_context_menu(&resp, &mut buf, true);
-            let enter_pressed =
-                resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let enter_pressed = resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
 
             if resp.lost_focus() || enter_pressed || ctx_changed {
                 if let Ok(parsed) = buf.trim().parse::<u64>() {
@@ -1044,11 +1055,17 @@ pub fn fluent_tristate_checkbox(
                     let mark_stroke = Stroke::new(2.0_f32, p.accent_text);
                     if state == CheckState::Checked {
                         ui.painter().line_segment(
-                            [egui::pos2(c.x - 4.2, c.y + 0.3), egui::pos2(c.x - 1.1, c.y + 3.4)],
+                            [
+                                egui::pos2(c.x - 4.2, c.y + 0.3),
+                                egui::pos2(c.x - 1.1, c.y + 3.4),
+                            ],
                             mark_stroke,
                         );
                         ui.painter().line_segment(
-                            [egui::pos2(c.x - 1.1, c.y + 3.4), egui::pos2(c.x + 4.4, c.y - 3.1)],
+                            [
+                                egui::pos2(c.x - 1.1, c.y + 3.4),
+                                egui::pos2(c.x + 4.4, c.y - 3.1),
+                            ],
                             mark_stroke,
                         );
                     } else {
@@ -1131,11 +1148,17 @@ pub fn fluent_checkbox(
             let c = box_rect.center();
             let check_stroke = Stroke::new(2.0_f32, p.accent_text);
             ui.painter().line_segment(
-                [egui::pos2(c.x - 4.2, c.y + 0.3), egui::pos2(c.x - 1.1, c.y + 3.4)],
+                [
+                    egui::pos2(c.x - 4.2, c.y + 0.3),
+                    egui::pos2(c.x - 1.1, c.y + 3.4),
+                ],
                 check_stroke,
             );
             ui.painter().line_segment(
-                [egui::pos2(c.x - 1.1, c.y + 3.4), egui::pos2(c.x + 4.4, c.y - 3.1)],
+                [
+                    egui::pos2(c.x - 1.1, c.y + 3.4),
+                    egui::pos2(c.x + 4.4, c.y - 3.1),
+                ],
                 check_stroke,
             );
         } else {
@@ -1177,10 +1200,14 @@ pub fn icon_clear_button(ui: &mut egui::Ui, p: &FluentPalette) -> bool {
             p.text_secondary
         };
         let stroke = Stroke::new(1.5_f32, col);
-        ui.painter()
-            .line_segment([egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)], stroke);
-        ui.painter()
-            .line_segment([egui::pos2(c.x + r, c.y - r), egui::pos2(c.x - r, c.y + r)], stroke);
+        ui.painter().line_segment(
+            [egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)],
+            stroke,
+        );
+        ui.painter().line_segment(
+            [egui::pos2(c.x + r, c.y - r), egui::pos2(c.x - r, c.y + r)],
+            stroke,
+        );
     }
     resp.on_hover_text("Clear search").clicked()
 }
@@ -1203,8 +1230,7 @@ pub fn icon_ignore_button(ui: &mut egui::Ui, tooltip: &str, p: &FluentPalette) -
             p.text_secondary.gamma_multiply(0.7)
         };
         let r = 4.8;
-        ui.painter()
-            .circle_stroke(c, r, Stroke::new(1.3_f32, col));
+        ui.painter().circle_stroke(c, r, Stroke::new(1.3_f32, col));
         let d = r * 0.68;
         ui.painter().line_segment(
             [egui::pos2(c.x - d, c.y + d), egui::pos2(c.x + d, c.y - d)],
@@ -1261,11 +1287,7 @@ pub fn read_preserved_selection(
 }
 
 /// Keeps a preserved selection visibly highlighted inside a TextEdit while its context menu is open.
-pub fn restore_text_selection_focus(
-    ui: &mut egui::Ui,
-    id: egui::Id,
-    range: (usize, usize),
-) {
+pub fn restore_text_selection_focus(ui: &mut egui::Ui, id: egui::Id, range: (usize, usize)) {
     let mut st = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
     st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
         egui::text::CCursor::new(range.0),
@@ -1288,11 +1310,7 @@ pub fn select_all_in_text_edit(ui: &mut egui::Ui, id: egui::Id, text_char_len: u
 
 /// Attaches a standard Windows-style right-click menu (Cut, Copy, Paste, Select All, Clear) to any TextEdit.
 /// Returns `true` if `text` was modified by Cut, Paste, or Clear.
-pub fn attach_text_context_menu(
-    resp: &egui::Response,
-    text: &mut String,
-    editable: bool,
-) -> bool {
+pub fn attach_text_context_menu(resp: &egui::Response, text: &mut String, editable: bool) -> bool {
     let mut modified = false;
     let total_chars = text.chars().count();
     let preserved_sel = read_preserved_selection(&resp.ctx, resp, total_chars);

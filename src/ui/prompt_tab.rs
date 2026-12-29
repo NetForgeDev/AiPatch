@@ -382,10 +382,7 @@ impl AiPatchApp {
                                             .strong()
                                             .size(13.0)
                                     } else if trimmed.starts_with('<') && trimmed.ends_with('>') {
-                                        RichText::new(line)
-                                            .monospace()
-                                            .color(p.success)
-                                            .size(12.5)
+                                        RichText::new(line).monospace().color(p.success).size(12.5)
                                     } else if trimmed.starts_with('(')
                                         || trimmed.starts_with("1.")
                                         || trimmed.starts_with("2.")

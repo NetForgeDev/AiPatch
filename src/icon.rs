@@ -124,7 +124,12 @@ fn sample_icon(u: f32, v: f32) -> (f32, f32, f32, f32) {
         b = lerp(b, sb, star_alpha);
     }
 
-    (r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), mask)
+    (
+        r.clamp(0.0, 1.0),
+        g.clamp(0.0, 1.0),
+        b.clamp(0.0, 1.0),
+        mask,
+    )
 }
 
 fn sd_rounded_box(px: f32, py: f32, bx: f32, by: f32, r: f32) -> f32 {

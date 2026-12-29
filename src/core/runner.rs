@@ -242,11 +242,7 @@ where
     })
 }
 
-fn pump_stream<R: std::io::Read>(
-    stream: R,
-    is_stderr: bool,
-    tx: mpsc::Sender<CommandOutputChunk>,
-) {
+fn pump_stream<R: std::io::Read>(stream: R, is_stderr: bool, tx: mpsc::Sender<CommandOutputChunk>) {
     let mut reader = BufReader::new(stream);
     let mut buf = Vec::new();
     loop {
@@ -273,16 +269,23 @@ fn build_shell_command(command: &str, shell: CommandShell, default_shell: ShellK
 
     let mut cmd = if use_cmd {
         let mut c = Command::new("cmd.exe");
-        let joined = command.replace("\r\n", "\n").lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" && ");
+        let joined = command
+            .replace("\r\n", "\n")
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" && ");
         c.args(["/D", "/C", &format!("chcp 65001 >nul & {joined}")]);
         c
     } else {
         let mut c = Command::new("powershell.exe");
+        let effective = rewrite_ps_and_chain(command);
         let wrapped = format!(
             "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
              $OutputEncoding = [System.Text.Encoding]::UTF8; \
              $ErrorActionPreference = 'Continue'; \
-             {command}"
+             {effective}"
         );
         c.args([
             "-NoProfile",
@@ -373,7 +376,8 @@ pub fn run_command_as_admin(
             ("cmd.exe", format!("/K cd /d \"{safe_cwd}\" & {joined}"))
         } else {
             let safe_cwd = cwd_str.replace('\'', "''");
-            let script = format!("Set-Location -LiteralPath '{safe_cwd}'; {trimmed}");
+            let effective = rewrite_ps_and_chain(trimmed);
+            let script = format!("Set-Location -LiteralPath '{safe_cwd}'; {effective}");
             let encoded = encode_utf16le_base64(&script);
             (
                 "powershell.exe",
@@ -435,10 +439,134 @@ fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Splits top-level `&&` command chains while ignoring `&&` inside quotes, parentheses, or braces.
+/// Returns a single-element vector when no safe split applies (e.g. `||` chains or block scripts).
+pub fn split_top_level_and_chains(input: &str) -> Vec<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || !trimmed.contains("&&") {
+        return if trimmed.is_empty() {
+            Vec::new()
+        } else {
+            vec![trimmed.to_string()]
+        };
+    }
+
+    let b = trimmed.as_bytes();
+    let mut i = 0usize;
+    let mut start = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut paren: usize = 0;
+    let mut brace: usize = 0;
+    let mut parts = Vec::new();
+
+    while i < b.len() {
+        let c = b[i];
+        if in_single {
+            if c == b'\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if (c == b'\\' || c == b'`') && i + 1 < b.len() {
+                i += 2;
+                continue;
+            }
+            if c == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+
+        match c {
+            b'\'' => in_single = true,
+            b'"' => in_double = true,
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            b'|' if paren == 0 && brace == 0 && b.get(i + 1) == Some(&b'|') => {
+                // Preserve mixed `||` / `&&` precedence untouched.
+                return vec![trimmed.to_string()];
+            }
+            b'&' if paren == 0
+                && brace == 0
+                && b.get(i + 1) == Some(&b'&')
+                && b.get(i + 2) != Some(&b'&') =>
+            {
+                let seg = trimmed[start..i].trim();
+                if seg.is_empty() {
+                    return vec![trimmed.to_string()];
+                }
+                parts.push(seg.to_string());
+                i += 2;
+                start = i;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    if in_single || in_double || paren > 0 || brace > 0 || parts.is_empty() {
+        return vec![trimmed.to_string()];
+    }
+    let tail = trimmed[start..].trim();
+    if tail.is_empty() {
+        return vec![trimmed.to_string()];
+    }
+    parts.push(tail.to_string());
+    parts
+}
+
+/// Translates `a && b` into PowerShell 5.1-compatible sequential execution preserving exit codes.
+#[cfg(any(windows, test))]
+fn rewrite_ps_and_chain(command: &str) -> String {
+    let single_line_collapsed = collapse_and_line_continuations(command);
+    let parts = split_top_level_and_chains(&single_line_collapsed);
+    if parts.len() <= 1 {
+        return command.to_string();
+    }
+    let mut out = String::from("$_ok = $true");
+    for (idx, part) in parts.iter().enumerate() {
+        if idx == 0 {
+            out.push_str(&format!(
+                "; $global:LASTEXITCODE = 0; {part}; \
+                 if (-not $? -or ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0)) {{ $_ok = $false }}"
+            ));
+        } else {
+            out.push_str(&format!(
+                "; if ($_ok) {{ $global:LASTEXITCODE = 0; {part}; \
+                 if (-not $? -or ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0)) {{ $_ok = $false }} }}"
+            ));
+        }
+    }
+    out.push_str("; if (-not $_ok) { if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE } else { exit 1 } }");
+    out
+}
+
+#[cfg(any(windows, test))]
+fn collapse_and_line_continuations(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for line in input.replace("\r\n", "\n").lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        out.push_str(t);
+    }
+    out
+}
+
 #[cfg(any(windows, test))]
 fn encode_utf16le_base64(input: &str) -> String {
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut bytes = Vec::with_capacity(input.len() * 2);
     for unit in input.encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
@@ -481,6 +609,32 @@ extern "system" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_and_chains_safely_respecting_quotes_and_or() {
+        assert_eq!(
+            split_top_level_and_chains(
+                "cargo fmt --all && cargo test --locked --all-targets && cargo clippy --all-targets -- -D warnings"
+            ),
+            vec![
+                "cargo fmt --all",
+                "cargo test --locked --all-targets",
+                "cargo clippy --all-targets -- -D warnings",
+            ]
+        );
+        assert_eq!(
+            split_top_level_and_chains("git commit -m \"a && b\" && git push"),
+            vec!["git commit -m \"a && b\"", "git push"]
+        );
+        assert_eq!(
+            split_top_level_and_chains("cmd1 || cmd2 && cmd3"),
+            vec!["cmd1 || cmd2 && cmd3"]
+        );
+        let ps = rewrite_ps_and_chain("cargo fmt && cargo test");
+        assert!(ps.contains("$_ok = $true"));
+        assert!(ps.contains("cargo fmt"));
+        assert!(ps.contains("cargo test"));
+    }
 
     #[test]
     fn encodes_utf16le_base64_for_powershell() {

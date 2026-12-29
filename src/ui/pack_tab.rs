@@ -39,7 +39,11 @@ impl AiPatchApp {
             |ui| {
                 if is_scanning {
                     ui.spinner();
-                    ui.label(RichText::new("Scanning...").color(p.text_secondary).size(12.0));
+                    ui.label(
+                        RichText::new("Scanning...")
+                            .color(p.text_secondary)
+                            .size(12.0),
+                    );
                 }
             },
             |_| {},
@@ -222,64 +226,78 @@ impl AiPatchApp {
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new("Presets:")
-                                .strong()
-                                .color(p.accent)
-                                .size(12.0),
-                        );
-                        if self.config.pack_presets.is_empty() {
-                            ui.label(
-                                RichText::new("Select files below and save a reusable preset.")
-                                    .size(11.5)
-                                    .color(p.text_secondary),
-                            );
-                        } else {
-                            for (idx, preset) in self.config.pack_presets.iter().enumerate() {
-                                ui.push_id(("pack_preset", idx), |ui| {
-                                    let lbl = format!("{} ({})", preset.name, preset.files.len());
-                                    let rm_tip = format!("Delete preset '{}'", preset.name);
-                                    match theme::action_chip(
-                                        ui,
-                                        &lbl,
-                                        "Select these files",
-                                        &rm_tip,
-                                        p,
-                                    ) {
-                                        theme::ChipAction::Clicked => load_preset_idx = Some(idx),
-                                        theme::ChipAction::Removed => remove_preset_idx = Some(idx),
-                                        theme::ChipAction::None => {}
+                                ui.label(
+                                    RichText::new("Presets:")
+                                        .strong()
+                                        .color(p.accent)
+                                        .size(12.0),
+                                );
+                                if self.config.pack_presets.is_empty() {
+                                    ui.label(
+                                        RichText::new(
+                                            "Select files below and save a reusable preset.",
+                                        )
+                                        .size(11.5)
+                                        .color(p.text_secondary),
+                                    );
+                                } else {
+                                    for (idx, preset) in self.config.pack_presets.iter().enumerate()
+                                    {
+                                        ui.push_id(("pack_preset", idx), |ui| {
+                                            let lbl =
+                                                format!("{} ({})", preset.name, preset.files.len());
+                                            let rm_tip = format!("Delete preset '{}'", preset.name);
+                                            match theme::action_chip(
+                                                ui,
+                                                &lbl,
+                                                "Select these files",
+                                                &rm_tip,
+                                                p,
+                                            ) {
+                                                theme::ChipAction::Clicked => {
+                                                    load_preset_idx = Some(idx)
+                                                }
+                                                theme::ChipAction::Removed => {
+                                                    remove_preset_idx = Some(idx)
+                                                }
+                                                theme::ChipAction::None => {}
+                                            }
+                                        });
                                     }
-                                });
-                            }
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let can_save =
-                                !cur_selected.is_empty() && !self.new_preset_name.trim().is_empty();
-                            if ui
-                                .add_enabled(can_save, egui::Button::new("+ Save Preset"))
-                                .clicked()
-                            {
-                                save_preset_req = true;
-                            }
-                            let p_resp = ui.add(
-                                egui::TextEdit::singleline(&mut self.new_preset_name)
-                                    .hint_text("Preset name...")
-                                    .margin(Margin::symmetric(6, 3))
-                                    .desired_width(135.0),
-                            );
-                            theme::attach_text_context_menu(
-                                &p_resp,
-                                &mut self.new_preset_name,
-                                true,
-                            );
-                            if can_save
-                                && p_resp.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            {
-                                save_preset_req = true;
-                            }
-                        });
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let can_save = !cur_selected.is_empty()
+                                            && !self.new_preset_name.trim().is_empty();
+                                        if ui
+                                            .add_enabled(
+                                                can_save,
+                                                egui::Button::new("+ Save Preset"),
+                                            )
+                                            .clicked()
+                                        {
+                                            save_preset_req = true;
+                                        }
+                                        let p_resp = ui.add(
+                                            egui::TextEdit::singleline(&mut self.new_preset_name)
+                                                .hint_text("Preset name...")
+                                                .margin(Margin::symmetric(6, 3))
+                                                .desired_width(135.0),
+                                        );
+                                        theme::attach_text_context_menu(
+                                            &p_resp,
+                                            &mut self.new_preset_name,
+                                            true,
+                                        );
+                                        if can_save
+                                            && p_resp.lost_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                        {
+                                            save_preset_req = true;
+                                        }
+                                    },
+                                );
                             });
                         });
                 });
@@ -333,7 +351,10 @@ impl AiPatchApp {
                     );
                 } else {
                     self.notify(
-                        format!("Loaded preset '{}': selected {matched} file(s).", preset.name),
+                        format!(
+                            "Loaded preset '{}': selected {matched} file(s).",
+                            preset.name
+                        ),
                         false,
                     );
                 }
@@ -371,7 +392,11 @@ impl AiPatchApp {
                                     .margin(Margin::symmetric(6, 3))
                                     .desired_width(160.0),
                             );
-                            theme::attach_text_context_menu(&resp, &mut self.new_ignore_folder, true);
+                            theme::attach_text_context_menu(
+                                &resp,
+                                &mut self.new_ignore_folder,
+                                true,
+                            );
                             let enter =
                                 resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             if (add_clicked || enter) && !self.new_ignore_folder.trim().is_empty() {
@@ -510,11 +535,7 @@ impl AiPatchApp {
                             } else {
                                 "Global"
                             };
-                            ui.label(
-                                RichText::new(scope_txt)
-                                    .size(11.0)
-                                    .color(p.text_secondary),
-                            );
+                            ui.label(RichText::new(scope_txt).size(11.0).color(p.text_secondary));
                         });
                     });
                 });
@@ -873,7 +894,9 @@ impl AiPatchApp {
                 .iter()
                 .any(|x| x.eq_ignore_ascii_case(&file_name))
             {
-                self.config.pack_ignore_file_patterns.push(file_name.clone());
+                self.config
+                    .pack_ignore_file_patterns
+                    .push(file_name.clone());
                 self.sync_ignore_texts();
                 self.save_config();
                 self.spawn_scan_project_files(ctx.clone());

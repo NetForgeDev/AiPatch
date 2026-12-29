@@ -11,7 +11,11 @@ impl AiPatchApp {
         ctx: &egui::Context,
         p: &FluentPalette,
     ) {
-        ui.label(RichText::new("About & Software Updates").size(20.0).strong());
+        ui.label(
+            RichText::new("About & Software Updates")
+                .size(20.0)
+                .strong(),
+        );
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Frame::new()
@@ -408,7 +412,10 @@ fn render_markdown_notes(ui: &mut egui::Ui, markdown: &str, p: &FluentPalette) {
                     .size(15.5)
                     .color(p.text_primary),
             );
-        } else if let Some(item) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+        } else if let Some(item) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
             render_inline_markdown_line(ui, &format!("•  {item}"), p);
         } else {
             render_inline_markdown_line(ui, trimmed, p);

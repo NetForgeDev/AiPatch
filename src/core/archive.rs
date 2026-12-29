@@ -163,10 +163,9 @@ where
     P: FnMut(usize, Option<usize>),
     PW: FnMut(&str, Option<&str>) -> Option<String>,
 {
-    let file = File::open(archive_path)
-        .map_err(|e| format!("Cannot open ZIP archive: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| format!("Invalid ZIP archive: {e}"))?;
+    let file = File::open(archive_path).map_err(|e| format!("Cannot open ZIP archive: {e}"))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("Invalid ZIP archive: {e}"))?;
 
     let entry_count = archive.len();
     if entry_count > MAX_ARCHIVE_ENTRIES {
@@ -253,8 +252,7 @@ where
         on_before_extract_paths(&planned_rel_paths)?;
     }
 
-    fs::create_dir_all(abs_dest)
-        .map_err(|e| format!("Failed creating extraction folder: {e}"))?;
+    fs::create_dir_all(abs_dest).map_err(|e| format!("Failed creating extraction folder: {e}"))?;
 
     // Pass 2: Extract entries safely with Zip Bomb protection
     let mut total_written: u64 = 0;
@@ -305,7 +303,12 @@ where
 
         let mut out_f = File::create(&out_path)
             .map_err(|e| format!("Failed writing extracted file '{full_rel}': {e}"))?;
-        copy_bounded(&mut entry, &mut out_f, &mut total_written, max_extract_bytes)?;
+        copy_bounded(
+            &mut entry,
+            &mut out_f,
+            &mut total_written,
+            max_extract_bytes,
+        )?;
 
         files_done += 1;
         if files_done.is_multiple_of(10) || files_done == planned_rel_paths.len() {
@@ -334,8 +337,8 @@ where
     P: FnMut(usize, Option<usize>),
 {
     let planned_rel_paths = {
-        let file = File::open(archive_path)
-            .map_err(|e| format!("Cannot open tar.gz archive: {e}"))?;
+        let file =
+            File::open(archive_path).map_err(|e| format!("Cannot open tar.gz archive: {e}"))?;
         let dec = GzDecoder::new(file);
         let mut tar = tar::Archive::new(dec);
         let mut rels = Vec::new();
@@ -368,11 +371,10 @@ where
         on_before_extract_paths(&planned_rel_paths)?;
     }
 
-    fs::create_dir_all(abs_dest)
-        .map_err(|e| format!("Failed creating extraction folder: {e}"))?;
+    fs::create_dir_all(abs_dest).map_err(|e| format!("Failed creating extraction folder: {e}"))?;
 
-    let file = File::open(archive_path)
-        .map_err(|e| format!("Cannot re-open tar.gz archive: {e}"))?;
+    let file =
+        File::open(archive_path).map_err(|e| format!("Cannot re-open tar.gz archive: {e}"))?;
     let dec = GzDecoder::new(file);
     let mut tar = tar::Archive::new(dec);
 
@@ -415,7 +417,12 @@ where
             }
             let mut out_f = File::create(&out_path)
                 .map_err(|e| format!("Failed writing extracted file '{full_rel}': {e}"))?;
-            copy_bounded(&mut entry, &mut out_f, &mut total_written, max_extract_bytes)?;
+            copy_bounded(
+                &mut entry,
+                &mut out_f,
+                &mut total_written,
+                max_extract_bytes,
+            )?;
 
             files_done += 1;
             if files_done.is_multiple_of(10) || files_done == planned_rel_paths.len() {
@@ -446,11 +453,8 @@ pub fn compress_to_archive(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    let temp_path = dst_abs.with_file_name(format!(
-        ".aipatch_zip_{}_{}.tmp",
-        std::process::id(),
-        stamp
-    ));
+    let temp_path =
+        dst_abs.with_file_name(format!(".aipatch_zip_{}_{}.tmp", std::process::id(), stamp));
 
     let mut files_to_pack: Vec<(PathBuf, String)> = Vec::new();
     let skip_dst_key = crate::config::normalize_project_key(dst_abs);
@@ -545,8 +549,8 @@ fn collect_files_for_archive(
 }
 
 fn write_zip_file(temp_path: &Path, files: &[(PathBuf, String)]) -> Result<(), String> {
-    let out_f = File::create(temp_path)
-        .map_err(|e| format!("Cannot create temporary ZIP file: {e}"))?;
+    let out_f =
+        File::create(temp_path).map_err(|e| format!("Cannot create temporary ZIP file: {e}"))?;
     let mut zw = zip::ZipWriter::new(out_f);
     let opts = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
@@ -564,8 +568,8 @@ fn write_zip_file(temp_path: &Path, files: &[(PathBuf, String)]) -> Result<(), S
 }
 
 fn write_targz_file(temp_path: &Path, files: &[(PathBuf, String)]) -> Result<(), String> {
-    let out_f = File::create(temp_path)
-        .map_err(|e| format!("Cannot create temporary tar.gz file: {e}"))?;
+    let out_f =
+        File::create(temp_path).map_err(|e| format!("Cannot create temporary tar.gz file: {e}"))?;
     let enc = GzEncoder::new(out_f, Compression::default());
     let mut builder = tar::Builder::new(enc);
 
@@ -626,7 +630,10 @@ mod tests {
 
     #[test]
     fn blocks_zip_slip_paths() {
-        assert_eq!(sanitize_archive_entry_path("sub/file.txt").unwrap(), "sub/file.txt");
+        assert_eq!(
+            sanitize_archive_entry_path("sub/file.txt").unwrap(),
+            "sub/file.txt"
+        );
         assert!(sanitize_archive_entry_path("../../evil.txt").is_err());
         assert!(sanitize_archive_entry_path("/etc/passwd").is_err());
         assert!(sanitize_archive_entry_path("C:\\evil.exe").is_err());
@@ -667,7 +674,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(count, 2);
-        assert_eq!(fs::read_to_string(unzip_dest.join("sub/b.txt")).unwrap(), "beta");
+        assert_eq!(
+            fs::read_to_string(unzip_dest.join("sub/b.txt")).unwrap(),
+            "beta"
+        );
 
         // tar.gz roundtrip
         let tgz_out = proj.join("bundle.tar.gz");
@@ -691,7 +701,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(count2, 2);
-        assert_eq!(fs::read_to_string(untgz_dest.join("a.txt")).unwrap(), "alpha");
+        assert_eq!(
+            fs::read_to_string(untgz_dest.join("a.txt")).unwrap(),
+            "alpha"
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

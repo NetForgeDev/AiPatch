@@ -1,6 +1,4 @@
-use crate::config::{
-    AccentPreset, AppConfig, ProxyMode, ProxyScheme, ShellKind, StorageLocation,
-};
+use crate::config::{AccentPreset, AppConfig, ProxyMode, ProxyScheme, ShellKind, StorageLocation};
 use crate::core::net;
 use crate::ui::app::AiPatchApp;
 use crate::ui::theme::{self, FluentPalette};

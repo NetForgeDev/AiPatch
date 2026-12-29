@@ -37,8 +37,8 @@ fn apply_ureq_proxy(
         ProxyMode::System => Ok(builder.proxy(ureq::Proxy::try_from_env())),
         ProxyMode::Custom => {
             let url = build_custom_proxy_url(proxy)?;
-            let parsed = ureq::Proxy::new(&url)
-                .map_err(|e| format!("Invalid proxy configuration: {e}"))?;
+            let parsed =
+                ureq::Proxy::new(&url).map_err(|e| format!("Invalid proxy configuration: {e}"))?;
             Ok(builder.proxy(Some(parsed)))
         }
     }
@@ -64,7 +64,11 @@ pub fn proxy_display_url(proxy: &ProxyConfig) -> String {
                 return format!("{scheme}://<unset>:{}", proxy.port);
             }
             if !proxy.username.trim().is_empty() {
-                format!("{scheme}://{}:***@{host}:{}", proxy.username.trim(), proxy.port)
+                format!(
+                    "{scheme}://{}:***@{host}:{}",
+                    proxy.username.trim(),
+                    proxy.port
+                )
             } else {
                 format!("{scheme}://{host}:{}", proxy.port)
             }
@@ -194,7 +198,10 @@ mod tests {
         };
 
         let url = proxy_url_for_tools(&cfg).unwrap().unwrap();
-        assert_eq!(url, "socks5h://my%20user:p%40ss%3Aw%2Frd%251@127.0.0.1:10808");
+        assert_eq!(
+            url,
+            "socks5h://my%20user:p%40ss%3Aw%2Frd%251@127.0.0.1:10808"
+        );
 
         let display = proxy_display_url(&cfg);
         assert!(display.contains("my user:***@127.0.0.1:10808"));

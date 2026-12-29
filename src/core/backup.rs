@@ -1,7 +1,7 @@
 use crate::config::AppConfig;
+use crate::core::ResultCtx;
 use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
-use crate::core::ResultCtx;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -347,8 +347,7 @@ pub fn ensure_snapshot_details(record: &mut BackupRecord) -> Result<(), String> 
     // Legacy fallback for snapshots created before v2.6.1 where details lived inside `manifest.json`.
     let manifest_path = record.dir.join("manifest.json");
     let raw = fs::read_to_string(&manifest_path).ctx("Failed to read backup manifest")?;
-    let full: BackupManifest =
-        serde_json::from_str(&raw).ctx("Failed to parse backup manifest")?;
+    let full: BackupManifest = serde_json::from_str(&raw).ctx("Failed to parse backup manifest")?;
     record.manifest.raw_patch = full.raw_patch;
     record.manifest.operations = full.operations;
     record.manifest.details_loaded = true;
@@ -479,9 +478,8 @@ pub fn restore_snapshot(record: &BackupRecord) -> Result<usize, String> {
         match &entry.kind {
             BackupEntryKind::DidNotExist => {
                 if target.is_file() {
-                    fs::remove_file(&target).map_err(|e| {
-                        format!("Failed to remove '{}': {e}", entry.relative_path)
-                    })?;
+                    fs::remove_file(&target)
+                        .map_err(|e| format!("Failed to remove '{}': {e}", entry.relative_path))?;
                     restored_count += 1;
                 } else if target.is_dir() {
                     fs::remove_dir_all(&target).map_err(|e| {
@@ -561,8 +559,12 @@ pub fn refresh_snapshot_files(record: &mut BackupRecord) -> Result<(), String> {
             });
         } else if abs.is_file() {
             let stored_name = format!("f_{idx}.bak");
-            fs::copy(&abs, files_dir.join(&stored_name))
-                .map_err(|e| format!("Failed to refresh backup for '{}': {e}", entry.relative_path))?;
+            fs::copy(&abs, files_dir.join(&stored_name)).map_err(|e| {
+                format!(
+                    "Failed to refresh backup for '{}': {e}",
+                    entry.relative_path
+                )
+            })?;
             new_entries.push(BackupEntry {
                 relative_path: entry.relative_path.clone(),
                 kind: BackupEntryKind::OriginalFile { stored_name },

@@ -1,8 +1,8 @@
 pub mod applier;
-pub mod archive;
-pub mod backup;
 pub mod applier_fix;
 pub mod applier_match;
+pub mod archive;
+pub mod backup;
 pub mod diff;
 pub mod downloader;
 pub mod git;

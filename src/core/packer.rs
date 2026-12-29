@@ -6,13 +6,11 @@ use std::path::Path;
 const MAX_SCANNED_FILES: usize = 5_000;
 
 const KNOWN_BINARY_EXTS: &[&str] = &[
-    "exe", "dll", "pdb", "lib", "a", "so", "dylib", "o", "obj", "rlib", "rmeta", "d",
-    "png", "jpg", "jpeg", "gif", "bmp", "ico", "webp", "svgz", "psd",
-    "mp3", "wav", "ogg", "flac", "mp4", "avi", "mkv", "mov", "webm",
-    "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst",
-    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
-    "ttf", "otf", "woff", "woff2", "eot",
-    "pyc", "pyo", "class", "jar", "wasm", "bin", "dat", "db", "sqlite", "sqlite3",
+    "exe", "dll", "pdb", "lib", "a", "so", "dylib", "o", "obj", "rlib", "rmeta", "d", "png", "jpg",
+    "jpeg", "gif", "bmp", "ico", "webp", "svgz", "psd", "mp3", "wav", "ogg", "flac", "mp4", "avi",
+    "mkv", "mov", "webm", "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "zst", "pdf", "doc",
+    "docx", "xls", "xlsx", "ppt", "pptx", "ttf", "otf", "woff", "woff2", "eot", "pyc", "pyo",
+    "class", "jar", "wasm", "bin", "dat", "db", "sqlite", "sqlite3",
 ];
 
 #[derive(Debug, Clone)]
@@ -130,11 +128,9 @@ pub fn matches_pack_filter(rel_path: &str, raw_filter: &str) -> bool {
         return true;
     }
 
-    positive_clauses.iter().any(|terms| {
-        terms
-            .iter()
-            .all(|term| match_single_term(&path_lc, term))
-    })
+    positive_clauses
+        .iter()
+        .any(|terms| terms.iter().all(|term| match_single_term(&path_lc, term)))
 }
 
 fn match_single_term(path_lc: &str, term: &str) -> bool {
@@ -202,13 +198,7 @@ pub fn build_project_tree(root: &Path, cfg: &AppConfig) -> String {
     out
 }
 
-fn append_tree_dir(
-    dir: &Path,
-    prefix: &str,
-    cfg: &AppConfig,
-    out: &mut String,
-    count: &mut usize,
-) {
+fn append_tree_dir(dir: &Path, prefix: &str, cfg: &AppConfig, out: &mut String, count: &mut usize) {
     if *count >= MAX_SCANNED_FILES {
         return;
     }
@@ -363,17 +353,56 @@ pub fn extract_file_outline(content: &str, rel_path: &str) -> String {
             indent == 0 && !t.starts_with('-') && t.contains(':')
         } else {
             const COMMON_DECL_PREFIXES: &[&str] = &[
-                "pub fn ", "pub(crate) fn ", "pub(super) fn ", "pub async fn ", "async fn ",
-                "fn ", "pub struct ", "struct ", "pub enum ", "enum ", "pub trait ", "trait ",
-                "impl ", "impl<", "pub mod ", "mod ", "pub type ", "type ", "pub const ",
-                "macro_rules!", "export ", "function ", "async function ", "class ",
-                "class_name ", "interface ", "def ", "async def ", "func ", "static func ",
-                "signal ", "@export", "namespace ", "package ", "module ", "record ",
-                "protocol ", "extension ", "fun ", "public ", "private ", "protected ",
-                "internal ", "abstract ",
+                "pub fn ",
+                "pub(crate) fn ",
+                "pub(super) fn ",
+                "pub async fn ",
+                "async fn ",
+                "fn ",
+                "pub struct ",
+                "struct ",
+                "pub enum ",
+                "enum ",
+                "pub trait ",
+                "trait ",
+                "impl ",
+                "impl<",
+                "pub mod ",
+                "mod ",
+                "pub type ",
+                "type ",
+                "pub const ",
+                "macro_rules!",
+                "export ",
+                "function ",
+                "async function ",
+                "class ",
+                "class_name ",
+                "interface ",
+                "def ",
+                "async def ",
+                "func ",
+                "static func ",
+                "signal ",
+                "@export",
+                "namespace ",
+                "package ",
+                "module ",
+                "record ",
+                "protocol ",
+                "extension ",
+                "fun ",
+                "public ",
+                "private ",
+                "protected ",
+                "internal ",
+                "abstract ",
             ];
             let common_decl = COMMON_DECL_PREFIXES.iter().any(|p| t.starts_with(p))
-                || (t.starts_with('[') && t.ends_with(']') && !t.starts_with("[[bin]]") && t.len() < 48);
+                || (t.starts_with('[')
+                    && t.ends_with(']')
+                    && !t.starts_with("[[bin]]")
+                    && t.len() < 48);
 
             let js_extra = is_js_ts
                 && (((t.starts_with("const ") || t.starts_with("let ") || t.starts_with("var "))
@@ -436,9 +465,8 @@ fn looks_like_method_sig(t: &str, allow_semicolon_proto: bool) -> bool {
 
 fn is_control_flow_prefix(t: &str) -> bool {
     const PREFIXES: &[&str] = &[
-        "if ", "if(", "else ", "else{", "for ", "for(", "while ", "while(", "switch ",
-        "switch(", "catch ", "catch(", "return ", "throw ", "delete ", "sizeof(", "using ",
-        "new ",
+        "if ", "if(", "else ", "else{", "for ", "for(", "while ", "while(", "switch ", "switch(",
+        "catch ", "catch(", "return ", "throw ", "delete ", "sizeof(", "using ", "new ",
     ];
     PREFIXES.iter().any(|p| t.starts_with(p))
 }
@@ -464,7 +492,13 @@ pub fn pack_context(
         let Ok(content) = fs::read_to_string(&full) else {
             continue;
         };
-        append_formatted_file(&mut out, &f.rel_path, &content, include_line_numbers, outline_only);
+        append_formatted_file(
+            &mut out,
+            &f.rel_path,
+            &content,
+            include_line_numbers,
+            outline_only,
+        );
     }
 
     let est_tokens = out.len() / 4;
@@ -528,7 +562,13 @@ pub fn pack_requested_context(
             }
             out.push('\n');
         } else {
-            append_formatted_file(&mut out, &norm_rel, &content, include_line_numbers, outline_only);
+            append_formatted_file(
+                &mut out,
+                &norm_rel,
+                &content,
+                include_line_numbers,
+                outline_only,
+            );
         }
     }
 
@@ -668,19 +708,37 @@ mod tests {
 
         assert!(matches_pack_filter("scenes/main.tscn", "*.gd, *.tscn"));
         assert!(matches_pack_filter("scripts/player.gd", "*.gd, *.tscn"));
-        assert!(!matches_pack_filter("scripts/player.gd.uid", "*.gd, *.tscn"));
+        assert!(!matches_pack_filter(
+            "scripts/player.gd.uid",
+            "*.gd, *.tscn"
+        ));
 
-        assert!(matches_pack_filter("scripts/enemy.gd", "^scripts/ *.gd !player"));
-        assert!(!matches_pack_filter("scripts/player.gd", "^scripts/ *.gd !player"));
+        assert!(matches_pack_filter(
+            "scripts/enemy.gd",
+            "^scripts/ *.gd !player"
+        ));
+        assert!(!matches_pack_filter(
+            "scripts/player.gd",
+            "^scripts/ *.gd !player"
+        ));
     }
 
     #[test]
     fn multi_file_filter_handles_attached_exclusions_and_semicolons() {
         assert!(matches_pack_filter("Cargo.toml", "!*.lock,Cargo.toml"));
         assert!(!matches_pack_filter("Cargo.lock", "!*.lock,Cargo.toml"));
-        assert!(matches_pack_filter("src/main.rs", "main.rs; config.rs | applier.rs"));
-        assert!(matches_pack_filter("src/core/applier.rs", "main.rs; config.rs | applier.rs"));
-        assert!(!matches_pack_filter("src/ui/theme.rs", "main.rs; config.rs | applier.rs"));
+        assert!(matches_pack_filter(
+            "src/main.rs",
+            "main.rs; config.rs | applier.rs"
+        ));
+        assert!(matches_pack_filter(
+            "src/core/applier.rs",
+            "main.rs; config.rs | applier.rs"
+        ));
+        assert!(!matches_pack_filter(
+            "src/ui/theme.rs",
+            "main.rs; config.rs | applier.rs"
+        ));
     }
 
     #[test]

@@ -1,4 +1,3 @@
-
 use crate::core::backup::{self, BackupRecord};
 use crate::ui::app::{AiPatchApp, ConfirmAction, HistoryDetailTab};
 use crate::ui::theme::{self, FluentPalette};
@@ -21,7 +20,8 @@ impl AiPatchApp {
             .iter()
             .map(|r| r.manifest.id.clone())
             .collect();
-        self.selected_history_ids.retain(|id| valid_ids.contains(id));
+        self.selected_history_ids
+            .retain(|id| valid_ids.contains(id));
 
         let clear_btn_lbl = if self.config.history_current_project_only {
             "Clear Project History"
@@ -176,9 +176,10 @@ impl AiPatchApp {
                                     ))
                                     .clicked()
                             {
-                                self.confirm_action = Some(ConfirmAction::ReapplySelectedSnapshots(
-                                    selected_restored.clone(),
-                                ));
+                                self.confirm_action =
+                                    Some(ConfirmAction::ReapplySelectedSnapshots(
+                                        selected_restored.clone(),
+                                    ));
                             }
 
                             if !selected_applied.is_empty()
@@ -189,9 +190,10 @@ impl AiPatchApp {
                                     ))
                                     .clicked()
                             {
-                                self.confirm_action = Some(ConfirmAction::RestoreSelectedSnapshots(
-                                    selected_applied.clone(),
-                                ));
+                                self.confirm_action =
+                                    Some(ConfirmAction::RestoreSelectedSnapshots(
+                                        selected_applied.clone(),
+                                    ));
                             }
 
                             if ui.button("Clear Selection").clicked() {
@@ -264,9 +266,8 @@ impl AiPatchApp {
                         let del_btn =
                             theme::danger_button(&format!("Delete Selected ({sel_count})"), p);
                         if ui.add(del_btn).clicked() {
-                            self.confirm_action = Some(ConfirmAction::DeleteSelectedSnapshots(
-                                selected_all.clone(),
-                            ));
+                            self.confirm_action =
+                                Some(ConfirmAction::DeleteSelectedSnapshots(selected_all.clone()));
                         }
                     }
                 });
@@ -276,7 +277,6 @@ impl AiPatchApp {
         let mut copy_patch_text: Option<String> = None;
         let mut reload_patch_text: Option<String> = None;
         let mut load_details_req: Option<BackupRecord> = None;
-
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Frame::new()
@@ -847,7 +847,8 @@ impl AiPatchApp {
                             }
                         });
                     });
-                });
+                },
+            );
 
             if load_in_applier {
                 self.raw_input = raw_patch;
@@ -885,7 +886,7 @@ impl AiPatchApp {
         let border_col = if is_positive { p.accent } else { p.danger };
 
         theme::fluent_modal(ctx, title, border_col, [440.0, 165.0], p, |ui| {
-                let msg = match &action {
+            let msg = match &action {
                     ConfirmAction::DeleteSingleSnapshot(rec) => format!(
                         "Are you sure you want to permanently delete snapshot '{}' ({})?",
                         rec.manifest.summary, rec.manifest.formatted_time
@@ -959,61 +960,61 @@ impl AiPatchApp {
                     ),
                 };
 
-                ui.label(RichText::new(msg).color(p.text_primary).size(13.5));
-                if matches!(action, ConfirmAction::ResetConfigAndBackups)
-                    && self.config.custom_prompt.is_some()
-                {
-                    ui.add_space(10.0);
-                    theme::fluent_checkbox(
-                        ui,
-                        &mut self.reset_keep_prompt,
-                        "Keep my Custom Magic Prompt",
-                        p,
-                    );
-                }
-                ui.add_space(16.0);
-                ui.separator();
+            ui.label(RichText::new(msg).color(p.text_primary).size(13.5));
+            if matches!(action, ConfirmAction::ResetConfigAndBackups)
+                && self.config.custom_prompt.is_some()
+            {
                 ui.add_space(10.0);
+                theme::fluent_checkbox(
+                    ui,
+                    &mut self.reset_keep_prompt,
+                    "Keep my Custom Magic Prompt",
+                    p,
+                );
+            }
+            ui.add_space(16.0);
+            ui.separator();
+            ui.add_space(10.0);
 
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let confirm_btn = match &action {
-                            ConfirmAction::RestoreSingleSnapshot(_)
-                            | ConfirmAction::RestoreSelectedSnapshots(_) => {
-                                theme::primary_button("Confirm Restore", p)
-                            }
-                            ConfirmAction::ReapplySingleSnapshot(_)
-                            | ConfirmAction::ReapplySelectedSnapshots(_) => {
-                                theme::primary_button("Confirm Re-apply", p)
-                            }
-                            ConfirmAction::ResetConfigAndBackups => egui::Button::new(
-                                RichText::new("Confirm Full Reset")
-                                    .color(Color32::WHITE)
-                                    .strong(),
-                            )
-                            .fill(Color32::from_rgb(200, 45, 45))
-                            .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(6)),
-                            _ => egui::Button::new(
-                                RichText::new("Confirm Delete")
-                                    .color(Color32::WHITE)
-                                    .strong(),
-                            )
-                            .fill(Color32::from_rgb(200, 45, 45))
-                            .stroke(Stroke::NONE)
-                            .corner_radius(CornerRadius::same(6)),
-                        };
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let confirm_btn = match &action {
+                        ConfirmAction::RestoreSingleSnapshot(_)
+                        | ConfirmAction::RestoreSelectedSnapshots(_) => {
+                            theme::primary_button("Confirm Restore", p)
+                        }
+                        ConfirmAction::ReapplySingleSnapshot(_)
+                        | ConfirmAction::ReapplySelectedSnapshots(_) => {
+                            theme::primary_button("Confirm Re-apply", p)
+                        }
+                        ConfirmAction::ResetConfigAndBackups => egui::Button::new(
+                            RichText::new("Confirm Full Reset")
+                                .color(Color32::WHITE)
+                                .strong(),
+                        )
+                        .fill(Color32::from_rgb(200, 45, 45))
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(6)),
+                        _ => egui::Button::new(
+                            RichText::new("Confirm Delete")
+                                .color(Color32::WHITE)
+                                .strong(),
+                        )
+                        .fill(Color32::from_rgb(200, 45, 45))
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(6)),
+                    };
 
-                        if ui.add(confirm_btn).clicked() {
-                            confirmed = true;
-                            close_modal = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            close_modal = true;
-                        }
-                    });
+                    if ui.add(confirm_btn).clicked() {
+                        confirmed = true;
+                        close_modal = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close_modal = true;
+                    }
                 });
             });
+        });
 
         if confirmed {
             match action {
@@ -1137,7 +1138,10 @@ impl AiPatchApp {
                             self.expanded_snapshot_id = None;
                             self.last_backup = None;
                             self.files_loaded = false;
-                            self.notify("All config, profiles, and backups have been reset.", false);
+                            self.notify(
+                                "All config, profiles, and backups have been reset.",
+                                false,
+                            );
                         }
                         Err(e) => self.notify(format!("Reset failed: {e}"), true),
                     }

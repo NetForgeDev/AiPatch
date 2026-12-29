@@ -1,9 +1,9 @@
 use crate::core::applier::{self, DiffLine, OpStatus};
 
-use crate::ui::app::AiPatchApp;
 use crate::core::downloader::DownloadPhase;
 use crate::core::parser;
 use crate::ui::app::ActiveTab;
+use crate::ui::app::AiPatchApp;
 use crate::ui::theme::{self, FluentPalette};
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
 
@@ -43,8 +43,10 @@ impl AiPatchApp {
             .as_ref()
             .is_some_and(applier::plan_has_shell_commands);
         let blocked_by_terminal = has_shell && self.terminal_running;
-        let can_apply =
-            selected_ops > 0 && !selected_has_errors && !self.applying_patch && !blocked_by_terminal;
+        let can_apply = selected_ops > 0
+            && !selected_has_errors
+            && !self.applying_patch
+            && !blocked_by_terminal;
         if errored_ops == 0 {
             self.patch_errors_only = false;
         }
@@ -115,7 +117,11 @@ impl AiPatchApp {
             |ui| {
                 if is_applying {
                     ui.spinner();
-                    ui.label(RichText::new("Applying changes...").color(p.accent).size(12.0));
+                    ui.label(
+                        RichText::new("Applying changes...")
+                            .color(p.accent)
+                            .size(12.0),
+                    );
                 }
             },
             |ui| {
@@ -180,45 +186,45 @@ impl AiPatchApp {
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             for (idx, q_raw) in self.queued_patches.iter().enumerate().rev() {
-                        let first = q_raw
-                            .lines()
-                            .find(|l| !l.trim().is_empty())
-                            .unwrap_or("(empty)")
-                            .trim();
-                        let preview: String = first.chars().take(64).collect();
-                        ui.push_id(("queued_patch", idx), |ui| {
-                            ui.horizontal(|ui| {
-                                theme::badge(
-                                    ui,
-                                    &format!("#{}", idx + 1),
-                                    p.accent,
-                                    p.accent_soft,
-                                );
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(preview).monospace().size(12.0),
-                                    )
-                                    .truncate(),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.button("×").clicked() {
-                                            remove_idx = Some(idx);
-                                        }
-                                        if ui
-                                            .add_enabled(
-                                                !self.applying_patch,
-                                                egui::Button::new("Restore"),
+                                let first = q_raw
+                                    .lines()
+                                    .find(|l| !l.trim().is_empty())
+                                    .unwrap_or("(empty)")
+                                    .trim();
+                                let preview: String = first.chars().take(64).collect();
+                                ui.push_id(("queued_patch", idx), |ui| {
+                                    ui.horizontal(|ui| {
+                                        theme::badge(
+                                            ui,
+                                            &format!("#{}", idx + 1),
+                                            p.accent,
+                                            p.accent_soft,
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(preview).monospace().size(12.0),
                                             )
-                                            .clicked()
-                                        {
-                                            restore_idx = Some(idx);
-                                        }
-                                    },
-                                );
-                            });
-                        });
+                                            .truncate(),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui.button("×").clicked() {
+                                                    remove_idx = Some(idx);
+                                                }
+                                                if ui
+                                                    .add_enabled(
+                                                        !self.applying_patch,
+                                                        egui::Button::new("Restore"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    restore_idx = Some(idx);
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
                             }
                         });
                 });
@@ -263,26 +269,26 @@ impl AiPatchApp {
                             theme::badge(ui, phase_txt, fg, bg);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(&dl.op_label)
-                                        .monospace()
-                                        .strong()
-                                        .size(12.5),
+                                    RichText::new(&dl.op_label).monospace().strong().size(12.5),
                                 )
                                 .truncate(),
                             );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add(theme::danger_button("Cancel", p)).clicked() {
-                                    self.cancel_active_execution();
-                                }
-                                let pause_lbl = if self.download_paused {
-                                    "Resume"
-                                } else {
-                                    "Pause"
-                                };
-                                if ui.button(pause_lbl).clicked() {
-                                    self.toggle_download_pause();
-                                }
-                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.add(theme::danger_button("Cancel", p)).clicked() {
+                                        self.cancel_active_execution();
+                                    }
+                                    let pause_lbl = if self.download_paused {
+                                        "Resume"
+                                    } else {
+                                        "Pause"
+                                    };
+                                    if ui.button(pause_lbl).clicked() {
+                                        self.toggle_download_pause();
+                                    }
+                                },
+                            );
                         });
                         ui.add_space(4.0);
                         ui.add(
@@ -302,7 +308,9 @@ impl AiPatchApp {
                                 .map(|t| (dl.extracted_files as f32 / t as f32).clamp(0.0, 1.0))
                                 .unwrap_or(0.0);
                             let txt = match dl.extracted_total {
-                                Some(t) => format!("Extracting {}/{} file(s)...", dl.extracted_files, t),
+                                Some(t) => {
+                                    format!("Extracting {}/{} file(s)...", dl.extracted_files, t)
+                                }
                                 None => format!("Extracting {} file(s)...", dl.extracted_files),
                             };
                             (f, dl.extracted_total.is_none(), txt)
@@ -322,7 +330,9 @@ impl AiPatchApp {
                                     f * 100.0,
                                     speed_kb
                                 ),
-                                None => format!("{:.2} MB downloaded  —  {:.0} KB/s", dl_mb, speed_kb),
+                                None => {
+                                    format!("{:.2} MB downloaded  —  {:.0} KB/s", dl_mb, speed_kb)
+                                }
                             };
                             (
                                 f,
@@ -345,8 +355,10 @@ impl AiPatchApp {
                     });
                 ui.add_space(8.0);
             } else if let Some(cmd) = self.terminal_active_cmd.clone() {
-                if let Some(elapsed_secs) =
-                    self.terminal_timeout_warning.as_ref().map(|w| w.elapsed_secs)
+                if let Some(elapsed_secs) = self
+                    .terminal_timeout_warning
+                    .as_ref()
+                    .map(|w| w.elapsed_secs)
                 {
                     let msg = format!(
                         "{cmd}\nRunning for {elapsed_secs}s (exceeded {}s threshold) — click Stop if stuck, or Open Terminal to send input.",
@@ -603,10 +615,8 @@ impl AiPatchApp {
                                 } else {
                                     p.text_secondary
                                 };
-                                let mut rt = RichText::new(line_txt)
-                                    .monospace()
-                                    .size(12.0)
-                                    .color(col);
+                                let mut rt =
+                                    RichText::new(line_txt).monospace().size(12.0).color(col);
                                 if is_target {
                                     rt = rt.strong();
                                 }
@@ -817,7 +827,11 @@ impl AiPatchApp {
                 } else {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Search:").color(p.text_secondary).size(13.0));
-                        let clear_reserve = if self.patch_filter.is_empty() { 0.0 } else { 32.0 };
+                        let clear_reserve = if self.patch_filter.is_empty() {
+                            0.0
+                        } else {
+                            32.0
+                        };
                         let input_w = (ui.available_width() - clear_reserve - 6.0).max(120.0);
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.patch_filter)

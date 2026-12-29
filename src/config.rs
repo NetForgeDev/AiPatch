@@ -720,8 +720,12 @@ impl AppConfig {
         }
 
         // Verify write permission on the destination before touching existing data
-        fs::create_dir_all(&new_dir)
-            .map_err(|e| format!("Cannot create destination folder '{}': {e}", new_dir.display()))?;
+        fs::create_dir_all(&new_dir).map_err(|e| {
+            format!(
+                "Cannot create destination folder '{}': {e}",
+                new_dir.display()
+            )
+        })?;
         let probe = new_dir.join(".aipatch_write_probe");
         fs::write(&probe, b"ok").map_err(|e| {
             format!(

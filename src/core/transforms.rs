@@ -79,12 +79,16 @@ pub fn sort_lines(text: &str, mode: SortMode) -> String {
     match mode {
         SortMode::Asc => out.sort(),
         SortMode::Desc => out.sort_by(|a, b| b.cmp(a)),
-        SortMode::AscIgnoreCase => {
-            out.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)))
-        }
-        SortMode::DescIgnoreCase => {
-            out.sort_by(|a, b| b.to_lowercase().cmp(&a.to_lowercase()).then_with(|| b.cmp(a)))
-        }
+        SortMode::AscIgnoreCase => out.sort_by(|a, b| {
+            a.to_lowercase()
+                .cmp(&b.to_lowercase())
+                .then_with(|| a.cmp(b))
+        }),
+        SortMode::DescIgnoreCase => out.sort_by(|a, b| {
+            b.to_lowercase()
+                .cmp(&a.to_lowercase())
+                .then_with(|| b.cmp(a))
+        }),
         SortMode::Numeric => out.sort_by(|a, b| {
             let na = extract_leading_number(a);
             let nb = extract_leading_number(b);
@@ -109,7 +113,9 @@ fn extract_leading_number(s: &str) -> f64 {
     let num_str: String = t
         .chars()
         .enumerate()
-        .take_while(|(i, c)| c.is_ascii_digit() || *c == '.' || (*i == 0 && (*c == '-' || *c == '+')))
+        .take_while(|(i, c)| {
+            c.is_ascii_digit() || *c == '.' || (*i == 0 && (*c == '-' || *c == '+'))
+        })
         .map(|(_, c)| c)
         .collect();
     num_str.parse::<f64>().unwrap_or(f64::INFINITY)
@@ -295,7 +301,6 @@ pub fn regex_replace(
     Ok((replaced, count))
 }
 
-
 /// Applies a line-transforming closure to either the full text or an inclusive 1-based line slice
 pub fn apply_to_line_range<F>(
     content: &str,
@@ -347,7 +352,14 @@ mod tests {
             trim_lines("a  \n\n\n\nb   \n", false, true, true),
             "a\n\nb\n"
         );
-        let (out, n) = regex_replace("px(10) and px(25)", r"px\((\d+)\)", "scaled($1)", true, false).unwrap();
+        let (out, n) = regex_replace(
+            "px(10) and px(25)",
+            r"px\((\d+)\)",
+            "scaled($1)",
+            true,
+            false,
+        )
+        .unwrap();
         assert_eq!(n, 2);
         assert_eq!(out, "scaled(10) and scaled(25)");
     }
@@ -356,8 +368,17 @@ mod tests {
     fn json_format_and_case_conversions_work() {
         let min = format_json("{ \"a\": 1, \"b\": [2, 3] }", false).unwrap();
         assert_eq!(min, "{\"a\":1,\"b\":[2,3]}");
-        assert_eq!(convert_case("helloWorldTest", CaseMode::Snake), "hello_world_test");
-        assert_eq!(convert_case("hello_world_test", CaseMode::Camel), "helloWorldTest");
-        assert_eq!(convert_case("hello_world_test", CaseMode::Pascal), "HelloWorldTest");
+        assert_eq!(
+            convert_case("helloWorldTest", CaseMode::Snake),
+            "hello_world_test"
+        );
+        assert_eq!(
+            convert_case("hello_world_test", CaseMode::Camel),
+            "helloWorldTest"
+        );
+        assert_eq!(
+            convert_case("hello_world_test", CaseMode::Pascal),
+            "HelloWorldTest"
+        );
     }
 }

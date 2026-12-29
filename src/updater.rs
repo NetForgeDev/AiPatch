@@ -1,11 +1,11 @@
-use serde::Deserialize;
 use crate::config::ProxyConfig;
 use crate::core::net;
 use crate::core::sha256;
-use std::fs;
-use std::io::{Read, Write};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use flate2::read::GzDecoder;
+use serde::Deserialize;
+use std::fs;
+use std::io::{Read, Write};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -70,7 +70,6 @@ struct GhAsset {
     name: String,
     browser_download_url: String,
 }
-
 
 /// Silently removes any leftover .old executable from a previous in-place update on startup
 pub fn cleanup_old_exe() {
@@ -141,7 +140,9 @@ pub fn check_app_update(proxy: &ProxyConfig) -> Result<Option<ReleaseInfo>, Stri
 
     Ok(Some(ReleaseInfo {
         version: rel.tag_name,
-        notes: rel.body.unwrap_or_else(|| "No release notes provided.".into()),
+        notes: rel
+            .body
+            .unwrap_or_else(|| "No release notes provided.".into()),
         html_url: rel.html_url,
         exe_download_url: exe_pair.as_ref().map(|(u, _)| u.clone()),
         exe_asset_name: exe_pair.map(|(_, n)| n),
@@ -172,10 +173,7 @@ fn select_platform_assets(assets: &[GhAsset]) -> (AssetRef, AssetRef) {
                     .find(|a| a.name.to_lowercase().ends_with(".exe") && !is_installer(&a.name))
             })
             .map(pair);
-        let installer = assets
-            .iter()
-            .find(|a| is_installer(&a.name))
-            .map(pair);
+        let installer = assets.iter().find(|a| is_installer(&a.name)).map(pair);
         (portable, installer)
     } else if cfg!(target_os = "linux") {
         let linux_pkg = assets
@@ -333,7 +331,8 @@ where
 
     let meta = fs::metadata(dest_path).map_err(|e| format!("Cannot verify update file: {e}"))?;
     let mut magic = [0u8; 2];
-    let mut f = fs::File::open(dest_path).map_err(|e| format!("Cannot read downloaded file: {e}"))?;
+    let mut f =
+        fs::File::open(dest_path).map_err(|e| format!("Cannot read downloaded file: {e}"))?;
     let n = f.read(&mut magic).unwrap_or(0);
     if meta.len() < 100_000 || n < 2 || &magic != b"MZ" {
         let _ = fs::remove_file(dest_path);
@@ -377,8 +376,8 @@ where
 {
     #[cfg(windows)]
     {
-        let current_exe =
-            std::env::current_exe().map_err(|e| format!("Cannot locate current executable: {e}"))?;
+        let current_exe = std::env::current_exe()
+            .map_err(|e| format!("Cannot locate current executable: {e}"))?;
         let new_exe = with_appended_ext(&current_exe, "new");
         let old_exe = with_appended_ext(&current_exe, "old");
         download_verified_pe(download_url, &new_exe, proxy, &mut on_progress)?;
@@ -436,10 +435,7 @@ where
             let path = entry
                 .path()
                 .map_err(|e| format!("Invalid archive path: {e}"))?;
-            let fname = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("");
+            let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if fname.eq_ignore_ascii_case("AiPatch") {
                 let mut out = fs::File::create(&new_bin)
                     .map_err(|e| format!("Cannot write extracted binary: {e}"))?;
@@ -454,9 +450,11 @@ where
             return Err("Update archive did not contain an AiPatch executable.".into());
         }
 
-        let meta = fs::metadata(&new_bin).map_err(|e| format!("Cannot verify update binary: {e}"))?;
+        let meta =
+            fs::metadata(&new_bin).map_err(|e| format!("Cannot verify update binary: {e}"))?;
         let mut magic = [0u8; 4];
-        let mut bf = fs::File::open(&new_bin).map_err(|e| format!("Cannot read update binary: {e}"))?;
+        let mut bf =
+            fs::File::open(&new_bin).map_err(|e| format!("Cannot read update binary: {e}"))?;
         let n = bf.read(&mut magic).unwrap_or(0);
         let valid_magic = if cfg!(target_os = "linux") {
             n == 4 && magic == [0x7F, b'E', b'L', b'F']
@@ -472,7 +470,9 @@ where
                 )
         };
         if meta.len() < 100_000 || !valid_magic {
-            return Err("Downloaded binary is not a valid native executable (aborted safely).".into());
+            return Err(
+                "Downloaded binary is not a valid native executable (aborted safely).".into(),
+            );
         }
 
         let mut perms = meta.permissions();
@@ -505,10 +505,8 @@ where
 {
     #[cfg(windows)]
     {
-        let temp_setup = std::env::temp_dir().join(format!(
-            "AiPatch-Setup-{}.exe",
-            std::process::id()
-        ));
+        let temp_setup =
+            std::env::temp_dir().join(format!("AiPatch-Setup-{}.exe", std::process::id()));
         download_verified_pe(download_url, &temp_setup, proxy, &mut on_progress)?;
         verify_asset_sha256(&temp_setup, asset_name, sha256sums_url, proxy)?;
 
@@ -569,7 +567,10 @@ pub fn check_prompt_update(
         .header("User-Agent", &format!("AiPatch/{APP_VERSION}"))
         .call()
         .map_err(|e| {
-            net::sanitize_error_text(&format!("Failed to fetch PROMPT.md from GitHub: {e}"), proxy)
+            net::sanitize_error_text(
+                &format!("Failed to fetch PROMPT.md from GitHub: {e}"),
+                proxy,
+            )
         })?
         .body_mut()
         .read_to_string()

@@ -9,7 +9,8 @@ fn main() {
             res.set("ProductName", "AiPatch");
             res.set("FileDescription", "AiPatch");
             res.set("LegalCopyright", "Copyright (c) 2026 NetForgeDev");
-            res.compile().expect("Failed to embed Windows icon resource");
+            res.compile()
+                .expect("Failed to embed Windows icon resource");
         }
     }
 }

@@ -164,25 +164,27 @@ pub(crate) fn apply_blocks_in_memory(
             EditTarget::Regex {
                 pattern,
                 replace_all,
-            } => match transforms::regex_replace(&content, pattern, replacement, *replace_all, false)
-            {
-                Ok((_, 0)) => {
-                    let kw = if *replace_all { "@@REGEX*" } else { "@@REGEX" };
-                    errors.push(format!(
-                        "Block #{block_no} ('{short_hint}'): {kw} pattern matched 0 places."
-                    ));
-                }
-                Ok((_, count)) if !*replace_all && count > 1 => {
-                    errors.push(format!(
+            } => {
+                match transforms::regex_replace(&content, pattern, replacement, *replace_all, false)
+                {
+                    Ok((_, 0)) => {
+                        let kw = if *replace_all { "@@REGEX*" } else { "@@REGEX" };
+                        errors.push(format!(
+                            "Block #{block_no} ('{short_hint}'): {kw} pattern matched 0 places."
+                        ));
+                    }
+                    Ok((_, count)) if !*replace_all && count > 1 => {
+                        errors.push(format!(
                         "Block #{block_no} ('{short_hint}'): Ambiguous @@REGEX matched {count} places. Make pattern more specific or use @@REGEX* to replace all."
                     ));
+                    }
+                    Ok((updated, _)) => {
+                        content = updated;
+                        strategies.push(if *replace_all { "RegexAll" } else { "Regex" });
+                    }
+                    Err(e) => errors.push(format!("Block #{block_no} ('{short_hint}'): {e}")),
                 }
-                Ok((updated, _)) => {
-                    content = updated;
-                    strategies.push(if *replace_all { "RegexAll" } else { "Regex" });
-                }
-                Err(e) => errors.push(format!("Block #{block_no} ('{short_hint}'): {e}")),
-            },
+            }
             EditTarget::Dedup {
                 case_insensitive,
                 line_range,
@@ -348,7 +350,10 @@ fn replace_exact_or_fuzzy(
         }
         0 => {
             if let Some((start, end)) = find_unique_token_normalized_span(content, needle) {
-                Ok((splice_span(content, start, end, replacement), "Fuzzy Tokens"))
+                Ok((
+                    splice_span(content, start, end, replacement),
+                    "Fuzzy Tokens",
+                ))
             } else {
                 Err(format!(
                     "@@FIND block not found (even with fuzzy/whitespace-normalized matching).{}",
@@ -609,7 +614,10 @@ fn insert_relative_or_fuzzy(
 ) -> Result<(String, &'static str), String> {
     let kw = if is_after { "@@AFTER" } else { "@@BEFORE" };
     if insertion.is_empty() {
-        return Ok((content.to_string(), if is_after { "After" } else { "Before" }));
+        return Ok((
+            content.to_string(),
+            if is_after { "After" } else { "Before" },
+        ));
     }
 
     let matches: Vec<usize> = content.match_indices(anchor).map(|(idx, _)| idx).collect();
@@ -747,7 +755,10 @@ fn replace_wildcard_range(
         // Locate the first line-aligned end anchor after the start anchor
         if let Some(rel_end) = find_end_anchor_line_aligned(rest, end_anchor) {
             let e_idx = after_start + rel_end + end_anchor.len();
-            return Ok((splice_span(content, s_idx, e_idx, replacement), "Range @@..."));
+            return Ok((
+                splice_span(content, s_idx, e_idx, replacement),
+                "Range @@...",
+            ));
         }
     } else if start_hits.len() > 1 {
         return Err(format!(
@@ -849,7 +860,8 @@ fn suggest_closest_line(content: &str, needle: &str) -> String {
         let short: String = best_text.chars().take(55).collect();
         format!(" Closest line ~L{best_line_no}: `{short}` (file may have changed; use 'Copy File & Error for AI').")
     } else {
-        " File may have changed since AI last read it — click 'Copy File & Error for AI' to fix.".into()
+        " File may have changed since AI last read it — click 'Copy File & Error for AI' to fix."
+            .into()
     }
 }
 

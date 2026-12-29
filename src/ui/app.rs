@@ -9,19 +9,19 @@ use crate::core::packer::{self, ProjectFileItem};
 use crate::core::parser;
 use crate::core::runner::{self, CommandOutputChunk, CommandRunConfig, CommandRunResult};
 use crate::prompt::MAGIC_PROMPT;
-use crate::ui::theme::{self, FluentPalette};
 use crate::ui::ansi::{self, TerminalLineKind, TerminalLogLine, TerminalSpan};
-use crate::ui::win32_focus::{flash_taskbar_if_background, focus_app_window};
 use crate::ui::shell_helpers::{
     apply_dynamic_min_window_size, format_command_exit, open_folder_in_explorer,
     split_terminal_commands, strip_leading_run_directive,
 };
+use crate::ui::theme::{self, FluentPalette};
+use crate::ui::win32_focus::{flash_taskbar_if_background, focus_app_window};
 use crate::updater::{self, ReleaseInfo, APP_VERSION};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Vec2};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -349,7 +349,6 @@ pub struct AiPatchApp {
     pub(super) proxy_test_status: Option<(String, bool)>,
     pub(super) show_proxy_password: bool,
 
-
     // Clone Repository dialog state
     pub(super) show_clone_dialog: bool,
     pub(super) git_available: Option<bool>,
@@ -417,8 +416,7 @@ impl AiPatchApp {
         let mut initial_prompt_update: Option<String> = None;
         if config.custom_prompt.is_some() {
             if let Some(prev_hash) = config.last_seen_builtin_prompt_hash {
-                if prev_hash != builtin_hash
-                    && config.active_prompt().trim() != MAGIC_PROMPT.trim()
+                if prev_hash != builtin_hash && config.active_prompt().trim() != MAGIC_PROMPT.trim()
                 {
                     initial_prompt_update = Some(MAGIC_PROMPT.to_string());
                 }
@@ -891,7 +889,9 @@ impl AiPatchApp {
                                     );
                                 }
 
-                                if let Some(rem_doc) = remaining_doc.filter(|d| !d.operations.is_empty()) {
+                                if let Some(rem_doc) =
+                                    remaining_doc.filter(|d| !d.operations.is_empty())
+                                {
                                     let rem_count = rem_doc.operations.len();
                                     let rem_raw = parser::serialize_patch(&rem_doc);
                                     let rem_plan = applier::build_plan(
@@ -949,7 +949,9 @@ impl AiPatchApp {
                                             .operations
                                             .into_iter()
                                             .enumerate()
-                                            .filter_map(|(i, op)| (!done.contains(&i)).then_some(op))
+                                            .filter_map(|(i, op)| {
+                                                (!done.contains(&i)).then_some(op)
+                                            })
                                             .collect();
                                         if let Some(rem) = remaining_doc {
                                             leftover_ops.extend(rem.operations);
@@ -1017,7 +1019,12 @@ impl AiPatchApp {
                         shell_label,
                         cwd,
                     } => {
-                        let first = command.lines().next().unwrap_or(&command).trim().to_string();
+                        let first = command
+                            .lines()
+                            .next()
+                            .unwrap_or(&command)
+                            .trim()
+                            .to_string();
                         self.terminal_active_cmd = Some(first);
                         if !self.terminal_lines.is_empty() {
                             self.push_terminal_line(String::new(), TerminalLineKind::System);
@@ -1027,10 +1034,7 @@ impl AiPatchApp {
                             TerminalLineKind::System,
                         );
                         for line in command.lines() {
-                            self.push_terminal_line(
-                                format!("$ {line}"),
-                                TerminalLineKind::Command,
-                            );
+                            self.push_terminal_line(format!("$ {line}"), TerminalLineKind::Command);
                         }
                     }
                     ApplyLiveEvent::CommandOutput(chunk) => {
@@ -1161,7 +1165,10 @@ impl AiPatchApp {
                             }
                         }
                         Err(e) => {
-                            self.push_terminal_line(format!("[ERROR] {e}"), TerminalLineKind::Error);
+                            self.push_terminal_line(
+                                format!("[ERROR] {e}"),
+                                TerminalLineKind::Error,
+                            );
                             self.notify(e, true);
                         }
                     }
@@ -1248,7 +1255,9 @@ impl AiPatchApp {
                                 *slot = full_rec;
                             }
                         }
-                        Err(e) => self.notify(format!("Failed loading snapshot details: {e}"), true),
+                        Err(e) => {
+                            self.notify(format!("Failed loading snapshot details: {e}"), true)
+                        }
                     }
                 }
             }
@@ -1278,11 +1287,8 @@ impl AiPatchApp {
         let root = self.project_root.clone();
         let tx = self.bg_tx.clone();
         std::thread::spawn(move || {
-            let records = backup::list_snapshots_for_project(
-                &cfg,
-                &root,
-                !cfg.history_current_project_only,
-            );
+            let records =
+                backup::list_snapshots_for_project(&cfg, &root, !cfg.history_current_project_only);
             let _ = tx.send(BgEvent::HistoryLoaded {
                 generation,
                 records,
@@ -1483,7 +1489,10 @@ impl AiPatchApp {
             self.push_terminal_line(String::new(), TerminalLineKind::System);
         }
         self.push_terminal_line(
-            format!("── [{sh_label} ADMIN (UAC)] {} ──", self.project_root.display()),
+            format!(
+                "── [{sh_label} ADMIN (UAC)] {} ──",
+                self.project_root.display()
+            ),
             TerminalLineKind::System,
         );
         self.push_terminal_line(format!("$ {command}"), TerminalLineKind::Command);
@@ -1522,12 +1531,15 @@ impl AiPatchApp {
         if self.applying_patch || self.running_history_op {
             return;
         }
-        self.spawn_history_worker(ctx, true, true, move |_, _| {
-            match backup::restore_snapshot(&last) {
+        self.spawn_history_worker(
+            ctx,
+            true,
+            true,
+            move |_, _| match backup::restore_snapshot(&last) {
                 Ok(n) => (Ok(format!("Restored {n} item(s) from backup!")), None),
                 Err(e) => (Err(e), None),
-            }
-        });
+            },
+        );
     }
 
     pub(super) fn toggle_download_pause(&mut self) {
@@ -1567,13 +1579,12 @@ impl AiPatchApp {
                     &cfg,
                     move |archive_name, error_msg| {
                         let (reply_tx, reply_rx) = mpsc::channel();
-                        let _ = tx_pw.send(BgEvent::ApplyLive(
-                            ApplyLiveEvent::ArchivePasswordPrompt {
+                        let _ =
+                            tx_pw.send(BgEvent::ApplyLive(ApplyLiveEvent::ArchivePasswordPrompt {
                                 archive_name: archive_name.to_string(),
                                 error_msg: error_msg.map(String::from),
                                 reply_tx,
-                            },
-                        ));
+                            }));
                         ctx_pw.request_repaint();
                         reply_rx.recv().ok().flatten()
                     },
@@ -1598,11 +1609,8 @@ impl AiPatchApp {
                 }
             }
 
-            let history = backup::list_snapshots_for_project(
-                &cfg,
-                &root,
-                !cfg.history_current_project_only,
-            );
+            let history =
+                backup::list_snapshots_for_project(&cfg, &root, !cfg.history_current_project_only);
             let (result, reapply_err) = if let Some(err_pair) = failed {
                 (Ok(String::new()), Some(err_pair))
             } else if total == 1 {
@@ -1863,7 +1871,10 @@ impl AiPatchApp {
         if is_exe_dir {
             self.notify("Switched to EXE directory.", false);
         } else if loaded_profile {
-            self.notify(format!("Switched to '{folder_name}' (saved profile loaded)."), false);
+            self.notify(
+                format!("Switched to '{folder_name}' (saved profile loaded)."),
+                false,
+            );
         } else {
             self.notify(format!("Switched project to '{folder_name}'."), false);
         }
@@ -1912,12 +1923,17 @@ impl AiPatchApp {
                 pl.previews
                     .iter()
                     .enumerate()
-                    .filter(|(i, item)| *i != op_idx && matches!(item.status, OpStatus::Ready { .. }))
+                    .filter(|(i, item)| {
+                        *i != op_idx && matches!(item.status, OpStatus::Ready { .. })
+                    })
                     .count()
             })
             .unwrap_or(0);
 
-        let current_op = self.current_doc.as_ref().and_then(|d| d.operations.get(op_idx));
+        let current_op = self
+            .current_doc
+            .as_ref()
+            .and_then(|d| d.operations.get(op_idx));
         let payload = applier::build_smart_error_context_for_fix(
             &self.project_root,
             rel_path,
@@ -1932,9 +1948,8 @@ impl AiPatchApp {
         let est_tokens = payload.len() / 4;
 
         let is_blocked = applier::op_is_blocked_by_settings(err_msg);
-        let enable_fix_mode = !is_blocked
-            && self.current_doc.is_some()
-            && (other_valid_ops > 0 || total_blocks > 1);
+        let enable_fix_mode =
+            !is_blocked && self.current_doc.is_some() && (other_valid_ops > 0 || total_blocks > 1);
         if enable_fix_mode {
             self.active_fix_targets = vec![FixTargetSpec {
                 op_idx,
@@ -2080,7 +2095,10 @@ impl AiPatchApp {
                             }
                             combined.push_str(&txt);
                             for p in paths {
-                                if !all_paths.iter().any(|x: &String| x.eq_ignore_ascii_case(&p)) {
+                                if !all_paths
+                                    .iter()
+                                    .any(|x: &String| x.eq_ignore_ascii_case(&p))
+                                {
                                     all_paths.push(p);
                                 }
                             }
@@ -2107,8 +2125,8 @@ impl AiPatchApp {
         txt: String,
         ctx: &egui::Context,
     ) -> Result<String, String> {
-        let incoming_doc = parser::parse_patch(&txt, self.config.block_lazy_placeholders)
-            .map_err(|err| {
+        let incoming_doc =
+            parser::parse_patch(&txt, self.config.block_lazy_placeholders).map_err(|err| {
                 self.raw_input = txt.clone();
                 self.current_doc = None;
                 self.current_plan = None;
@@ -2168,11 +2186,7 @@ impl AiPatchApp {
         if self.current_doc.is_some()
             && !self.raw_input.trim().is_empty()
             && self.raw_input.trim() != txt.trim()
-            && self
-                .queued_patches
-                .last()
-                .map(|p| p.trim())
-                != Some(self.raw_input.trim())
+            && self.queued_patches.last().map(|p| p.trim()) != Some(self.raw_input.trim())
         {
             self.queued_patches.push(self.raw_input.clone());
             if self.queued_patches.len() > 20 {
@@ -2372,11 +2386,8 @@ impl AiPatchApp {
                     ctx_live.request_repaint();
                 },
             );
-            let history = backup::list_snapshots_for_project(
-                &cfg,
-                &root,
-                !cfg.history_current_project_only,
-            );
+            let history =
+                backup::list_snapshots_for_project(&cfg, &root, !cfg.history_current_project_only);
             let _ = tx.send(BgEvent::PatchApplied {
                 result: Box::new(result),
                 history,
@@ -2463,7 +2474,7 @@ impl AiPatchApp {
                 );
                 return;
             }
-                self.request_taskbar_attention(ctx);
+            self.request_taskbar_attention(ctx);
 
             // Patch has errors or requires manual review
             let has_error = load_res.is_err()
@@ -2505,7 +2516,6 @@ impl AiPatchApp {
             ctx.request_repaint();
         });
     }
-
 
     fn render_sidebar(&mut self, ctx: &egui::Context, p: &FluentPalette) {
         egui::SidePanel::left("fluent_nav_rail")
@@ -2691,10 +2701,7 @@ impl AiPatchApp {
                                 };
                                 ui.label(RichText::new("●").color(dot).size(11.0));
                                 ui.label(
-                                    RichText::new(txt)
-                                        .color(p.text_primary)
-                                        .size(12.0)
-                                        .strong(),
+                                    RichText::new(txt).color(p.text_primary).size(12.0).strong(),
                                 );
                             });
                         });
@@ -2737,7 +2744,10 @@ impl AiPatchApp {
             .show(ctx, |ui| {
                 // Place right-side action buttons first so the project path truncates cleanly instead of overlapping
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(theme::primary_button("Copy Magic Prompt", p)).clicked() {
+                    if ui
+                        .add(theme::primary_button("Copy Magic Prompt", p))
+                        .clicked()
+                    {
                         let active = self.config.effective_prompt();
                         if self.set_clipboard_text(&active) {
                             self.notify("Magic Prompt copied! Paste into any AI chat.", false);
@@ -2794,7 +2804,9 @@ impl AiPatchApp {
                                 .truncate()
                                 .sense(egui::Sense::click()),
                             )
-                            .on_hover_text(format!("{path_str}\n(Click to open folder in File Explorer)"));
+                            .on_hover_text(format!(
+                                "{path_str}\n(Click to open folder in File Explorer)"
+                            ));
                         if path_resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
@@ -2807,8 +2819,6 @@ impl AiPatchApp {
                 });
             });
     }
-
-
 }
 
 impl eframe::App for AiPatchApp {
@@ -2914,7 +2924,11 @@ impl eframe::App for AiPatchApp {
             if elapsed < toast_ttl {
                 let remaining = toast_ttl.saturating_sub(elapsed).as_secs_f32();
                 let alpha = (remaining / 0.35).clamp(0.0, 1.0);
-                ctx.request_repaint_after(Duration::from_millis(if remaining < 0.45 { 16 } else { 250 }));
+                ctx.request_repaint_after(Duration::from_millis(if remaining < 0.45 {
+                    16
+                } else {
+                    250
+                }));
 
                 let dot_col = if toast.is_error { p.danger } else { p.success };
                 let bg = p.card_bg.gamma_multiply(alpha);
@@ -2985,16 +2999,13 @@ impl eframe::App for AiPatchApp {
             ActiveTab::ContextPack | ActiveTab::Prompt | ActiveTab::Terminal => 14,
             ActiveTab::Patch | ActiveTab::History | ActiveTab::Settings | ActiveTab::About => 0,
         };
-        egui::CentralPanel::default().frame(
-            egui::Frame::new()
-                .fill(p.canvas_bg)
-                .inner_margin(Margin {
-                    left: 18,
-                    right: 18,
-                    top: 14,
-                    bottom: bottom_pad,
-                }),
-        )
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(p.canvas_bg).inner_margin(Margin {
+                left: 18,
+                right: 18,
+                top: 14,
+                bottom: bottom_pad,
+            }))
             .show(ctx, |ui| match self.active_tab {
                 ActiveTab::Patch => self.render_patch_tab(ui, ctx, &p),
                 ActiveTab::ContextPack => self.render_pack_tab(ui, ctx, &p),
