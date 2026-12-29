@@ -186,7 +186,18 @@ jobs:
           }
           $range = if ($prevTag) { "$prevTag..$tag" } else { "HEAD" }
 
-          $rawCommits = @(git log $range --no-merges --pretty=format:"- %s (%h)")
+          # Wrap bare @@DIRECTIVE tokens in backticks so GitHub never parses them as @user mentions.
+          function Protect-AtDirectives([string]$text) {
+            if ([string]::IsNullOrEmpty($text)) { return $text }
+            $pattern = '(`[^`]*`)|((?<![A-Za-z0-9_`])@@(?:[A-Za-z][A-Za-z0-9_*:-]*|\.\.\.))'
+            return [regex]::Replace($text, $pattern, {
+              param($m)
+              if ($m.Groups[1].Success) { return $m.Groups[1].Value }
+              return '`' + $m.Groups[2].Value + '`'
+            })
+          }
+
+          $rawCommits = @(git log $range --no-merges --pretty=format:"- %s (%h)" | ForEach-Object { Protect-AtDirectives $_ })
           $features = @($rawCommits | Where-Object { $_ -match "^- feat(\(.*?\))?:" }) -join "`n"
           $fixes    = @($rawCommits | Where-Object { $_ -match "^- fix(\(.*?\))?:" }) -join "`n"
           $others   = @($rawCommits | Where-Object { $_ -notmatch "^- (feat|fix)(\(.*?\))?:" }) -join "`n"
@@ -196,7 +207,7 @@ jobs:
             $rawTagMsg = (git for-each-ref "refs/tags/$tag" --format="%(contents)" | Out-String)
             $tagMsg = (($rawTagMsg -split '(?m)^-----BEGIN ')[0]).Trim()
             if ($tagMsg) {
-              $highlights = $tagMsg
+              $highlights = Protect-AtDirectives $tagMsg
             }
           }
 

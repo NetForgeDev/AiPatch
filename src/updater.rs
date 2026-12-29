@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use crate::config::ProxyConfig;
 use crate::core::net;
+use crate::core::sha256;
 use std::fs;
 use std::io::{Read, Write};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -35,7 +36,10 @@ pub struct ReleaseInfo {
     pub notes: String,
     pub html_url: String,
     pub exe_download_url: Option<String>,
+    pub exe_asset_name: Option<String>,
     pub installer_download_url: Option<String>,
+    pub installer_asset_name: Option<String>,
+    pub sha256sums_url: Option<String>,
 }
 
 /// Returns a readable label for the active OS & architecture (shown in About & Updates).
@@ -128,18 +132,29 @@ pub fn check_app_update(proxy: &ProxyConfig) -> Result<Option<ReleaseInfo>, Stri
         return Ok(None);
     }
 
-    let (exe_download_url, installer_download_url) = select_platform_assets(&rel.assets);
+    let (exe_pair, installer_pair) = select_platform_assets(&rel.assets);
+    let sha256sums_url = rel
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+        .map(|a| a.browser_download_url.clone());
 
     Ok(Some(ReleaseInfo {
         version: rel.tag_name,
         notes: rel.body.unwrap_or_else(|| "No release notes provided.".into()),
         html_url: rel.html_url,
-        exe_download_url,
-        installer_download_url,
+        exe_download_url: exe_pair.as_ref().map(|(u, _)| u.clone()),
+        exe_asset_name: exe_pair.map(|(_, n)| n),
+        installer_download_url: installer_pair.as_ref().map(|(u, _)| u.clone()),
+        installer_asset_name: installer_pair.map(|(_, n)| n),
+        sha256sums_url,
     }))
 }
 
-fn select_platform_assets(assets: &[GhAsset]) -> (Option<String>, Option<String>) {
+type AssetRef = Option<(String, String)>;
+
+fn select_platform_assets(assets: &[GhAsset]) -> (AssetRef, AssetRef) {
+    let pair = |a: &GhAsset| (a.browser_download_url.clone(), a.name.clone());
     if cfg!(target_os = "windows") {
         let is_installer = |name: &str| {
             let lc = name.to_lowercase();
@@ -156,11 +171,11 @@ fn select_platform_assets(assets: &[GhAsset]) -> (Option<String>, Option<String>
                     .iter()
                     .find(|a| a.name.to_lowercase().ends_with(".exe") && !is_installer(&a.name))
             })
-            .map(|a| a.browser_download_url.clone());
+            .map(pair);
         let installer = assets
             .iter()
             .find(|a| is_installer(&a.name))
-            .map(|a| a.browser_download_url.clone());
+            .map(pair);
         (portable, installer)
     } else if cfg!(target_os = "linux") {
         let linux_pkg = assets
@@ -174,7 +189,7 @@ fn select_platform_assets(assets: &[GhAsset]) -> (Option<String>, Option<String>
                     .iter()
                     .find(|a| a.name.to_lowercase().contains("linux"))
             })
-            .map(|a| a.browser_download_url.clone());
+            .map(pair);
         (linux_pkg, None)
     } else if cfg!(target_os = "macos") {
         let arch_hint = if cfg!(target_arch = "aarch64") {
@@ -193,11 +208,63 @@ fn select_platform_assets(assets: &[GhAsset]) -> (Option<String>, Option<String>
                     .iter()
                     .find(|a| a.name.to_lowercase().contains("macos"))
             })
-            .map(|a| a.browser_download_url.clone());
+            .map(pair);
         (mac_pkg, None)
     } else {
         (None, None)
     }
+}
+
+/// Parses a `SHA256SUMS.txt` file and returns the expected lowercase hex digest for `asset_name`.
+pub fn parse_sha256sums_for_asset(sums_text: &str, asset_name: &str) -> Option<String> {
+    for line in sums_text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(hash) = parts.next() else { continue };
+        let Some(name) = parts.next() else { continue };
+        let clean_name = name.trim_start_matches('*');
+        if clean_name.eq_ignore_ascii_case(asset_name)
+            && hash.len() == 64
+            && hash.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return Some(hash.to_lowercase());
+        }
+    }
+    None
+}
+
+fn verify_asset_sha256(
+    file_path: &std::path::Path,
+    asset_name: Option<&str>,
+    sha256sums_url: Option<&str>,
+    proxy: &ProxyConfig,
+) -> Result<(), String> {
+    let (Some(name), Some(sums_url)) = (asset_name, sha256sums_url) else {
+        return Ok(());
+    };
+    let agent = net::build_http_agent(proxy, 15)?;
+    let sums_text = agent
+        .get(sums_url)
+        .header("User-Agent", &format!("AiPatch/{APP_VERSION}"))
+        .call()
+        .map_err(|e| {
+            net::sanitize_error_text(&format!("Failed to download SHA256SUMS.txt: {e}"), proxy)
+        })?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("Failed reading SHA256SUMS.txt: {e}"))?;
+
+    let Some(expected) = parse_sha256sums_for_asset(&sums_text, name) else {
+        return Ok(());
+    };
+    let actual = sha256::sha256_file_hex(file_path)
+        .map_err(|e| format!("Failed computing SHA-256 checksum: {e}"))?;
+    if actual != expected {
+        let _ = fs::remove_file(file_path);
+        return Err(format!(
+            "SHA-256 checksum mismatch for '{name}' (aborted safely).\nExpected: {expected}\nActual:   {actual}"
+        ));
+    }
+    Ok(())
 }
 
 fn stream_download_to_file<F>(
@@ -297,9 +364,11 @@ fn swap_and_relaunch(
     Ok(())
 }
 
-/// Downloads with live progress callback, verifies the executable payload, swaps in place, and relaunches.
+/// Downloads with live progress callback, verifies SHA-256 (when available) and executable magic, swaps in place, and relaunches.
 pub fn download_and_replace_exe<F>(
     download_url: &str,
+    asset_name: Option<&str>,
+    sha256sums_url: Option<&str>,
     proxy: &ProxyConfig,
     mut on_progress: F,
 ) -> Result<(), String>
@@ -313,18 +382,27 @@ where
         let new_exe = with_appended_ext(&current_exe, "new");
         let old_exe = with_appended_ext(&current_exe, "old");
         download_verified_pe(download_url, &new_exe, proxy, &mut on_progress)?;
+        verify_asset_sha256(&new_exe, asset_name, sha256sums_url, proxy)?;
         swap_and_relaunch(&current_exe, &new_exe, &old_exe)
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        download_and_replace_unix(download_url, proxy, &mut on_progress)
+        download_and_replace_unix(
+            download_url,
+            asset_name,
+            sha256sums_url,
+            proxy,
+            &mut on_progress,
+        )
     }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn download_and_replace_unix<F>(
     download_url: &str,
+    asset_name: Option<&str>,
+    sha256sums_url: Option<&str>,
     proxy: &ProxyConfig,
     on_progress: &mut F,
 ) -> Result<(), String>
@@ -338,6 +416,7 @@ where
     let old_bin = with_appended_ext(&current_exe, "old");
 
     stream_download_to_file(download_url, &archive_path, proxy, on_progress)?;
+    verify_asset_sha256(&archive_path, asset_name, sha256sums_url, proxy)?;
 
     let extract_res = (|| -> Result<(), String> {
         let f = fs::File::open(&archive_path)
@@ -416,6 +495,8 @@ where
 /// Used automatically when AiPatch is installed in a protected folder (e.g. `C:\Program Files\AiPatch`).
 pub fn download_and_run_installer<F>(
     download_url: &str,
+    asset_name: Option<&str>,
+    sha256sums_url: Option<&str>,
     proxy: &ProxyConfig,
     mut on_progress: F,
 ) -> Result<(), String>
@@ -429,6 +510,7 @@ where
             std::process::id()
         ));
         download_verified_pe(download_url, &temp_setup, proxy, &mut on_progress)?;
+        verify_asset_sha256(&temp_setup, asset_name, sha256sums_url, proxy)?;
 
         let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
         let file: Vec<u16> = temp_setup
@@ -457,7 +539,7 @@ where
     }
     #[cfg(not(windows))]
     {
-        let _ = (download_url, proxy);
+        let _ = (download_url, asset_name, sha256sums_url, proxy);
         on_progress(0, None);
         Err("Windows installer updates are only supported on Windows.".into())
     }
@@ -510,6 +592,16 @@ pub fn check_prompt_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_sha256sums_for_matching_asset() {
+        let sample = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  AiPatch-Windows-x64-Portable.exe\n";
+        assert_eq!(
+            parse_sha256sums_for_asset(sample, "AiPatch-Windows-x64-Portable.exe").as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert!(parse_sha256sums_for_asset(sample, "missing.exe").is_none());
+    }
 
     #[test]
     fn semver_comparison_works() {

@@ -233,6 +233,143 @@ impl AiPatchApp {
             }
         });
 
+        ui.add_space(6.0);
+        {
+            let cur_selected: Vec<String> = self
+                .project_files
+                .iter()
+                .filter(|f| f.selected)
+                .map(|f| f.rel_path.clone())
+                .collect();
+            let mut load_preset_idx: Option<usize> = None;
+            let mut remove_preset_idx: Option<usize> = None;
+            let mut save_preset_req = false;
+
+            egui::Frame::new()
+                .fill(p.card_bg)
+                .stroke(Stroke::new(1.0_f32, p.card_border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Presets:")
+                                .strong()
+                                .color(p.accent)
+                                .size(12.0),
+                        );
+                        if self.config.pack_presets.is_empty() {
+                            ui.label(
+                                RichText::new("Select files below and save a reusable preset.")
+                                    .size(11.5)
+                                    .color(p.text_secondary),
+                            );
+                        } else {
+                            for (idx, preset) in self.config.pack_presets.iter().enumerate() {
+                                ui.push_id(("pack_preset", idx), |ui| {
+                                    let lbl = format!("{} ({})", preset.name, preset.files.len());
+                                    let rm_tip = format!("Delete preset '{}'", preset.name);
+                                    match theme::action_chip(
+                                        ui,
+                                        &lbl,
+                                        "Select these files",
+                                        &rm_tip,
+                                        p,
+                                    ) {
+                                        theme::ChipAction::Clicked => load_preset_idx = Some(idx),
+                                        theme::ChipAction::Removed => remove_preset_idx = Some(idx),
+                                        theme::ChipAction::None => {}
+                                    }
+                                });
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let can_save =
+                                !cur_selected.is_empty() && !self.new_preset_name.trim().is_empty();
+                            if ui
+                                .add_enabled(can_save, egui::Button::new("+ Save Preset"))
+                                .clicked()
+                            {
+                                save_preset_req = true;
+                            }
+                            let p_resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.new_preset_name)
+                                    .hint_text("Preset name...")
+                                    .margin(Margin::symmetric(6, 3))
+                                    .desired_width(135.0),
+                            );
+                            theme::attach_text_context_menu(
+                                &p_resp,
+                                &mut self.new_preset_name,
+                                true,
+                            );
+                            if can_save
+                                && p_resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            {
+                                save_preset_req = true;
+                            }
+                        });
+                    });
+                });
+
+            if save_preset_req {
+                let name = self.new_preset_name.trim().to_string();
+                if let Some(existing) = self
+                    .config
+                    .pack_presets
+                    .iter_mut()
+                    .find(|x| x.name.eq_ignore_ascii_case(&name))
+                {
+                    existing.name = name.clone();
+                    existing.files = cur_selected;
+                } else {
+                    self.config.pack_presets.push(crate::config::PackPreset {
+                        name: name.clone(),
+                        files: cur_selected,
+                    });
+                }
+                self.new_preset_name.clear();
+                self.save_config();
+                self.notify(format!("Saved Context Pack preset '{name}'."), false);
+            } else if let Some(idx) = remove_preset_idx {
+                let removed = self.config.pack_presets.remove(idx);
+                self.save_config();
+                self.notify(format!("Deleted preset '{}'.", removed.name), false);
+            } else if let Some(idx) = load_preset_idx {
+                let preset = self.config.pack_presets[idx].clone();
+                let wanted: std::collections::HashSet<String> = preset
+                    .files
+                    .iter()
+                    .map(|s| s.replace('\\', "/").to_lowercase())
+                    .collect();
+                let mut matched = 0usize;
+                for f in &mut self.project_files {
+                    let hit = wanted.contains(&f.rel_path.replace('\\', "/").to_lowercase());
+                    f.selected = hit;
+                    if hit {
+                        matched += 1;
+                    }
+                }
+                let missing = preset.files.len().saturating_sub(matched);
+                if missing > 0 {
+                    self.notify(
+                        format!(
+                            "Loaded preset '{}': selected {matched} file(s) ({missing} missing).",
+                            preset.name
+                        ),
+                        false,
+                    );
+                } else {
+                    self.notify(
+                        format!("Loaded preset '{}': selected {matched} file(s).", preset.name),
+                        false,
+                    );
+                }
+            }
+        }
+
         if self.show_pack_rules {
             ui.add_space(6.0);
             let mut rules_changed = false;

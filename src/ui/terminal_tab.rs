@@ -295,7 +295,7 @@ impl AiPatchApp {
                         egui::TextEdit::multiline(&mut self.terminal_input)
                             .id(input_id)
                             .desired_rows(row_count)
-                            .hint_text("Command or paste multi-line commands (Enter: run, Shift+Enter: newline, Ctrl+Enter: run all, ↑/↓: history)...")
+                            .hint_text("Enter command (Shift+Enter: newline, Ctrl+Enter: run all, ↑/↓: history)")
                             .font(egui::TextStyle::Monospace)
                             .margin(Margin::symmetric(10, 6))
                             .desired_width(input_w),
@@ -390,6 +390,116 @@ impl AiPatchApp {
                 });
             }
         });
+        }
+
+        if !self.terminal_expanded {
+            ui.add_space(6.0);
+            let mut run_fav: Option<(String, bool)> = None;
+            let mut remove_fav_idx: Option<usize> = None;
+            let mut pin_req = false;
+            let pin_candidate = if !self.terminal_input.trim().is_empty() {
+                Some(self.terminal_input.trim().to_string())
+            } else {
+                self.terminal_cmd_history.last().cloned()
+            };
+            let already_pinned = pin_candidate
+                .as_ref()
+                .is_some_and(|c| self.config.terminal_favorites.iter().any(|x| x == c));
+            let shift_held = ui.input(|i| i.modifiers.shift);
+
+            egui::Frame::new()
+                .fill(p.card_bg)
+                .stroke(Stroke::new(1.0_f32, p.card_border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Favorites:")
+                                .strong()
+                                .color(p.accent)
+                                .size(12.0),
+                        );
+                        if self.config.terminal_favorites.is_empty() {
+                            ui.label(
+                                RichText::new("Type a frequent command above and click + Pin.")
+                                    .size(11.5)
+                                    .color(p.text_secondary),
+                            );
+                        } else {
+                            for (idx, fav) in self.config.terminal_favorites.iter().enumerate() {
+                                ui.push_id(("term_fav", idx), |ui| {
+                                    let single_line =
+                                        fav.replace("\r\n", "\n").replace('\n', " ⏎ ");
+                                    let short: String = if single_line.chars().count() > 28 {
+                                        format!(
+                                            "{}…",
+                                            single_line.chars().take(27).collect::<String>()
+                                        )
+                                    } else {
+                                        single_line
+                                    };
+                                    let tip = if is_running {
+                                        format!("{fav}\n(Click to load into input)")
+                                    } else {
+                                        format!(
+                                            "{fav}\n(Click to run • Shift+Click to edit)"
+                                        )
+                                    };
+                                    match theme::action_chip(ui, &short, &tip, "Unpin command", p) {
+                                        theme::ChipAction::Clicked => {
+                                            run_fav = Some((fav.clone(), shift_held));
+                                        }
+                                        theme::ChipAction::Removed => {
+                                            remove_fav_idx = Some(idx);
+                                        }
+                                        theme::ChipAction::None => {}
+                                    }
+                                });
+                            }
+                        }
+                        let pin_lbl = if already_pinned { "Pinned" } else { "+ Pin" };
+                        let pin_btn = ui
+                            .add_enabled(
+                                pin_candidate.is_some() && !already_pinned,
+                                egui::Button::new(pin_lbl),
+                            )
+                            .on_hover_text("Pin current input (or last run command) for this project")
+                            .on_disabled_hover_text(if already_pinned {
+                                "This command is already pinned"
+                            } else {
+                                "Enter or run a command first to pin it"
+                            });
+                        if pin_btn.clicked() {
+                            pin_req = true;
+                        }
+                    });
+                });
+
+            if pin_req {
+                if let Some(cmd) = pin_candidate {
+                    if !self
+                        .config
+                        .terminal_favorites
+                        .iter()
+                        .any(|x| x == &cmd)
+                    {
+                        self.config.terminal_favorites.push(cmd.clone());
+                        self.save_config();
+                        self.notify(format!("Pinned command '{cmd}'."), false);
+                    }
+                }
+            } else if let Some(idx) = remove_fav_idx {
+                self.config.terminal_favorites.remove(idx);
+                self.save_config();
+            } else if let Some((cmd, edit_only)) = run_fav {
+                if is_running || edit_only {
+                    self.terminal_input = cmd;
+                } else {
+                    self.spawn_manual_terminal_command(cmd, ctx.clone());
+                }
+            }
         }
 
         if let Some(warn) = self.terminal_timeout_warning.clone() {

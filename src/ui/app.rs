@@ -253,6 +253,8 @@ pub struct AiPatchApp {
     pub(super) show_raw_editor: bool,
     pub(super) patch_filter: String,
     pub(super) patch_errors_only: bool,
+    pub(super) queued_patches: Vec<String>,
+    pub(super) show_patch_queue: bool,
     pub(super) excluded_patch_indices: HashSet<usize>,
     pub(super) current_doc: Option<PatchDocument>,
     pub(super) active_fix_targets: Vec<FixTargetSpec>,
@@ -291,6 +293,7 @@ pub struct AiPatchApp {
     // Context Pack tab state
     pub(super) project_files: Vec<ProjectFileItem>,
     pub(super) file_filter: String,
+    pub(super) new_preset_name: String,
     pub(super) show_pack_rules: bool,
     pub(super) new_ignore_folder: String,
     pub(super) new_ignore_file_pattern: String,
@@ -460,6 +463,8 @@ impl AiPatchApp {
             show_raw_editor: false,
             patch_filter: String::new(),
             patch_errors_only: false,
+            queued_patches: Vec::new(),
+            show_patch_queue: false,
             excluded_patch_indices: HashSet::new(),
             current_doc: None,
             active_fix_targets: Vec::new(),
@@ -492,6 +497,7 @@ impl AiPatchApp {
             archive_password_prompt: None,
             project_files: Vec::new(),
             file_filter: initial_filter,
+            new_preset_name: String::new(),
             show_pack_rules: false,
             new_ignore_folder: String::new(),
             new_ignore_file_pattern: String::new(),
@@ -574,10 +580,14 @@ impl AiPatchApp {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn spawn_install_app_update(
         &mut self,
         exe_url: Option<String>,
+        exe_name: Option<String>,
         installer_url: Option<String>,
+        installer_name: Option<String>,
+        sha256sums_url: Option<String>,
         ctx: egui::Context,
     ) {
         if self.installing_app_update {
@@ -587,19 +597,19 @@ impl AiPatchApp {
         // so Windows Registry DisplayVersion (Installed Apps) and shortcuts stay updated.
         let prefer_installer =
             cfg!(windows) && (AppConfig::is_installed_mode() || !AppConfig::is_exe_dir_writable());
-        let (use_installer, target_url) = if prefer_installer {
+        let (use_installer, target_url, target_name) = if prefer_installer {
             if let Some(u) = installer_url {
-                (true, u)
+                (true, u, installer_name)
             } else if let Some(u) = exe_url {
-                (false, u)
+                (false, u, exe_name)
             } else {
                 self.notify("No downloadable update asset found for this release.", true);
                 return;
             }
         } else if let Some(u) = exe_url {
-            (false, u)
+            (false, u, exe_name)
         } else if let Some(u) = installer_url {
-            (true, u)
+            (true, u, installer_name)
         } else {
             self.notify("No downloadable update asset found for this release.", true);
             return;
@@ -619,15 +629,27 @@ impl AiPatchApp {
             let tx_prog = tx.clone();
             let ctx_prog = ctx.clone();
             let result = if use_installer {
-                updater::download_and_run_installer(&target_url, &proxy, move |downloaded, total| {
-                    let _ = tx_prog.send(BgEvent::AppUpdateProgress { downloaded, total });
-                    ctx_prog.request_repaint();
-                })
+                updater::download_and_run_installer(
+                    &target_url,
+                    target_name.as_deref(),
+                    sha256sums_url.as_deref(),
+                    &proxy,
+                    move |downloaded, total| {
+                        let _ = tx_prog.send(BgEvent::AppUpdateProgress { downloaded, total });
+                        ctx_prog.request_repaint();
+                    },
+                )
             } else {
-                updater::download_and_replace_exe(&target_url, &proxy, move |downloaded, total| {
-                    let _ = tx_prog.send(BgEvent::AppUpdateProgress { downloaded, total });
-                    ctx_prog.request_repaint();
-                })
+                updater::download_and_replace_exe(
+                    &target_url,
+                    target_name.as_deref(),
+                    sha256sums_url.as_deref(),
+                    &proxy,
+                    move |downloaded, total| {
+                        let _ = tx_prog.send(BgEvent::AppUpdateProgress { downloaded, total });
+                        ctx_prog.request_repaint();
+                    },
+                )
             };
             let _ = tx.send(BgEvent::AppUpdateInstallFinished(result));
             ctx.request_repaint();
@@ -820,6 +842,15 @@ impl AiPatchApp {
                     self.archive_password_prompt = None;
                     match *result {
                         Ok(report) => {
+                            if report.applied_count > 0 {
+                                self.config.total_patches_applied =
+                                    self.config.total_patches_applied.saturating_add(1);
+                                self.config.total_tokens_saved = self
+                                    .config
+                                    .total_tokens_saved
+                                    .saturating_add(report.tokens_saved_est);
+                                let _ = self.config.save();
+                            }
                             let packed_res = report.packed_context.clone();
                             if let Some(snap) = report.backup {
                                 self.last_backup = Some(snap);
@@ -2041,6 +2072,25 @@ impl AiPatchApp {
             self.active_fix_targets.clear();
         }
 
+        // Preserve any previously loaded unapplied patch inside the draft queue so nothing is lost on accidental copy.
+        let mut queued_note = "";
+        if self.current_doc.is_some()
+            && !self.raw_input.trim().is_empty()
+            && self.raw_input.trim() != txt.trim()
+            && self
+                .queued_patches
+                .last()
+                .map(|p| p.trim())
+                != Some(self.raw_input.trim())
+        {
+            self.queued_patches.push(self.raw_input.clone());
+            if self.queued_patches.len() > 20 {
+                let extra = self.queued_patches.len() - 20;
+                self.queued_patches.drain(0..extra);
+            }
+            queued_note = " (previous patch saved in Queue)";
+        }
+
         self.raw_input = txt;
         self.parse_error = None;
         self.parse_error_line = None;
@@ -2053,7 +2103,7 @@ impl AiPatchApp {
             &self.config,
         ));
         self.current_doc = Some(incoming_doc);
-        Ok("AI Patch loaded! Review & Apply.".into())
+        Ok(format!("AI Patch loaded! Review & Apply.{queued_note}"))
     }
 
     pub(super) fn paste_patch_from_clipboard(&mut self, ctx: &egui::Context) {
@@ -2069,6 +2119,26 @@ impl AiPatchApp {
             Ok(msg) => self.notify(msg, false),
             Err(err) => self.notify(err, true),
         }
+    }
+
+    pub(super) fn restore_queued_patch(&mut self, idx: usize) {
+        if idx >= self.queued_patches.len() || self.applying_patch {
+            return;
+        }
+        let restored = self.queued_patches.remove(idx);
+        if self.current_doc.is_some()
+            && !self.raw_input.trim().is_empty()
+            && self.raw_input.trim() != restored.trim()
+        {
+            self.queued_patches.push(self.raw_input.clone());
+            if self.queued_patches.len() > 20 {
+                let extra = self.queued_patches.len() - 20;
+                self.queued_patches.drain(0..extra);
+            }
+        }
+        self.raw_input = restored;
+        self.refresh_preview();
+        self.notify("Restored queued patch.", false);
     }
 
     pub(super) fn refresh_preview(&mut self) {
@@ -2690,6 +2760,58 @@ impl eframe::App for AiPatchApp {
             }
         }
         self.poll_clipboard_if_enabled(ctx);
+
+        // Global shortcuts: Ctrl/Cmd+1..7 for tabs and Ctrl/Cmd+Enter to Apply in Patch tab.
+        let has_modal = self.show_clone_dialog
+            || self.confirm_action.is_some()
+            || self.oversize_prompt.is_some()
+            || self.archive_password_prompt.is_some();
+        if !has_modal {
+            let nav_shortcut = ctx.input_mut(|i| {
+                [
+                    (egui::Key::Num1, ActiveTab::Patch),
+                    (egui::Key::Num2, ActiveTab::ContextPack),
+                    (egui::Key::Num3, ActiveTab::Prompt),
+                    (egui::Key::Num4, ActiveTab::Terminal),
+                    (egui::Key::Num5, ActiveTab::History),
+                    (egui::Key::Num6, ActiveTab::Settings),
+                    (egui::Key::Num7, ActiveTab::About),
+                ]
+                .into_iter()
+                .find_map(|(key, tab)| i.consume_key(egui::Modifiers::COMMAND, key).then_some(tab))
+            });
+            if let Some(tab) = nav_shortcut {
+                self.active_tab = tab;
+                if tab == ActiveTab::ContextPack && !self.files_loaded && !self.scanning_files {
+                    self.spawn_scan_project_files(ctx.clone());
+                }
+                if tab == ActiveTab::History {
+                    self.history_records = self.load_visible_history();
+                }
+            }
+            if self.active_tab == ActiveTab::Patch
+                && !self.applying_patch
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter))
+            {
+                let ready = self.current_plan.as_ref().is_some_and(|pl| {
+                    let has_shell = applier::plan_has_shell_commands(pl);
+                    let selected: Vec<_> = pl
+                        .previews
+                        .iter()
+                        .enumerate()
+                        .filter(|(idx, _)| !self.excluded_patch_indices.contains(idx))
+                        .collect();
+                    !selected.is_empty()
+                        && selected
+                            .iter()
+                            .all(|(_, it)| !matches!(it.status, OpStatus::Error(_)))
+                        && !(has_shell && self.terminal_running)
+                });
+                if ready {
+                    self.execute_current_plan(ctx.clone(), false);
+                }
+            }
+        }
 
         let p = FluentPalette::for_theme(self.config.dark_mode, self.config.accent_color);
 

@@ -3,6 +3,12 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PackPreset {
+    pub name: String,
+    pub files: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum StorageLocation {
     /// Store config and backups in a hidden .aipatch folder next to the executable (fully portable)
@@ -224,6 +230,12 @@ pub struct AppConfig {
     /// Legacy combined ignore list kept for backward compatibility with older config.json files
     pub pack_ignore_patterns: Vec<String>,
     pub pack_last_filter: String,
+    pub pack_presets: Vec<PackPreset>,
+    pub terminal_favorites: Vec<String>,
+
+    // --- Local Token Savings Stats (offline, never sent anywhere) ---
+    pub total_tokens_saved: u64,
+    pub total_patches_applied: u64,
 
     // --- Appearance & Notifications (Windows 11 Fluent Design 2) ---
     pub dark_mode: bool,
@@ -267,6 +279,8 @@ pub struct ProjectProfile {
     pub pack_ignore_folders: Vec<String>,
     pub pack_ignore_file_patterns: Vec<String>,
     pub pack_last_filter: String,
+    pub pack_presets: Vec<PackPreset>,
+    pub terminal_favorites: Vec<String>,
 
     pub dark_mode: bool,
     pub accent_color: AccentPreset,
@@ -312,6 +326,8 @@ impl ProjectProfile {
             pack_ignore_folders: cfg.pack_ignore_folders.clone(),
             pack_ignore_file_patterns: cfg.pack_ignore_file_patterns.clone(),
             pack_last_filter: cfg.pack_last_filter.clone(),
+            pack_presets: cfg.pack_presets.clone(),
+            terminal_favorites: cfg.terminal_favorites.clone(),
             dark_mode: cfg.dark_mode,
             accent_color: cfg.accent_color,
             always_on_top: cfg.always_on_top,
@@ -349,6 +365,8 @@ impl ProjectProfile {
         cfg.pack_ignore_folders = self.pack_ignore_folders.clone();
         cfg.pack_ignore_file_patterns = self.pack_ignore_file_patterns.clone();
         cfg.pack_last_filter = self.pack_last_filter.clone();
+        cfg.pack_presets = self.pack_presets.clone();
+        cfg.terminal_favorites = self.terminal_favorites.clone();
         cfg.dark_mode = self.dark_mode;
         cfg.accent_color = self.accent_color;
         cfg.always_on_top = self.always_on_top;
@@ -423,6 +441,11 @@ impl Default for AppConfig {
             pack_ignore_file_patterns: vec!["*.exe".into(), "*.dll".into(), "*.lock".into()],
             pack_ignore_patterns: Vec::new(),
             pack_last_filter: String::new(),
+            pack_presets: Vec::new(),
+            terminal_favorites: Vec::new(),
+
+            total_tokens_saved: 0,
+            total_patches_applied: 0,
 
             dark_mode: true,
             accent_color: AccentPreset::Blue,

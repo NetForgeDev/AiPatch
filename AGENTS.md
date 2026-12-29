@@ -21,6 +21,7 @@ Guidance for AI coding agents working in `NetForgeDev/AiPatch` (cross-platform W
 - `src/core/archive.rs` — Shared Pure-Rust `.zip` (including AES/ZipCrypto encrypted ZIP password verification) & `.tar.gz`/`.tgz` compressor/extractor guarded against Zip Slip and Zip Bombs.
 - `src/core/downloader.rs` — Streaming HTTP/HTTPS downloader with `TransferControl` (Pause/Resume/Cancel + Range resume), interactive oversize confirmation hook, and `archive::extract_archive_safe` delegation.
 - `src/core/runner.rs` — Non-blocking PowerShell/CMD runner (`CREATE_NO_WINDOW`, UTF-8, live stdout/stderr streaming, interactive `stdin` pipe, non-destructive timeout alert or opt-in auto-kill, process-tree `taskkill`, danger-pattern detector, and manual Win32 `ShellExecuteW("runas")` UAC launcher).
+- `src/core/sha256.rs` — Pure-Rust streaming SHA-256 (FIPS 180-4) verifying downloaded release binaries against `SHA256SUMS.txt` in `src/updater.rs`.
 - `src/core/applier.rs`, `src/core/applier_match.rs` & `src/core/applier_fix.rs` — Dry-run `build_plan` (with symlink sandbox & binary VFS), streaming `apply_plan_with_callbacks` (per-op `ApplyReport`), `reapply_snapshot_with_password`, pure in-memory matching (`applier_match`: exact/fuzzy/token-normalized `@@FIND`, single-pass multi-block error reporting, delimiter balance warnings), and Fix Mode merging/error context (`applier_fix`: `@@PACK`-safe merging, non-edit op error formatting).
 - `src/core/backup.rs` — Project-scoped snapshots & Undo under `{data_dir}/backups/` (including `append_paths_to_snapshot` for archive extracts and `has_shell_commands` tracking).
 - `src/core/diff.rs` — Pure-Rust Myers diff engine (with common prefix/suffix trimming and bounded fallback for massive rewrites) powering multi-hunk Diff Previews.
@@ -49,5 +50,5 @@ Guidance for AI coding agents working in `NetForgeDev/AiPatch` (cross-platform W
 - **Responsive Overflow-Safe Banners:** Always use `theme::fluent_action_banner` (never ad-hoc `ui.horizontal` with unwrapped `ui.label` + `right_to_left` buttons) and add `.wrap()` on dynamic error/warning labels inside cards so long paths never push buttons off-screen or widen `CentralPanel`.
 
 ## Boundaries
-- **Always:** Run `cargo test` with 0 warnings; edit `PROMPT.md` directly (embedded at compile time in `src/prompt.rs`); update `AGENTS.md` whenever modules, commands, or invariants change.
+- **Always:** Run `cargo test` and `cargo clippy --all-targets` with 0 warnings; edit `PROMPT.md` directly (embedded at compile time in `src/prompt.rs`); wrap `@@...` tokens in backticks (e.g. `` `@@RUN` ``) in Git commit/tag messages so GitHub never parses them as `@user` mentions (`.github/workflows/release.yml` also auto-protects Release Notes); update `AGENTS.md` whenever modules, commands, or invariants change.
 - **Never:** Introduce silent edit dropping in `parser.rs`, weaken `resolve_safe_path` sandboxing, or add heavy native C/JS runtimes.

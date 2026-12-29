@@ -96,7 +96,9 @@ impl AiPatchApp {
                             )
                             .clicked()
                     } else {
-                        apply_resp.clicked()
+                        apply_resp
+                            .on_hover_text("Apply changes (Ctrl+Enter)")
+                            .clicked()
                     };
                     if apply_clicked {
                         self.execute_current_plan(ctx.clone(), false);
@@ -169,7 +171,9 @@ impl AiPatchApp {
                         )
                         .clicked()
                 } else {
-                    apply_resp.clicked()
+                    apply_resp
+                        .on_hover_text("Apply changes (Ctrl+Enter)")
+                        .clicked()
                 };
                 if apply_clicked {
                     self.execute_current_plan(ctx.clone(), false);
@@ -180,6 +184,97 @@ impl AiPatchApp {
         ui.add_space(10.0);
 
         // Live execution monitor for active downloads (Pause/Resume/Cancel) or shell commands (Stop/Terminal)
+        if !self.queued_patches.is_empty() {
+            let q_len = self.queued_patches.len();
+            let toggle_lbl = if self.show_patch_queue {
+                "Hide List"
+            } else {
+                "Show Queue"
+            };
+            let badge_lbl = format!("QUEUE ({q_len})");
+            if let Some(clicked) = theme::fluent_action_banner(
+                ui,
+                p.accent_soft,
+                p.accent,
+                Some((&badge_lbl, p.accent_text, p.accent)),
+                "Previous unapplied patch(es) were saved so nothing is lost.",
+                p.text_primary,
+                &[
+                    theme::BannerAction::primary("Restore Latest"),
+                    theme::BannerAction::normal(toggle_lbl),
+                    theme::BannerAction::normal("Clear Queue"),
+                ],
+                p,
+            ) {
+                match clicked {
+                    0 => self.restore_queued_patch(q_len - 1),
+                    1 => self.show_patch_queue = !self.show_patch_queue,
+                    _ => {
+                        self.queued_patches.clear();
+                        self.show_patch_queue = false;
+                    }
+                }
+            }
+            if self.show_patch_queue && !self.queued_patches.is_empty() {
+                ui.add_space(4.0);
+                let mut restore_idx = None;
+                let mut remove_idx = None;
+                theme::fluent_card(p).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    for (idx, q_raw) in self.queued_patches.iter().enumerate().rev() {
+                        let first = q_raw
+                            .lines()
+                            .find(|l| !l.trim().is_empty())
+                            .unwrap_or("(empty)")
+                            .trim();
+                        let preview: String = first.chars().take(64).collect();
+                        ui.push_id(("queued_patch", idx), |ui| {
+                            ui.horizontal(|ui| {
+                                theme::badge(
+                                    ui,
+                                    &format!("#{}", idx + 1),
+                                    p.accent,
+                                    p.accent_soft,
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(preview).monospace().size(12.0),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button("×").clicked() {
+                                            remove_idx = Some(idx);
+                                        }
+                                        if ui
+                                            .add_enabled(
+                                                !self.applying_patch,
+                                                egui::Button::new("Restore"),
+                                            )
+                                            .clicked()
+                                        {
+                                            restore_idx = Some(idx);
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    }
+                });
+                if let Some(rm) = remove_idx {
+                    self.queued_patches.remove(rm);
+                    if self.queued_patches.is_empty() {
+                        self.show_patch_queue = false;
+                    }
+                } else if let Some(ri) = restore_idx {
+                    self.restore_queued_patch(ri);
+                }
+            }
+            ui.add_space(8.0);
+        }
+
         if self.applying_patch {
             if let Some(dl) = self.active_download.clone() {
                 let avail_w = ui.available_width().max(160.0);

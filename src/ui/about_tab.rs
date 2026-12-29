@@ -68,6 +68,29 @@ impl AiPatchApp {
                 });
 
                 ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    theme::badge(
+                        ui,
+                        &format!("Patches Applied: {}", self.config.total_patches_applied),
+                        p.accent,
+                        p.accent_soft,
+                    );
+                    theme::badge(
+                        ui,
+                        &format!(
+                            "Est. Tokens Saved: ~{}",
+                            format_token_count(self.config.total_tokens_saved)
+                        ),
+                        p.success,
+                        p.success_bg,
+                    );
+                    ui.label(
+                        RichText::new("(offline estimate; never leaves your PC)")
+                            .size(11.0)
+                            .color(p.text_secondary),
+                    );
+                });
+                ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(4.0);
                 ui.label(
@@ -212,7 +235,10 @@ impl AiPatchApp {
                             {
                                 self.spawn_install_app_update(
                                     rel.exe_download_url.clone(),
+                                    rel.exe_asset_name.clone(),
                                     rel.installer_download_url.clone(),
+                                    rel.installer_asset_name.clone(),
+                                    rel.sha256sums_url.clone(),
                                     ctx.clone(),
                                 );
                             }
@@ -229,11 +255,11 @@ impl AiPatchApp {
                     });
                     ui.add_space(4.0);
                     let upd_note = if !cfg!(windows) {
-                        "Clean In-Place Update: downloads the native platform archive, verifies the binary, swaps it in place, and relaunches automatically."
+                        "Clean In-Place Update: downloads the native platform archive, verifies SHA-256 (SHA256SUMS.txt) and binary magic, swaps it in place, and relaunches automatically."
                     } else if AppConfig::is_installed_mode() || !AppConfig::is_exe_dir_writable() {
-                        "Installed Mode Update: downloads AiPatch-Windows-x64-Setup.exe and runs a silent upgrade so Windows Installed Apps version, shortcuts, and binary all stay in sync."
+                        "Installed Mode Update: downloads AiPatch-Windows-x64-Setup.exe, verifies SHA-256 (SHA256SUMS.txt), and runs a silent upgrade so Installed Apps version and binary stay in sync."
                     } else {
-                        "Clean In-Place Update: swaps only the executable in its current folder and relaunches automatically without touching your config or backups."
+                        "Clean In-Place Update: verifies SHA-256 (SHA256SUMS.txt) and PE magic, swaps only the executable in place, and relaunches automatically without touching config or backups."
                     };
                     ui.label(RichText::new(upd_note).size(11.0).color(p.text_secondary));
                 }
@@ -311,6 +337,16 @@ impl AiPatchApp {
             });
                 });
         });
+    }
+}
+
+fn format_token_count(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        format!("{:.2}M", tokens as f64 / 1_000_000.0)
+    } else if tokens >= 10_000 {
+        format!("{:.1}k", tokens as f64 / 1_000.0)
+    } else {
+        tokens.to_string()
     }
 }
 

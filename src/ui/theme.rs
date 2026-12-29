@@ -269,6 +269,125 @@ pub fn pill_button(text: &str, active: bool, p: &FluentPalette) -> egui::Button<
     .corner_radius(CornerRadius::same(6))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChipAction {
+    None,
+    Clicked,
+    Removed,
+}
+
+/// Atomic Fluent pill chip with a clickable label and an integrated vector `×` remove icon.
+pub fn action_chip(
+    ui: &mut egui::Ui,
+    label: &str,
+    click_tip: &str,
+    remove_tip: &str,
+    p: &FluentPalette,
+) -> ChipAction {
+    let font_id = egui::FontId::monospace(12.0);
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font_id, p.text_primary));
+    let rm_w = 22.0;
+    let total_w = (galley.size().x + 12.0 + rm_w).max(48.0);
+    let height = 24.0;
+
+    let (full_rect, resp) =
+        ui.allocate_exact_size(Vec2::new(total_w, height), egui::Sense::click());
+    let rm_rect = egui::Rect::from_min_max(
+        egui::pos2(full_rect.right() - rm_w, full_rect.top()),
+        full_rect.max,
+    );
+    let body_rect = egui::Rect::from_min_max(
+        full_rect.min,
+        egui::pos2(rm_rect.left(), full_rect.bottom()),
+    );
+
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
+    let rm_hovered = resp.hovered() && pointer_pos.is_some_and(|pt| rm_rect.contains(pt));
+    let body_hovered = resp.hovered() && !rm_hovered;
+
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(full_rect) {
+        let bg = if body_hovered {
+            p.surface_hover
+        } else {
+            p.control_bg
+        };
+        let border = if rm_hovered {
+            p.danger
+        } else if body_hovered {
+            p.accent
+        } else {
+            p.control_border
+        };
+        ui.painter().rect(
+            full_rect,
+            CornerRadius::same(12),
+            bg,
+            Stroke::new(1.0_f32, border),
+            StrokeKind::Inside,
+        );
+
+        let div_x = rm_rect.left();
+        ui.painter().line_segment(
+            [
+                egui::pos2(div_x, full_rect.top() + 5.0),
+                egui::pos2(div_x, full_rect.bottom() - 5.0),
+            ],
+            Stroke::new(1.0_f32, p.card_border),
+        );
+
+        if rm_hovered {
+            ui.painter().rect(
+                rm_rect.shrink2(Vec2::new(2.0, 2.0)),
+                CornerRadius {
+                    nw: 0,
+                    sw: 0,
+                    ne: 10,
+                    se: 10,
+                },
+                p.danger_bg,
+                Stroke::NONE,
+                StrokeKind::Inside,
+            );
+        }
+
+        let text_pos = egui::pos2(
+            body_rect.left() + 10.0,
+            full_rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(text_pos, galley, p.text_primary);
+
+        let c = rm_rect.center();
+        let r = 3.2;
+        let x_col = if rm_hovered {
+            p.danger
+        } else {
+            p.text_secondary
+        };
+        let x_st = Stroke::new(1.4_f32, x_col);
+        ui.painter()
+            .line_segment([egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)], x_st);
+        ui.painter()
+            .line_segment([egui::pos2(c.x + r, c.y - r), egui::pos2(c.x - r, c.y + r)], x_st);
+    }
+
+    let resp = if rm_hovered {
+        resp.on_hover_text(remove_tip)
+    } else {
+        resp.on_hover_text(click_tip)
+    };
+    if !resp.clicked() {
+        ChipAction::None
+    } else if rm_hovered {
+        ChipAction::Removed
+    } else {
+        ChipAction::Clicked
+    }
+}
+
 pub fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
     Frame::new()
         .fill(bg)

@@ -104,6 +104,25 @@ impl OpPreview {
             action: None,
         }
     }
+
+    fn error_with_danger(
+        badge: &'static str,
+        title: impl Into<String>,
+        message: impl Into<String>,
+        danger_warning: Option<String>,
+        diff_lines: Vec<DiffLine>,
+    ) -> Self {
+        Self {
+            badge,
+            title: title.into(),
+            status: OpStatus::Error(message.into()),
+            danger_warning,
+            added_lines: 0,
+            removed_lines: 0,
+            diff_lines,
+            action: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -179,6 +198,7 @@ pub struct ApplyReport {
     pub backup: Option<BackupRecord>,
     pub errors: Vec<String>,
     pub packed_context: Option<(String, Vec<String>)>,
+    pub tokens_saved_est: u64,
 }
 
 /// Returns true when an error message came from a disabled settings safety toggle.
@@ -532,6 +552,7 @@ where
     let mut records_updated = false;
     let mut packed_context: Option<(String, Vec<String>)> = None;
     let mut stop_after_idx: Option<usize> = None;
+    let mut edit_bytes_before: u64 = 0;
 
     for (p_idx, p) in plan.previews.iter().enumerate() {
         if control.is_cancelled() {
@@ -855,20 +876,32 @@ where
                     }
                 }
             }
-            other => match execute_planned_action(other) {
-                Ok(()) => {
-                    applied_count += 1;
-                    succeeded_indices.push(p_idx);
-                }
-                Err(e) => {
-                    failed_indices.push(p_idx);
-                    errors.push(format!("{}: {e}", p.title));
-                    if has_later_run {
-                        stop_after_idx = Some(p_idx);
-                        break;
+            other => {
+                let edit_size_before = if p.badge == "EDIT" {
+                    if let PlannedAction::WriteFile { abs_path, .. } = other {
+                        fs::metadata(abs_path).map(|m| m.len()).unwrap_or(0)
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                match execute_planned_action(other) {
+                    Ok(()) => {
+                        applied_count += 1;
+                        succeeded_indices.push(p_idx);
+                        edit_bytes_before = edit_bytes_before.saturating_add(edit_size_before);
+                    }
+                    Err(e) => {
+                        failed_indices.push(p_idx);
+                        errors.push(format!("{}: {e}", p.title));
+                        if has_later_run {
+                            stop_after_idx = Some(p_idx);
+                            break;
+                        }
                     }
                 }
-            },
+            }
         }
     }
 
@@ -891,6 +924,8 @@ where
         }
     }
 
+    let tokens_saved_est = edit_bytes_before.saturating_sub(raw_patch.len() as u64) / 4;
+
     Ok(ApplyReport {
         applied_count,
         succeeded_indices,
@@ -899,6 +934,7 @@ where
         backup,
         errors,
         packed_context,
+        tokens_saved_est,
     })
 }
 
@@ -2045,38 +2081,29 @@ fn preview_run(
     let title = format!("{first_line}{multi_suffix}{cwd_suffix}");
 
     if !cfg.allow_shell_commands {
-        return OpPreview {
-            badge: "RUN",
+        return OpPreview::error_with_danger(
+            "RUN",
             title,
-            status: OpStatus::Error(
-                "Blocked by settings: shell commands (@@RUN) are disabled by default for safety. Enable in Settings -> Patch Engine & Safety."
-                    .into(),
-            ),
-            danger_warning: runner::detect_danger_warning(command).map(String::from),
-            added_lines: 0,
-            removed_lines: 0,
-            diff_lines: command
+            "Blocked by settings: shell commands (@@RUN) are disabled by default for safety. Enable in Settings -> Patch Engine & Safety.",
+            runner::detect_danger_warning(command).map(String::from),
+            command
                 .lines()
                 .map(|l| DiffLine::Context(l.to_string()))
                 .collect(),
-            action: None,
-        };
+        );
     }
 
     let cwd_abs = if let Some(rel) = cwd {
         match resolve_safe_path(project_root, rel, cfg) {
             Ok(p) => p,
             Err(e) => {
-                return OpPreview {
-                    badge: "RUN",
+                return OpPreview::error_with_danger(
+                    "RUN",
                     title,
-                    status: OpStatus::Error(e),
-                    danger_warning: runner::detect_danger_warning(command).map(String::from),
-                    added_lines: 0,
-                    removed_lines: 0,
-                    diff_lines: vec![],
-                    action: None,
-                }
+                    e,
+                    runner::detect_danger_warning(command).map(String::from),
+                    Vec::new(),
+                );
             }
         }
     } else {

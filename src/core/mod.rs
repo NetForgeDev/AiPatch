@@ -12,4 +12,5 @@ pub mod packer;
 pub mod parser;
 pub mod parser_ser;
 pub mod runner;
+pub mod sha256;
 pub mod transforms;
