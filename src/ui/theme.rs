@@ -514,7 +514,6 @@ pub fn action_chip(
 pub enum TabBtnKind {
     Normal,
     Primary,
-    Danger,
 }
 
 pub struct TabBtn<'a> {
@@ -543,15 +542,6 @@ impl<'a> TabBtn<'a> {
         }
     }
 
-    pub fn danger(label: &'a str) -> Self {
-        Self {
-            label,
-            kind: TabBtnKind::Danger,
-            enabled: true,
-            tooltip: None,
-        }
-    }
-
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -567,7 +557,6 @@ fn render_tab_btn(ui: &mut egui::Ui, act: &TabBtn<'_>, p: &FluentPalette) -> boo
     let btn = match act.kind {
         TabBtnKind::Normal => egui::Button::new(act.label),
         TabBtnKind::Primary => primary_button(act.label, p),
-        TabBtnKind::Danger => danger_button(act.label, p),
     };
     let mut resp = ui.add_enabled(act.enabled, btn);
     if let Some(tip) = act.tooltip {

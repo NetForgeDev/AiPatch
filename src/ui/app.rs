@@ -1901,13 +1901,19 @@ impl AiPatchApp {
     }
 
     pub(super) fn set_clipboard_text(&mut self, text: &str) -> bool {
-        if self.clipboard.is_none() {
-            self.clipboard = arboard::Clipboard::new().ok();
-        }
-        if let Some(cb) = self.clipboard.as_mut() {
-            if cb.set_text(text.to_string()).is_ok() {
-                self.last_clipboard_seen = text.to_string();
-                return true;
+        // Retry with a fresh handle because Windows briefly locks the clipboard during watcher/history reads.
+        for attempt in 0..3 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(15));
+                self.clipboard = arboard::Clipboard::new().ok();
+            } else if self.clipboard.is_none() {
+                self.clipboard = arboard::Clipboard::new().ok();
+            }
+            if let Some(cb) = self.clipboard.as_mut() {
+                if cb.set_text(text.to_string()).is_ok() {
+                    self.last_clipboard_seen = text.to_string();
+                    return true;
+                }
             }
         }
         false
