@@ -147,18 +147,21 @@ impl AiPatchApp {
                 );
                 if theme::fluent_toggle(ui, &mut self.config.allow_shell_commands, p)
                     .on_hover_text(
-                        "Allow AI patches to run shell commands (@@RUN). Always requires manual Apply (never Zero-Click). Synced with Settings.",
+                        "Allow AI patches to run shell commands (@@RUN). Always requires manual Apply (never Zero-Click). Does not stop an already-running command. Synced with Settings.",
                     )
                     .changed()
                 {
                     self.save_config();
-                    self.refresh_preview();
+                    if !self.applying_patch {
+                        self.refresh_preview();
+                    }
                     let msg = if self.config.allow_shell_commands {
                         "Shell commands (@@RUN) enabled (manual Apply still required)."
                     } else {
-                        "Shell commands (@@RUN) disabled."
+                        "Shell commands (@@RUN) disabled (already-running commands continue)."
                     };
                     self.notify(msg, false);
+                    ctx.request_repaint();
                 }
             });
         }
@@ -767,6 +770,7 @@ impl AiPatchApp {
                                 i.key_pressed(egui::Key::PageUp) || i.key_pressed(egui::Key::Home)
                             }) && dist_from_bottom > 10.0;
 
+                            let prev_auto_scroll = self.terminal_auto_scroll;
                             if self.terminal_auto_scroll
                                 && (user_scrolled_up || user_dragged_up || user_key_up)
                             {
@@ -778,6 +782,10 @@ impl AiPatchApp {
                             {
                                 self.terminal_auto_scroll = true;
                             }
+                            // Repaint immediately so the header's Auto-scroll checkbox and Jump ↓ sync without waiting for a click.
+                            if self.terminal_auto_scroll != prev_auto_scroll {
+                                ui.ctx().request_repaint();
+                            }
                         }
                     });
 
@@ -788,6 +796,8 @@ impl AiPatchApp {
                 }
                 if clear_req {
                     self.terminal_lines.clear();
+                    self.terminal_auto_scroll = true;
+                    ui.ctx().request_repaint();
                 }
             }
         });

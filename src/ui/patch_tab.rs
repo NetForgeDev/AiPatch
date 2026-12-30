@@ -1179,11 +1179,14 @@ impl AiPatchApp {
                         if enable_run_clicked {
                             self.config.allow_shell_commands = true;
                             self.save_config();
-                            self.refresh_preview();
+                            if !self.applying_patch {
+                                self.refresh_preview();
+                            }
                             self.notify(
                                 "Shell commands (@@RUN) enabled (manual Apply still required).",
                                 false,
                             );
+                            ctx.request_repaint();
                         }
                         if let Some((op_idx, path, err)) = copy_error_ctx {
                             self.copy_error_context_for_ai(op_idx, &path, &err);

@@ -2635,6 +2635,7 @@ impl AiPatchApp {
                             {
                                 self.config.toggle_dark_mode();
                                 self.save_config();
+                                ctx.request_repaint();
                             }
                         },
                     );
@@ -2726,6 +2727,7 @@ impl AiPatchApp {
 
                     if quick_changed {
                         self.save_config();
+                        ctx.request_repaint();
                     }
 
                     // Subtle update badge shown only when a newer GitHub release is detected
@@ -3018,6 +3020,8 @@ impl eframe::App for AiPatchApp {
             ActiveTab::ContextPack | ActiveTab::Prompt | ActiveTab::Terminal => 14,
             ActiveTab::Patch | ActiveTab::History | ActiveTab::Settings | ActiveTab::About => 0,
         };
+        let prev_tab = self.active_tab;
+        let had_toast = self.toast.is_some();
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.canvas_bg).inner_margin(Margin {
                 left: 18,
@@ -3034,5 +3038,9 @@ impl eframe::App for AiPatchApp {
                 ActiveTab::Settings => self.render_settings_tab(ui, ctx, &p),
                 ActiveTab::About => self.render_about_tab(ui, ctx, &p),
             });
+        // Repaint immediately if an in-panel action switched tabs or spawned a toast.
+        if self.active_tab != prev_tab || (!had_toast && self.toast.is_some()) {
+            ctx.request_repaint();
+        }
     }
 }

@@ -31,6 +31,20 @@ impl AiPatchApp {
         });
         let mut changed = false;
         let mut pending_migration: Option<StorageLocation> = None;
+        let prev_engine = (
+            self.config.enable_fuzzy_matching,
+            self.config.block_lazy_placeholders,
+            self.config.preserve_line_endings,
+            self.config.allow_file_deletion,
+            self.config.allow_file_move,
+            self.config.protect_self_executable,
+            self.config.allow_network_downloads,
+            self.config.max_download_mb,
+            self.config.allow_shell_commands,
+            self.config.default_shell,
+            self.config.command_timeout_secs,
+            self.config.auto_kill_on_timeout,
+        );
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Frame::new()
@@ -891,11 +905,29 @@ impl AiPatchApp {
                 });
         });
 
+        let cur_engine = (
+            self.config.enable_fuzzy_matching,
+            self.config.block_lazy_placeholders,
+            self.config.preserve_line_endings,
+            self.config.allow_file_deletion,
+            self.config.allow_file_move,
+            self.config.protect_self_executable,
+            self.config.allow_network_downloads,
+            self.config.max_download_mb,
+            self.config.allow_shell_commands,
+            self.config.default_shell,
+            self.config.command_timeout_secs,
+            self.config.auto_kill_on_timeout,
+        );
         if let Some(new_loc) = pending_migration {
             self.migrate_storage_location(new_loc);
         } else if changed {
             self.save_config();
-            self.refresh_preview();
+            // Rebuild patch preview only when Patch Engine & Safety rules actually changed.
+            if cur_engine != prev_engine && !self.applying_patch {
+                self.refresh_preview();
+            }
+            ctx.request_repaint();
         }
     }
 }
