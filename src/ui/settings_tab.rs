@@ -49,20 +49,16 @@ impl AiPatchApp {
                     );
                     ui.add_space(4.0);
                     theme::fluent_card(p).show(ui, |ui| {
+                        let mut dark_checked = self.config.dark_mode;
                         if theme::setting_toggle_row(
                             ui,
                             "Dark Mode",
-                            "Switch between Dark and Light surface themes.",
-                            &mut self.config.dark_mode,
+                            "Switch between your remembered Dark and Light themes.",
+                            &mut dark_checked,
                             p,
-                        ) {
-                            if self.config.dark_mode != self.config.theme_preset.is_dark() {
-                                self.config.theme_preset = if self.config.dark_mode {
-                                    ThemePreset::FluentDark
-                                } else {
-                                    ThemePreset::FluentLight
-                                };
-                            }
+                        ) && dark_checked != self.config.dark_mode
+                        {
+                            self.config.toggle_dark_mode();
                             changed = true;
                         }
                         ui.separator();
@@ -98,8 +94,7 @@ impl AiPatchApp {
                                             self.config.accent_color,
                                             p,
                                         ) {
-                                            self.config.theme_preset = *preset;
-                                            self.config.dark_mode = preset.is_dark();
+                                            self.config.select_theme_preset(*preset);
                                             changed = true;
                                         }
                                         // Subtle divider between the 6 dark themes and 3 light themes.

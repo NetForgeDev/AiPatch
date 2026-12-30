@@ -410,6 +410,17 @@ impl AiPatchApp {
         let _ = config.save();
         let initial_theme = config.effective_theme();
         config.theme_preset = initial_theme;
+        if initial_theme.is_dark()
+            && config.last_dark_theme.is_none()
+            && initial_theme != ThemePreset::FluentDark
+        {
+            config.last_dark_theme = Some(initial_theme);
+        } else if !initial_theme.is_dark()
+            && config.last_light_theme.is_none()
+            && initial_theme != ThemePreset::FluentLight
+        {
+            config.last_light_theme = Some(initial_theme);
+        }
         theme::apply_fluent_style(&cc.egui_ctx, initial_theme, config.accent_color);
         cc.egui_ctx.set_zoom_factor(config.ui_scale);
 
@@ -2616,13 +2627,13 @@ impl AiPatchApp {
                         Vec2::new(180.0, 32.0),
                         egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
                         |ui| {
-                            if ui.button(theme_label).clicked() {
-                                self.config.dark_mode = !self.config.dark_mode;
-                                self.config.theme_preset = if self.config.dark_mode {
-                                    ThemePreset::FluentDark
-                                } else {
-                                    ThemePreset::FluentLight
-                                };
+                            let next_theme = self.config.next_toggle_theme();
+                            if ui
+                                .button(theme_label)
+                                .on_hover_text(format!("Switch to {}", next_theme.label()))
+                                .clicked()
+                            {
+                                self.config.toggle_dark_mode();
                                 self.save_config();
                             }
                         },

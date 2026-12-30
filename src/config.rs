@@ -289,6 +289,8 @@ pub struct AppConfig {
     // --- Appearance & Notifications (Windows 11 Fluent Design 2) ---
     pub dark_mode: bool,
     pub theme_preset: ThemePreset,
+    pub last_dark_theme: Option<ThemePreset>,
+    pub last_light_theme: Option<ThemePreset>,
     pub accent_color: AccentPreset,
     pub always_on_top: bool,
     pub ui_scale: f32,
@@ -334,6 +336,8 @@ pub struct ProjectProfile {
 
     pub dark_mode: bool,
     pub theme_preset: ThemePreset,
+    pub last_dark_theme: Option<ThemePreset>,
+    pub last_light_theme: Option<ThemePreset>,
     pub accent_color: AccentPreset,
     pub always_on_top: bool,
     pub ui_scale: f32,
@@ -381,6 +385,8 @@ impl ProjectProfile {
             terminal_favorites: cfg.terminal_favorites.clone(),
             dark_mode: cfg.dark_mode,
             theme_preset: cfg.theme_preset,
+            last_dark_theme: cfg.last_dark_theme,
+            last_light_theme: cfg.last_light_theme,
             accent_color: cfg.accent_color,
             always_on_top: cfg.always_on_top,
             ui_scale: cfg.ui_scale,
@@ -421,6 +427,8 @@ impl ProjectProfile {
         cfg.terminal_favorites = self.terminal_favorites.clone();
         cfg.dark_mode = self.dark_mode;
         cfg.theme_preset = self.theme_preset;
+        cfg.last_dark_theme = self.last_dark_theme;
+        cfg.last_light_theme = self.last_light_theme;
         cfg.accent_color = self.accent_color;
         cfg.always_on_top = self.always_on_top;
         cfg.ui_scale = self.ui_scale;
@@ -502,6 +510,8 @@ impl Default for AppConfig {
 
             dark_mode: true,
             theme_preset: ThemePreset::FluentDark,
+            last_dark_theme: None,
+            last_light_theme: None,
             accent_color: AccentPreset::Blue,
             always_on_top: false,
             ui_scale: 1.0,
@@ -531,6 +541,44 @@ impl AppConfig {
         } else {
             ThemePreset::FluentLight
         }
+    }
+
+    /// Selects a surface theme and remembers it as the user's preferred Dark or Light preset.
+    pub fn select_theme_preset(&mut self, preset: ThemePreset) {
+        self.theme_preset = preset;
+        self.dark_mode = preset.is_dark();
+        if preset.is_dark() {
+            self.last_dark_theme = Some(preset);
+        } else {
+            self.last_light_theme = Some(preset);
+        }
+    }
+
+    /// Computes the theme that Dark/Light toggle will switch to (with smart `Nord` <-> `NordSnow` fallback).
+    pub fn next_toggle_theme(&self) -> ThemePreset {
+        let current = self.effective_theme();
+        if current.is_dark() {
+            if let Some(light) = self.last_light_theme.filter(|t| !t.is_dark()) {
+                light
+            } else if current == ThemePreset::Nord {
+                ThemePreset::NordSnow
+            } else {
+                ThemePreset::FluentLight
+            }
+        } else if let Some(dark) = self.last_dark_theme.filter(|t| t.is_dark()) {
+            dark
+        } else if current == ThemePreset::NordSnow {
+            ThemePreset::Nord
+        } else {
+            ThemePreset::FluentDark
+        }
+    }
+
+    /// Toggles between Dark and Light mode while preserving each mode's remembered theme preset.
+    pub fn toggle_dark_mode(&mut self) {
+        let target = self.next_toggle_theme();
+        self.theme_preset = target;
+        self.dark_mode = target.is_dark();
     }
 
     pub fn default_prompt(&self) -> &str {
@@ -1072,6 +1120,33 @@ mod tests {
 
         let _ = fs::remove_file(AppConfig::pointer_file_path());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn theme_toggle_remembers_last_dark_and_light_and_pairs_nord() {
+        let mut cfg = AppConfig::default();
+
+        // User picks Nord with no explicit light choice -> smart pairs with NordSnow without locking it in.
+        cfg.select_theme_preset(ThemePreset::Nord);
+        cfg.toggle_dark_mode();
+        assert_eq!(cfg.theme_preset, ThemePreset::NordSnow);
+        assert!(!cfg.dark_mode);
+        cfg.toggle_dark_mode();
+        assert_eq!(cfg.theme_preset, ThemePreset::Nord);
+        assert!(cfg.dark_mode);
+
+        // Switching dark theme to Catppuccin falls back to FluentLight until a light theme is picked.
+        cfg.select_theme_preset(ThemePreset::Catppuccin);
+        cfg.toggle_dark_mode();
+        assert_eq!(cfg.theme_preset, ThemePreset::FluentLight);
+
+        // Explicitly picked pair is remembered across endless toggles.
+        cfg.select_theme_preset(ThemePreset::TokyoNight);
+        cfg.select_theme_preset(ThemePreset::WarmPaper);
+        cfg.toggle_dark_mode();
+        assert_eq!(cfg.theme_preset, ThemePreset::TokyoNight);
+        cfg.toggle_dark_mode();
+        assert_eq!(cfg.theme_preset, ThemePreset::WarmPaper);
     }
 
     #[test]
