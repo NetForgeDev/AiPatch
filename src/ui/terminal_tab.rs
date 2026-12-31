@@ -275,8 +275,7 @@ impl AiPatchApp {
                         }
                         if has_logs
                             && !self.terminal_auto_scroll
-                            && ui
-                                .add(egui::Button::new(RichText::new("Jump ↓").size(11.5)).small())
+                            && theme::compact_button(ui, "Jump ↓", true)
                                 .on_hover_text("Scroll to latest output and resume Auto-scroll")
                                 .clicked()
                         {

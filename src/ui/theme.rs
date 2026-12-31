@@ -366,6 +366,20 @@ pub fn danger_button(text: &str, p: &FluentPalette) -> egui::Button<'static> {
     .corner_radius(CornerRadius::same(6))
 }
 
+/// Compact 21px toolbar button with balanced vertical padding so descenders (`p`, `g`, `y`) never clip.
+pub fn compact_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = Vec2::new(8.0, 2.5);
+        ui.add_enabled(
+            enabled,
+            egui::Button::new(egui::RichText::new(text).size(11.5))
+                .corner_radius(CornerRadius::same(5))
+                .min_size(Vec2::new(0.0, 21.0)),
+        )
+    })
+    .inner
+}
+
 /// Shared selectable pill/tab button used across History and filter bars.
 pub fn pill_button(text: &str, active: bool, p: &FluentPalette) -> egui::Button<'static> {
     egui::Button::new(
@@ -402,11 +416,35 @@ pub fn action_chip(
     remove_tip: &str,
     p: &FluentPalette,
 ) -> ChipAction {
-    let font_id = egui::FontId::monospace(12.0);
+    pill_chip_impl(ui, label, click_tip, remove_tip, true, p)
+}
+
+/// Compact Fluent removable pill chip (only the integrated `×` zone acts as a remove button).
+pub fn removable_chip(ui: &mut egui::Ui, label: &str, remove_tip: &str, p: &FluentPalette) -> bool {
+    matches!(
+        pill_chip_impl(ui, label, "", remove_tip, false, p),
+        ChipAction::Removed
+    )
+}
+
+fn pill_chip_impl(
+    ui: &mut egui::Ui,
+    label: &str,
+    click_tip: &str,
+    remove_tip: &str,
+    body_clickable: bool,
+    p: &FluentPalette,
+) -> ChipAction {
+    let font_size = if body_clickable { 12.0 } else { 11.0 };
+    let height = if body_clickable { 24.0 } else { 21.0 };
+    let radius_val: u8 = if body_clickable { 12 } else { 10 };
+    let rm_w = if body_clickable { 22.0 } else { 20.0 };
+    let pad_l = if body_clickable { 10.0 } else { 9.0 };
+    let pad_r = if body_clickable { 8.0 } else { 7.0 };
+
+    let font_id = egui::FontId::monospace(font_size);
     let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font_id, p.text_primary));
-    let rm_w = 22.0;
-    let total_w = (galley.size().x + 12.0 + rm_w).max(48.0);
-    let height = 24.0;
+    let total_w = (pad_l + galley.size().x + pad_r + rm_w).max(46.0);
 
     let (full_rect, resp) =
         ui.allocate_exact_size(Vec2::new(total_w, height), egui::Sense::click());
@@ -414,16 +452,12 @@ pub fn action_chip(
         egui::pos2(full_rect.right() - rm_w, full_rect.top()),
         full_rect.max,
     );
-    let body_rect = egui::Rect::from_min_max(
-        full_rect.min,
-        egui::pos2(rm_rect.left(), full_rect.bottom()),
-    );
 
     let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
     let rm_hovered = resp.hovered() && pointer_pos.is_some_and(|pt| rm_rect.contains(pt));
-    let body_hovered = resp.hovered() && !rm_hovered;
+    let body_hovered = body_clickable && resp.hovered() && !rm_hovered;
 
-    if resp.hovered() {
+    if rm_hovered || body_hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
@@ -442,7 +476,7 @@ pub fn action_chip(
         };
         ui.painter().rect(
             full_rect,
-            CornerRadius::same(12),
+            CornerRadius::same(radius_val),
             bg,
             Stroke::new(1.0_f32, border),
             StrokeKind::Inside,
@@ -451,20 +485,20 @@ pub fn action_chip(
         let div_x = rm_rect.left();
         ui.painter().line_segment(
             [
-                egui::pos2(div_x, full_rect.top() + 5.0),
-                egui::pos2(div_x, full_rect.bottom() - 5.0),
+                egui::pos2(div_x, full_rect.top() + 4.5),
+                egui::pos2(div_x, full_rect.bottom() - 4.5),
             ],
             Stroke::new(1.0_f32, p.card_border),
         );
 
         if rm_hovered {
             ui.painter().rect(
-                rm_rect.shrink2(Vec2::new(2.0, 2.0)),
+                rm_rect.shrink2(Vec2::new(1.5, 1.5)),
                 CornerRadius {
                     nw: 0,
                     sw: 0,
-                    ne: 10,
-                    se: 10,
+                    ne: radius_val.saturating_sub(2),
+                    se: radius_val.saturating_sub(2),
                 },
                 p.danger_bg,
                 Stroke::NONE,
@@ -473,19 +507,19 @@ pub fn action_chip(
         }
 
         let text_pos = egui::pos2(
-            body_rect.left() + 10.0,
+            full_rect.left() + pad_l,
             full_rect.center().y - galley.size().y * 0.5,
         );
         ui.painter().galley(text_pos, galley, p.text_primary);
 
         let c = rm_rect.center();
-        let r = 3.2;
+        let r = if body_clickable { 3.2 } else { 2.8 };
         let x_col = if rm_hovered {
             p.danger
         } else {
             p.text_secondary
         };
-        let x_st = Stroke::new(1.4_f32, x_col);
+        let x_st = Stroke::new(1.35_f32, x_col);
         ui.painter().line_segment(
             [egui::pos2(c.x - r, c.y - r), egui::pos2(c.x + r, c.y + r)],
             x_st,
@@ -498,15 +532,19 @@ pub fn action_chip(
 
     let resp = if rm_hovered {
         resp.on_hover_text(remove_tip)
-    } else {
+    } else if !click_tip.is_empty() {
         resp.on_hover_text(click_tip)
+    } else {
+        resp
     };
     if !resp.clicked() {
         ChipAction::None
     } else if rm_hovered {
         ChipAction::Removed
-    } else {
+    } else if body_clickable {
         ChipAction::Clicked
+    } else {
+        ChipAction::None
     }
 }
 
@@ -1483,6 +1521,46 @@ pub fn icon_clear_button(ui: &mut egui::Ui, p: &FluentPalette) -> bool {
         );
     }
     resp.on_hover_text("Clear search").clicked()
+}
+
+/// Crisp mathematically centered vector `+` button matching compact 22px inputs.
+pub fn icon_add_button(ui: &mut egui::Ui, tooltip: &str, p: &FluentPalette) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        let bg = if resp.hovered() {
+            p.surface_hover
+        } else {
+            p.control_bg
+        };
+        let border = if resp.hovered() {
+            p.accent
+        } else {
+            p.control_border
+        };
+        ui.painter().rect(
+            rect,
+            CornerRadius::same(5),
+            bg,
+            Stroke::new(1.0_f32, border),
+            StrokeKind::Inside,
+        );
+        let c = rect.center();
+        let r = 4.2;
+        let col = if resp.hovered() {
+            p.accent
+        } else {
+            p.text_primary
+        };
+        let stroke = Stroke::new(1.5_f32, col);
+        ui.painter()
+            .line_segment([egui::pos2(c.x - r, c.y), egui::pos2(c.x + r, c.y)], stroke);
+        ui.painter()
+            .line_segment([egui::pos2(c.x, c.y - r), egui::pos2(c.x, c.y + r)], stroke);
+    }
+    resp.on_hover_text(tooltip).clicked()
 }
 
 /// Subtle vector-painted exclude/ignore icon button (circle with slash) for Context Pack rows
