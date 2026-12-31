@@ -307,183 +307,83 @@ impl AiPatchApp {
                                 ui.set_min_width(ui.available_width());
 
                                 let card_w = ui.available_width();
-                                let inspect_lbl =
-                                    if is_expanded { "Hide Details" } else { "Inspect" };
-                                let (st_fg, st_bg) = match rec.manifest.status.as_str() {
-                                    "RESTORED" => (p.warning, p.warning_bg),
-                                    "PARTIAL" | "ERROR" => (p.danger, p.danger_bg),
-                                    _ => (p.success, p.success_bg),
-                                };
-
                                 let can_restore = !rec.manifest.entries.is_empty();
+                                let mut row_action = SnapshotRowAction::None;
+
                                 if card_w >= 680.0 {
                                     ui.horizontal(|ui| {
-                                        if theme::fluent_checkbox(ui, &mut is_selected, "", p)
-                                            .changed()
-                                        {
-                                            if is_selected {
-                                                self.selected_history_ids
-                                                    .insert(rec.manifest.id.clone());
-                                            } else {
-                                                self.selected_history_ids.remove(&rec.manifest.id);
-                                            }
+                                        if render_snapshot_meta(
+                                            ui,
+                                            rec,
+                                            &mut is_selected,
+                                            &mut self.selected_history_ids,
+                                            p,
+                                        ) {
+                                            // selection updated inside helper
                                         }
-                                        theme::badge(ui, &rec.manifest.status, st_fg, st_bg);
-                                        ui.label(
-                                            RichText::new(&rec.manifest.formatted_time)
-                                                .color(p.accent)
-                                                .monospace()
-                                                .size(11.5),
-                                        );
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "| {} item(s)",
-                                                rec.manifest.entries.len()
-                                            ))
-                                            .size(11.5)
-                                            .color(p.text_secondary),
-                                        );
-
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                if ui
-                                                    .add_enabled(!busy, egui::Button::new("Delete"))
-                                                    .clicked()
-                                                {
-                                                    self.confirm_action = Some(
-                                                        ConfirmAction::DeleteSingleSnapshot(
-                                                            rec.clone(),
-                                                        ),
-                                                    );
-                                                }
-                                                if rec.manifest.status == "RESTORED" {
-                                                    if ui
-                                                        .add_enabled(
-                                                            !busy,
-                                                            theme::primary_button("Re-apply", p),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        self.confirm_action = Some(
-                                                            ConfirmAction::ReapplySingleSnapshot(
-                                                                rec.clone(),
-                                                            ),
-                                                        );
-                                                    }
-                                                } else if ui
-                                                    .add_enabled(
-                                                        !busy && can_restore,
-                                                        theme::primary_button(
-                                                            "Restore Snapshot",
-                                                            p,
-                                                        ),
-                                                    )
-                                                    .on_disabled_hover_text(
-                                                        "Shell-only snapshot has no file entries to restore",
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    self.confirm_action = Some(
-                                                        ConfirmAction::RestoreSingleSnapshot(
-                                                            rec.clone(),
-                                                        ),
-                                                    );
-                                                }
-                                                if ui.button(inspect_lbl).clicked() {
-                                                    if is_expanded {
-                                                        self.expanded_snapshot_id = None;
-                                                    } else {
-                                                        self.expanded_snapshot_id =
-                                                            Some(rec.manifest.id.clone());
-                                                        self.selected_history_op_idx = 0;
-                                                        if !rec.manifest.details_loaded {
-                                                            load_details_req = Some(rec.clone());
-                                                        }
-                                                    }
-                                                }
+                                                row_action = render_snapshot_buttons_rtl(
+                                                    ui,
+                                                    rec,
+                                                    busy,
+                                                    can_restore,
+                                                    is_expanded,
+                                                    p,
+                                                );
                                             },
                                         );
                                     });
                                 } else {
                                     ui.horizontal(|ui| {
-                                        if theme::fluent_checkbox(ui, &mut is_selected, "", p)
-                                            .changed()
-                                        {
-                                            if is_selected {
-                                                self.selected_history_ids
-                                                    .insert(rec.manifest.id.clone());
-                                            } else {
-                                                self.selected_history_ids.remove(&rec.manifest.id);
-                                            }
-                                        }
-                                        theme::badge(ui, &rec.manifest.status, st_fg, st_bg);
-                                        ui.label(
-                                            RichText::new(&rec.manifest.formatted_time)
-                                                .color(p.accent)
-                                                .monospace()
-                                                .size(11.5),
-                                        );
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "| {} item(s)",
-                                                rec.manifest.entries.len()
-                                            ))
-                                            .size(11.5)
-                                            .color(p.text_secondary),
+                                        render_snapshot_meta(
+                                            ui,
+                                            rec,
+                                            &mut is_selected,
+                                            &mut self.selected_history_ids,
+                                            p,
                                         );
                                     });
                                     ui.add_space(4.0);
                                     ui.horizontal_wrapped(|ui| {
-                                        if ui.button(inspect_lbl).clicked() {
-                                            if is_expanded {
-                                                self.expanded_snapshot_id = None;
-                                            } else {
-                                                self.expanded_snapshot_id =
-                                                    Some(rec.manifest.id.clone());
-                                                self.selected_history_op_idx = 0;
-                                                if !rec.manifest.details_loaded {
-                                                    load_details_req = Some(rec.clone());
-                                                }
-                                            }
-                                        }
-                                        if rec.manifest.status == "RESTORED" {
-                                            if ui
-                                                .add_enabled(
-                                                    !busy,
-                                                    theme::primary_button("Re-apply", p),
-                                                )
-                                                .clicked()
-                                            {
-                                                self.confirm_action = Some(
-                                                    ConfirmAction::ReapplySingleSnapshot(
-                                                        rec.clone(),
-                                                    ),
-                                                );
-                                            }
-                                        } else if ui
-                                            .add_enabled(
-                                                !busy && can_restore,
-                                                theme::primary_button("Restore Snapshot", p),
-                                            )
-                                            .on_disabled_hover_text(
-                                                "Shell-only snapshot has no file entries to restore",
-                                            )
-                                            .clicked()
-                                        {
-                                            self.confirm_action = Some(
-                                                ConfirmAction::RestoreSingleSnapshot(rec.clone()),
-                                            );
-                                        }
-                                        if ui
-                                            .add_enabled(!busy, egui::Button::new("Delete"))
-                                            .clicked()
-                                        {
-                                            self.confirm_action = Some(
-                                                ConfirmAction::DeleteSingleSnapshot(rec.clone()),
-                                            );
-                                        }
+                                        row_action = render_snapshot_buttons_ltr(
+                                            ui,
+                                            rec,
+                                            busy,
+                                            can_restore,
+                                            is_expanded,
+                                            p,
+                                        );
                                     });
+                                }
+
+                                match row_action {
+                                    SnapshotRowAction::ToggleInspect => {
+                                        if is_expanded {
+                                            self.expanded_snapshot_id = None;
+                                        } else {
+                                            self.expanded_snapshot_id =
+                                                Some(rec.manifest.id.clone());
+                                            self.selected_history_op_idx = 0;
+                                            if !rec.manifest.details_loaded {
+                                                load_details_req = Some(rec.clone());
+                                            }
+                                        }
+                                    }
+                                    SnapshotRowAction::Restore => {
+                                        self.confirm_action =
+                                            Some(ConfirmAction::RestoreSingleSnapshot(rec.clone()));
+                                    }
+                                    SnapshotRowAction::Reapply => {
+                                        self.confirm_action =
+                                            Some(ConfirmAction::ReapplySingleSnapshot(rec.clone()));
+                                    }
+                                    SnapshotRowAction::Delete => {
+                                        self.confirm_action =
+                                            Some(ConfirmAction::DeleteSingleSnapshot(rec.clone()));
+                                    }
+                                    SnapshotRowAction::None => {}
                                 }
 
                                 ui.add_space(6.0);
@@ -1159,6 +1059,129 @@ impl AiPatchApp {
             self.confirm_action = None;
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SnapshotRowAction {
+    None,
+    ToggleInspect,
+    Restore,
+    Reapply,
+    Delete,
+}
+
+fn render_snapshot_meta(
+    ui: &mut egui::Ui,
+    rec: &BackupRecord,
+    is_selected: &mut bool,
+    selected_ids: &mut HashSet<String>,
+    p: &FluentPalette,
+) -> bool {
+    let mut toggled = false;
+    if theme::fluent_checkbox(ui, is_selected, "", p).changed() {
+        if *is_selected {
+            selected_ids.insert(rec.manifest.id.clone());
+        } else {
+            selected_ids.remove(&rec.manifest.id);
+        }
+        toggled = true;
+    }
+    let (st_fg, st_bg) = match rec.manifest.status.as_str() {
+        "RESTORED" => (p.warning, p.warning_bg),
+        "PARTIAL" | "ERROR" => (p.danger, p.danger_bg),
+        _ => (p.success, p.success_bg),
+    };
+    theme::badge(ui, &rec.manifest.status, st_fg, st_bg);
+    ui.label(
+        RichText::new(&rec.manifest.formatted_time)
+            .color(p.accent)
+            .monospace()
+            .size(11.5),
+    );
+    ui.label(
+        RichText::new(format!("| {} item(s)", rec.manifest.entries.len()))
+            .size(11.5)
+            .color(p.text_secondary),
+    );
+    toggled
+}
+
+fn render_snapshot_buttons_ltr(
+    ui: &mut egui::Ui,
+    rec: &BackupRecord,
+    busy: bool,
+    can_restore: bool,
+    is_expanded: bool,
+    p: &FluentPalette,
+) -> SnapshotRowAction {
+    let inspect_lbl = if is_expanded {
+        "Hide Details"
+    } else {
+        "Inspect"
+    };
+    if ui.button(inspect_lbl).clicked() {
+        return SnapshotRowAction::ToggleInspect;
+    }
+    if rec.manifest.status == "RESTORED" {
+        if ui
+            .add_enabled(!busy, theme::primary_button("Re-apply", p))
+            .clicked()
+        {
+            return SnapshotRowAction::Reapply;
+        }
+    } else if ui
+        .add_enabled(
+            !busy && can_restore,
+            theme::primary_button("Restore Snapshot", p),
+        )
+        .on_disabled_hover_text("Shell-only snapshot has no file entries to restore")
+        .clicked()
+    {
+        return SnapshotRowAction::Restore;
+    }
+    if ui.add_enabled(!busy, egui::Button::new("Delete")).clicked() {
+        return SnapshotRowAction::Delete;
+    }
+    SnapshotRowAction::None
+}
+
+fn render_snapshot_buttons_rtl(
+    ui: &mut egui::Ui,
+    rec: &BackupRecord,
+    busy: bool,
+    can_restore: bool,
+    is_expanded: bool,
+    p: &FluentPalette,
+) -> SnapshotRowAction {
+    if ui.add_enabled(!busy, egui::Button::new("Delete")).clicked() {
+        return SnapshotRowAction::Delete;
+    }
+    if rec.manifest.status == "RESTORED" {
+        if ui
+            .add_enabled(!busy, theme::primary_button("Re-apply", p))
+            .clicked()
+        {
+            return SnapshotRowAction::Reapply;
+        }
+    } else if ui
+        .add_enabled(
+            !busy && can_restore,
+            theme::primary_button("Restore Snapshot", p),
+        )
+        .on_disabled_hover_text("Shell-only snapshot has no file entries to restore")
+        .clicked()
+    {
+        return SnapshotRowAction::Restore;
+    }
+    let inspect_lbl = if is_expanded {
+        "Hide Details"
+    } else {
+        "Inspect"
+    };
+    if ui.button(inspect_lbl).clicked() {
+        return SnapshotRowAction::ToggleInspect;
+    }
+    SnapshotRowAction::None
 }
 
 /// Shared DRY pane renderer for Before/After snapshot file previews in History Inspect.

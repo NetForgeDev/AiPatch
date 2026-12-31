@@ -567,31 +567,18 @@ impl AiPatchApp {
 
                                 ui.add_space(8.0);
                                 ui.label(RichText::new("Port:").strong().size(12.5));
-                                let port_id = ui.make_persistent_id("proxy_port_edit");
-                                let mut port_buf = ui
-                                    .data_mut(|d| d.get_temp::<String>(port_id))
-                                    .unwrap_or_else(|| self.config.proxy.port.to_string());
-                                let port_resp = ui.add(
-                                    egui::TextEdit::singleline(&mut port_buf)
-                                        .id(port_id)
-                                        .font(egui::TextStyle::Monospace)
-                                        .horizontal_align(egui::Align::Center)
-                                        .desired_width(68.0),
-                                );
-                                let port_ctx =
-                                    theme::attach_text_context_menu(&port_resp, &mut port_buf, true);
-                                if port_resp.changed() || port_ctx {
-                                    if let Ok(parsed) = port_buf.trim().parse::<u16>() {
-                                        if parsed > 0 && parsed != self.config.proxy.port {
-                                            self.config.proxy.port = parsed;
-                                            changed = true;
-                                        }
-                                    }
+                                let mut port_u64 = self.config.proxy.port as u64;
+                                if theme::numeric_text_edit(
+                                    ui,
+                                    "proxy_port",
+                                    &mut port_u64,
+                                    1,
+                                    65535,
+                                    68.0,
+                                ) {
+                                    self.config.proxy.port = port_u64 as u16;
+                                    changed = true;
                                 }
-                                if port_resp.lost_focus() || !port_resp.has_focus() {
-                                    port_buf = self.config.proxy.port.to_string();
-                                }
-                                ui.data_mut(|d| d.insert_temp(port_id, port_buf));
                             });
 
                             ui.add_space(6.0);
@@ -770,23 +757,15 @@ impl AiPatchApp {
                             {
                                 pending_migration = Some(StorageLocation::SystemAppData);
                             }
-                            if ui.radio(is_custom, "Custom Folder").clicked() && !is_custom {
-                                if let Some(dir) = rfd::FileDialog::new()
-                                    .set_directory(self.config.data_dir())
-                                    .pick_folder()
-                                {
-                                    pending_migration = Some(StorageLocation::CustomFolder(
-                                        dir.to_string_lossy().to_string(),
-                                    ));
-                                }
-                            }
-                            if ui
+                            let mut pick_custom =
+                                ui.radio(is_custom, "Custom Folder").clicked() && !is_custom;
+                            pick_custom |= ui
                                 .button("Choose Custom Folder...")
                                 .on_hover_text(
                                     "Select any folder and safely migrate existing config, profiles, and backups there",
                                 )
-                                .clicked()
-                            {
+                                .clicked();
+                            if pick_custom {
                                 if let Some(dir) = rfd::FileDialog::new()
                                     .set_directory(self.config.data_dir())
                                     .pick_folder()

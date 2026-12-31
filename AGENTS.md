@@ -32,7 +32,7 @@ Guidance for AI coding agents working in `NetForgeDev/AiPatch` (cross-platform W
 - `src/ui/win32_focus.rs` — Native Windows `SetForegroundWindow` focus (never synthetic `VK_MENU`) + `FlashWindowEx` / Unix `RequestUserAttention`.
 - `src/ui/dialogs.rs` — Recent Projects popover, Clone Git Repository dialog, and interactive oversize-download / encrypted-ZIP modals.
 - `src/ui/shell_helpers.rs` — Cross-platform folder opener, dynamic min window sizing, pasted `@@RUN` stripper, command splitter, and exit formatter.
-- `src/ui/theme.rs` — Cross-platform Fluent Design 2 Dark/Light palette (7 accents), native system fonts (Windows/macOS/Linux), shared overflow-safe `fluent_action_banner`, `responsive_tab_header`, `fluent_modal`, `action_chip`, `danger_button`, `pill_button`, `op_badge_colors`, custom checkboxes/toggles/sliders/icons, right-click `attach_text_context_menu` (with internal-copy watcher suppression).
+- `src/ui/theme/{mod,palette,layout,widgets,text_menu}.rs` — Modular Fluent Design 2 theme system: 9 surface palettes & 7 accents (`palette`), overflow-safe `fluent_action_banner` / `responsive_tab_header` / `fluent_modal` (`layout`), atomic `checkbox_impl` / `action_chip` / `removable_chip` / `compact_button` / `numeric_text_edit` / `op_tag` (`widgets`), and retry-safe `attach_text_context_menu` (`text_menu`).
 - `src/ui/app.rs` — Core `AiPatchApp` state, clipboard watcher (with Zero-Click `@@RUN` safety pause), background worker channel, sidebar, top bar, Recent Projects popover, Clone dialog, floating toast.
 - `src/ui/*_tab.rs` — Modular tabs: `patch_tab`, `pack_tab`, `prompt_tab`, `terminal_tab`, `history_tab`, `settings_tab`, `about_tab`.
 

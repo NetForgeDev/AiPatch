@@ -153,75 +153,14 @@ impl AiPatchApp {
                         .add_enabled(can_export, theme::primary_button(copy_lbl, p))
                         .clicked()
                     {
-                        let (packed, tokens) = packer::pack_context(
-                            &self.project_root,
-                            &self.project_files,
-                            self.config.pack_include_tree,
-                            self.config.pack_include_line_numbers,
-                            self.config.pack_outline_only,
-                            &self.config,
-                        );
-                        if self.set_clipboard_text(&packed) {
-                            let summary = if selected_count == 0 {
-                                format!(
-                                    "Copied project structure (~{} tokens) for AI!",
-                                    format_tokens_compact(tokens)
-                                )
-                            } else if self.config.pack_outline_only {
-                                format!(
-                                    "Copied outline for {selected_count} file(s) (~{} tokens) for AI!",
-                                    format_tokens_compact(tokens)
-                                )
-                            } else if self.config.pack_include_tree {
-                                format!(
-                                    "Copied project tree + {selected_count} file(s) (~{} tokens) for AI!",
-                                    format_tokens_compact(tokens)
-                                )
-                            } else {
-                                format!(
-                                    "Copied {selected_count} file(s) (~{} tokens) for AI!",
-                                    format_tokens_compact(tokens)
-                                )
-                            };
-                            self.notify(summary, false);
-                        }
+                        self.export_pack_context(true, selected_count);
                     }
 
                     if ui
                         .add_enabled(can_export, egui::Button::new(save_lbl))
                         .clicked()
                     {
-                        if let Some(save_path) = rfd::FileDialog::new()
-                            .set_directory(&self.project_root)
-                            .set_file_name("project_context.txt")
-                            .add_filter("Text file", &["txt"])
-                            .save_file()
-                        {
-                            let (packed, tokens) = packer::pack_context(
-                                &self.project_root,
-                                &self.project_files,
-                                self.config.pack_include_tree,
-                                self.config.pack_include_line_numbers,
-                                self.config.pack_outline_only,
-                                &self.config,
-                            );
-                            match std::fs::write(&save_path, &packed) {
-                                Ok(()) => {
-                                    let fname = save_path
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or("file");
-                                    self.notify(
-                                        format!(
-                                            "Saved '{fname}' (~{} tokens) for AI!",
-                                            format_tokens_compact(tokens)
-                                        ),
-                                        false,
-                                    );
-                                }
-                                Err(e) => self.notify(format!("Failed to save file: {e}"), true),
-                            }
-                        }
+                        self.export_pack_context(false, selected_count);
                     }
                 });
             });
@@ -871,6 +810,56 @@ impl AiPatchApp {
         }
     }
 
+    fn export_pack_context(&mut self, copy_to_clipboard: bool, selected_count: usize) {
+        let (packed, tokens) = packer::pack_context(
+            &self.project_root,
+            &self.project_files,
+            self.config.pack_include_tree,
+            self.config.pack_include_line_numbers,
+            self.config.pack_outline_only,
+            &self.config,
+        );
+        let tok_str = format_tokens_compact(tokens);
+
+        if copy_to_clipboard {
+            if self.set_clipboard_text(&packed) {
+                let summary = if selected_count == 0 {
+                    format!("Copied project structure (~{tok_str} tokens) for AI!")
+                } else if self.config.pack_outline_only {
+                    format!(
+                        "Copied outline for {selected_count} file(s) (~{tok_str} tokens) for AI!"
+                    )
+                } else if self.config.pack_include_tree {
+                    format!("Copied project tree + {selected_count} file(s) (~{tok_str} tokens) for AI!")
+                } else {
+                    format!("Copied {selected_count} file(s) (~{tok_str} tokens) for AI!")
+                };
+                self.notify(summary, false);
+            } else {
+                self.notify("Clipboard is busy — please try copying again.", true);
+            }
+        } else if let Some(save_path) = rfd::FileDialog::new()
+            .set_directory(&self.project_root)
+            .set_file_name("project_context.txt")
+            .add_filter("Text file", &["txt"])
+            .save_file()
+        {
+            match std::fs::write(&save_path, &packed) {
+                Ok(()) => {
+                    let fname = save_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file");
+                    self.notify(
+                        format!("Saved '{fname}' (~{tok_str} tokens) for AI!"),
+                        false,
+                    );
+                }
+                Err(e) => self.notify(format!("Failed to save file: {e}"), true),
+            }
+        }
+    }
+
     fn render_pack_rules_panel(
         &mut self,
         ui: &mut egui::Ui,
@@ -887,99 +876,29 @@ impl AiPatchApp {
                 let inner_w = ui.available_width();
                 ui.set_min_width(inner_w);
 
-                // Balanced 2-column inline drawer (~half the height so the live file tree stays clearly visible).
                 let gap = 12.0;
                 let left_w = ((inner_w - gap * 2.0 - 1.0) * 0.57).max(180.0);
                 let right_w = (inner_w - gap * 2.0 - 1.0 - left_w).max(150.0);
-                let folder_cnt = self.config.pack_ignore_folders.len();
-                let file_cnt = self.config.pack_ignore_file_patterns.len();
 
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
 
-                    // Left column: Ignored Folders
-                    ui.vertical(|ui| {
-                        ui.set_width(left_w);
-                        ui.set_max_width(left_w);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("Folders ({folder_cnt})"))
-                                    .strong()
-                                    .color(p.accent)
-                                    .size(11.5),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    let add_clicked =
-                                        theme::icon_add_button(ui, "Add ignored folder", p);
-                                    let fld_w = (left_w - 132.0).clamp(84.0, 145.0);
-                                    let resp = ui.add(
-                                        egui::TextEdit::singleline(&mut self.new_ignore_folder)
-                                            .hint_text("folder...")
-                                            .margin(Margin::symmetric(6, 3))
-                                            .desired_width(fld_w),
-                                    );
-                                    theme::attach_text_context_menu(
-                                        &resp,
-                                        &mut self.new_ignore_folder,
-                                        true,
-                                    );
-                                    let enter = resp.lost_focus()
-                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                    if (add_clicked || enter)
-                                        && !self.new_ignore_folder.trim().is_empty()
-                                    {
-                                        for part in self.new_ignore_folder.split(',') {
-                                            let clean = part.trim().trim_matches('/').to_string();
-                                            if !clean.is_empty()
-                                                && !self
-                                                    .config
-                                                    .pack_ignore_folders
-                                                    .iter()
-                                                    .any(|x| x.eq_ignore_ascii_case(&clean))
-                                            {
-                                                self.config.pack_ignore_folders.push(clean);
-                                                rules_changed = true;
-                                            }
-                                        }
-                                        self.new_ignore_folder.clear();
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(4.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("pack_rules_folders_scroll")
-                            .max_height(50.0)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
-                                    let mut remove_idx = None;
-                                    for (idx, folder) in
-                                        self.config.pack_ignore_folders.iter().enumerate()
-                                    {
-                                        let lbl = format!("{folder}/");
-                                        if theme::removable_chip(
-                                            ui,
-                                            &lbl,
-                                            &format!("Remove '{lbl}'"),
-                                            p,
-                                        ) {
-                                            remove_idx = Some(idx);
-                                        }
-                                    }
-                                    if let Some(idx) = remove_idx {
-                                        self.config.pack_ignore_folders.remove(idx);
-                                        rules_changed = true;
-                                    }
-                                });
-                            });
-                    });
+                    rules_changed |= render_ignore_rule_column(
+                        ui,
+                        left_w,
+                        RuleColSpec {
+                            title: "Folders",
+                            hint: "folder...",
+                            add_tip: "Add ignored folder",
+                            scroll_salt: "pack_rules_folders_scroll",
+                            strip_slashes: true,
+                            suffix: "/",
+                        },
+                        &mut self.new_ignore_folder,
+                        &mut self.config.pack_ignore_folders,
+                        p,
+                    );
 
-                    // Subtle vertical divider between columns
                     ui.add_space(gap);
                     let (div_rect, _) =
                         ui.allocate_exact_size(Vec2::new(1.0, 74.0), egui::Sense::hover());
@@ -989,88 +908,21 @@ impl AiPatchApp {
                     );
                     ui.add_space(gap);
 
-                    // Right column: Ignored File Patterns
-                    ui.vertical(|ui| {
-                        ui.set_width(right_w);
-                        ui.set_max_width(right_w);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("File Patterns ({file_cnt})"))
-                                    .strong()
-                                    .color(p.accent)
-                                    .size(11.5),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    let add_clicked =
-                                        theme::icon_add_button(ui, "Add file pattern", p);
-                                    let pat_w = (right_w - 148.0).clamp(80.0, 140.0);
-                                    let resp = ui.add(
-                                        egui::TextEdit::singleline(
-                                            &mut self.new_ignore_file_pattern,
-                                        )
-                                        .hint_text("*.ext...")
-                                        .margin(Margin::symmetric(6, 3))
-                                        .desired_width(pat_w),
-                                    );
-                                    theme::attach_text_context_menu(
-                                        &resp,
-                                        &mut self.new_ignore_file_pattern,
-                                        true,
-                                    );
-                                    let enter = resp.lost_focus()
-                                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                    if (add_clicked || enter)
-                                        && !self.new_ignore_file_pattern.trim().is_empty()
-                                    {
-                                        for part in self.new_ignore_file_pattern.split(',') {
-                                            let clean = part.trim().to_string();
-                                            if !clean.is_empty()
-                                                && !self
-                                                    .config
-                                                    .pack_ignore_file_patterns
-                                                    .iter()
-                                                    .any(|x| x.eq_ignore_ascii_case(&clean))
-                                            {
-                                                self.config.pack_ignore_file_patterns.push(clean);
-                                                rules_changed = true;
-                                            }
-                                        }
-                                        self.new_ignore_file_pattern.clear();
-                                    }
-                                },
-                            );
-                        });
-                        ui.add_space(4.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("pack_rules_files_scroll")
-                            .max_height(50.0)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
-                                    let mut remove_idx = None;
-                                    for (idx, pat) in
-                                        self.config.pack_ignore_file_patterns.iter().enumerate()
-                                    {
-                                        if theme::removable_chip(
-                                            ui,
-                                            pat,
-                                            &format!("Remove '{pat}'"),
-                                            p,
-                                        ) {
-                                            remove_idx = Some(idx);
-                                        }
-                                    }
-                                    if let Some(idx) = remove_idx {
-                                        self.config.pack_ignore_file_patterns.remove(idx);
-                                        rules_changed = true;
-                                    }
-                                });
-                            });
-                    });
+                    rules_changed |= render_ignore_rule_column(
+                        ui,
+                        right_w,
+                        RuleColSpec {
+                            title: "File Patterns",
+                            hint: "*.ext...",
+                            add_tip: "Add file pattern",
+                            scroll_salt: "pack_rules_files_scroll",
+                            strip_slashes: false,
+                            suffix: "",
+                        },
+                        &mut self.new_ignore_file_pattern,
+                        &mut self.config.pack_ignore_file_patterns,
+                        p,
+                    );
                 });
 
                 ui.add_space(4.0);
@@ -1127,6 +979,92 @@ impl AiPatchApp {
             self.spawn_scan_project_files(ctx.clone());
         }
     }
+}
+
+struct RuleColSpec<'a> {
+    title: &'a str,
+    hint: &'a str,
+    add_tip: &'a str,
+    scroll_salt: &'a str,
+    strip_slashes: bool,
+    suffix: &'a str,
+}
+
+fn render_ignore_rule_column(
+    ui: &mut egui::Ui,
+    col_w: f32,
+    spec: RuleColSpec<'_>,
+    input: &mut String,
+    items: &mut Vec<String>,
+    p: &FluentPalette,
+) -> bool {
+    let mut changed = false;
+    let cnt = items.len();
+
+    ui.vertical(|ui| {
+        ui.set_width(col_w);
+        ui.set_max_width(col_w);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("{} ({cnt})", spec.title))
+                    .strong()
+                    .color(p.accent)
+                    .size(11.5),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let add_clicked = theme::icon_add_button(ui, spec.add_tip, p);
+                let input_w = (col_w - 140.0).clamp(80.0, 145.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(input)
+                        .hint_text(spec.hint)
+                        .margin(Margin::symmetric(6, 3))
+                        .desired_width(input_w),
+                );
+                theme::attach_text_context_menu(&resp, input, true);
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (add_clicked || enter) && !input.trim().is_empty() {
+                    for part in input.split(',') {
+                        let raw = part.trim();
+                        let clean = if spec.strip_slashes {
+                            raw.trim_matches('/')
+                        } else {
+                            raw
+                        };
+                        if !clean.is_empty() && !items.iter().any(|x| x.eq_ignore_ascii_case(clean))
+                        {
+                            items.push(clean.to_string());
+                            changed = true;
+                        }
+                    }
+                    input.clear();
+                }
+            });
+        });
+        ui.add_space(4.0);
+        egui::ScrollArea::vertical()
+            .id_salt(spec.scroll_salt)
+            .max_height(50.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 4.0);
+                    let mut remove_idx = None;
+                    for (idx, item) in items.iter().enumerate() {
+                        let lbl = format!("{item}{}", spec.suffix);
+                        if theme::removable_chip(ui, &lbl, &format!("Remove '{lbl}'"), p) {
+                            remove_idx = Some(idx);
+                        }
+                    }
+                    if let Some(idx) = remove_idx {
+                        items.remove(idx);
+                        changed = true;
+                    }
+                });
+            });
+    });
+
+    changed
 }
 
 fn right_aligned_mono_col(ui: &mut egui::Ui, width: f32, text: &str, p: &FluentPalette) {
