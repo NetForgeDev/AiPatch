@@ -303,30 +303,34 @@ impl AiPatchApp {
                 ui.add_space(6.0);
                 let est_tokens = self.config.effective_prompt().len() / 4;
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Extra Note:")
-                            .strong()
-                            .size(12.0)
-                            .color(p.text_secondary),
-                    );
                     let badge_txt = format!("~{est_tokens} tok");
-                    let note_w = (inner_w - 175.0).max(120.0);
-                    let note_resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.config.prompt_extra_note)
-                            .hint_text("Optional permanent note (e.g. 'Reply in Persian', 'Use Vue 3 + TypeScript')...")
-                            .margin(Margin::symmetric(8, 4))
-                            .desired_width(note_w),
-                    );
-                    let note_ctx = theme::attach_text_context_menu(
-                        &note_resp,
-                        &mut self.config.prompt_extra_note,
-                        true,
-                    );
-                    if note_resp.changed() || note_ctx {
-                        split_changed = true;
-                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         theme::badge(ui, &badge_txt, p.accent, p.accent_soft);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new("Extra Note:")
+                                    .strong()
+                                    .size(12.0)
+                                    .color(p.text_secondary),
+                            );
+                            let note_w = ui.available_width().max(120.0);
+                            let note_resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.config.prompt_extra_note)
+                                    .hint_text(
+                                        "Optional permanent note (e.g. 'Reply in Persian', 'Use Vue 3 + TypeScript')...",
+                                    )
+                                    .margin(Margin::symmetric(8, 4))
+                                    .desired_width(note_w),
+                            );
+                            let note_ctx = theme::attach_text_context_menu(
+                                &note_resp,
+                                &mut self.config.prompt_extra_note,
+                                true,
+                            );
+                            if note_resp.changed() || note_ctx {
+                                split_changed = true;
+                            }
+                        });
                     });
                 });
             }

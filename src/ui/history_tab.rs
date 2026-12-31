@@ -135,29 +135,32 @@ impl AiPatchApp {
         theme::fluent_card(p).show(ui, |ui| {
             let avail_w = ui.available_width();
             let sel_count = selected_all.len();
-            let mut needed_btn_w = if sel_count > 0 { 360.0 } else { 140.0 };
-            if !selected_applied.is_empty() {
-                needed_btn_w += 165.0;
-            }
-            if !selected_restored.is_empty() {
-                needed_btn_w += 165.0;
+            let gap = ui.spacing().item_spacing.x;
+            let mut needed_btn_w = theme::button_width(ui, "Select Visible", false);
+            if sel_count > 0 {
+                needed_btn_w += gap + theme::button_width(ui, "Clear Selection", false);
+                needed_btn_w +=
+                    gap + theme::button_width(ui, &format!("Delete Selected ({sel_count})"), true);
+                if !selected_applied.is_empty() {
+                    needed_btn_w += gap
+                        + theme::button_width(
+                            ui,
+                            &format!("Restore Selected ({})", selected_applied.len()),
+                            true,
+                        );
+                }
+                if !selected_restored.is_empty() {
+                    needed_btn_w += gap
+                        + theme::button_width(
+                            ui,
+                            &format!("Re-apply Selected ({})", selected_restored.len()),
+                            true,
+                        );
+                }
             }
 
-            if avail_w >= needed_btn_w + 220.0 {
+            if avail_w >= needed_btn_w + 235.0 {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Search:").color(p.text_secondary).size(13.0));
-                    let input_w = (avail_w - needed_btn_w - 75.0).clamp(150.0, 290.0);
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.history_filter)
-                            .hint_text("Filter by file, status, time, or path...")
-                            .margin(Margin::symmetric(10, 6))
-                            .desired_width(input_w),
-                    );
-                    theme::attach_text_context_menu(&resp, &mut self.history_filter, true);
-                    if !self.history_filter.is_empty() && theme::icon_clear_button(ui, p) {
-                        self.history_filter.clear();
-                    }
-
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if sel_count > 0 {
                             let del_btn =
@@ -206,6 +209,26 @@ impl AiPatchApp {
                                 self.selected_history_ids.insert(r.manifest.id.clone());
                             }
                         }
+
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(RichText::new("Search:").color(p.text_secondary).size(13.0));
+                            let clear_reserve = if self.history_filter.is_empty() {
+                                0.0
+                            } else {
+                                26.0 + ui.spacing().item_spacing.x
+                            };
+                            let input_w = (ui.available_width() - clear_reserve).max(120.0);
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.history_filter)
+                                    .hint_text("Filter by file, status, time, or path...")
+                                    .margin(Margin::symmetric(10, 6))
+                                    .desired_width(input_w),
+                            );
+                            theme::attach_text_context_menu(&resp, &mut self.history_filter, true);
+                            if !self.history_filter.is_empty() && theme::icon_clear_button(ui, p) {
+                                self.history_filter.clear();
+                            }
+                        });
                     });
                 });
             } else {
@@ -214,9 +237,9 @@ impl AiPatchApp {
                     let clear_reserve = if self.history_filter.is_empty() {
                         0.0
                     } else {
-                        32.0
+                        26.0 + ui.spacing().item_spacing.x
                     };
-                    let input_w = (ui.available_width() - clear_reserve - 6.0).max(120.0);
+                    let input_w = (ui.available_width() - clear_reserve).max(120.0);
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.history_filter)
                             .hint_text("Filter by file, status, time, or path...")

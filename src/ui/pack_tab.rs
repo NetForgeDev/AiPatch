@@ -297,7 +297,10 @@ impl AiPatchApp {
                                             };
 
                                             let row_w = ui.available_width();
-                                            let left_max = (row_w - 178.0).max(90.0);
+                                            let is_file_row =
+                                                matches!(&pack_rows[r_idx], PackRow::File { .. });
+                                            let right_reserve = if is_file_row { 190.0 } else { 178.0 };
+                                            let left_max = (row_w - right_reserve).max(90.0);
                                             let row_resp = ui.allocate_ui_with_layout(
                                                 Vec2::new(row_w, row_height),
                                                 egui::Layout::left_to_right(egui::Align::Center),
@@ -586,43 +589,8 @@ impl AiPatchApp {
                 let inner_w = ui.available_width();
                 ui.set_min_width(inner_w);
 
-                // Row 1: Filter input + compact export toggles on a single crisp line
+                // Row 1: Right-side toggles placed first so the Filter input fills the exact remaining width symmetrically.
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Filter:")
-                            .color(p.text_secondary)
-                            .size(12.5),
-                    );
-                    let clear_w = if self.file_filter.is_empty() {
-                        0.0
-                    } else {
-                        30.0
-                    };
-                    let toggles_reserve = 224.0;
-                    let input_w = (inner_w - 46.0 - toggles_reserve - clear_w).max(140.0);
-                    let resp = ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.file_filter)
-                                .hint_text("main.rs, config.rs, *.ts, !test...")
-                                .margin(Margin::symmetric(8, 5))
-                                .desired_width(input_w),
-                        )
-                        .on_hover_text(
-                            "Multi-File & Pattern Filter Syntax:\n• main.rs, config.rs, Cargo.toml  — list multiple files (comma / ; / | / pasted lines)\n• *.ts  — exact extension\n• .rs$ / ^src/  — ends with / starts with\n• !test  — exclude matching files\n• src/ *.rs  — match both (AND)",
-                        );
-                    let ctx_changed =
-                        theme::attach_text_context_menu(&resp, &mut self.file_filter, true);
-                    if resp.changed() || ctx_changed {
-                        normalize_pasted_filter_list(&mut self.file_filter);
-                        self.config.pack_last_filter = self.file_filter.clone();
-                        self.save_config();
-                    }
-                    if !self.file_filter.is_empty() && theme::icon_clear_button(ui, p) {
-                        self.file_filter.clear();
-                        self.config.pack_last_filter.clear();
-                        self.save_config();
-                    }
-
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if theme::fluent_checkbox(ui, &mut self.config.pack_outline_only, "Outline", p)
                             .on_hover_text(
@@ -649,15 +617,52 @@ impl AiPatchApp {
                         {
                             self.save_config();
                         }
+
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new("Filter:")
+                                    .color(p.text_secondary)
+                                    .size(12.5),
+                            );
+                            let clear_reserve = if self.file_filter.is_empty() {
+                                0.0
+                            } else {
+                                26.0 + ui.spacing().item_spacing.x
+                            };
+                            let input_w = (ui.available_width() - clear_reserve).max(120.0);
+                            let resp = ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.file_filter)
+                                        .hint_text("main.rs, config.rs, *.ts, !test...")
+                                        .margin(Margin::symmetric(8, 5))
+                                        .desired_width(input_w),
+                                )
+                                .on_hover_text(
+                                    "Multi-File & Pattern Filter Syntax:\n• main.rs, config.rs, Cargo.toml  — list multiple files (comma / ; / | / pasted lines)\n• *.ts  — exact extension\n• .rs$ / ^src/  — ends with / starts with\n• !test  — exclude matching files\n• src/ *.rs  — match both (AND)",
+                                );
+                            let ctx_changed =
+                                theme::attach_text_context_menu(&resp, &mut self.file_filter, true);
+                            if resp.changed() || ctx_changed {
+                                normalize_pasted_filter_list(&mut self.file_filter);
+                                self.config.pack_last_filter = self.file_filter.clone();
+                                self.save_config();
+                            }
+                            if !self.file_filter.is_empty() && theme::icon_clear_button(ui, p) {
+                                self.file_filter.clear();
+                                self.config.pack_last_filter.clear();
+                                self.save_config();
+                            }
+                        });
                     });
                 });
 
                 ui.add_space(5.0);
 
-                // Row 2: Scrolling preset chips on the left, fixed Save Preset controls on the right
+                // Row 2: Measure exact right-side Save Preset controls so there is zero dead gap.
                 ui.horizontal(|ui| {
-                    let right_reserve = 236.0;
-                    let left_w = (inner_w - right_reserve - 12.0).max(120.0);
+                    let save_w = theme::button_width(ui, "+ Save", false);
+                    let right_reserve = save_w + 136.0 + ui.spacing().item_spacing.x * 2.0;
+                    let left_w = (inner_w - right_reserve).max(120.0);
 
                     ui.vertical(|ui| {
                         ui.set_width(left_w);
@@ -1014,7 +1019,13 @@ fn render_ignore_rule_column(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 let add_clicked = theme::icon_add_button(ui, spec.add_tip, p);
-                let input_w = (col_w - 140.0).clamp(80.0, 145.0);
+                let title_str = format!("{} ({cnt})", spec.title);
+                let title_w = ui.fonts_mut(|f| {
+                    f.layout_no_wrap(title_str, egui::FontId::proportional(11.5), p.accent)
+                        .size()
+                        .x
+                });
+                let input_w = (col_w - title_w - 22.0 - 20.0).clamp(72.0, 160.0);
                 let resp = ui.add(
                     egui::TextEdit::singleline(input)
                         .hint_text(spec.hint)

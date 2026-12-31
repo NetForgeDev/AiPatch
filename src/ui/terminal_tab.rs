@@ -351,172 +351,228 @@ impl AiPatchApp {
             || self.archive_password_prompt.is_some();
 
         if is_running && self.terminal_stdin_tx.is_some() {
-            ui.horizontal(|ui| {
-                theme::badge(ui, "STDIN", p.accent_text, p.accent);
-                let stdin_id = egui::Id::new("terminal_stdin_input");
-                let send_w = 104.0;
-                let input_w = (ui.available_width() - send_w - 10.0).max(160.0);
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.terminal_stdin_input)
-                        .id(stdin_id)
-                        .hint_text("Type input (e.g. y) and press Enter...")
-                        .font(egui::TextStyle::Monospace)
-                        .margin(Margin::symmetric(8, 5))
-                        .desired_width(input_w),
-                );
-                theme::attach_text_context_menu(&resp, &mut self.terminal_stdin_input, true);
-                keep_terminal_input_focus(
-                    ui,
-                    &resp,
-                    stdin_id,
-                    true,
-                    modal_open,
-                    &mut self.terminal_stdin_input,
-                );
+            let row_w = ui.available_width();
+            let gap = ui.spacing().item_spacing.x;
+            let send_w = theme::button_width(ui, "Send Input", true);
+            let badge_w = 46.0;
+            let input_outer_w = (row_w - badge_w - send_w - gap * 2.0).max(80.0);
+            let input_inner_w = (input_outer_w - 16.0).max(60.0);
 
-                let enter_send = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let send_clicked = ui.add(theme::primary_button("Send Input", p)).clicked();
-                if send_clicked || enter_send {
-                    let line = std::mem::take(&mut self.terminal_stdin_input);
-                    self.send_terminal_stdin_line(line);
+            let mut send_clicked = false;
+            let mut enter_send = false;
+            let mut input_resp: Option<egui::Response> = None;
+
+            ui.allocate_ui_with_layout(
+                egui::Vec2::new(row_w, 28.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().interact_size.y = 28.0;
+                    theme::badge(ui, "STDIN", p.accent_text, p.accent);
+
+                    let stdin_id = egui::Id::new("terminal_stdin_input");
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.terminal_stdin_input)
+                            .id(stdin_id)
+                            .hint_text("Type input (e.g. y) and press Enter...")
+                            .font(egui::TextStyle::Monospace)
+                            .margin(Margin::symmetric(8, 6))
+                            .desired_width(input_inner_w),
+                    );
+                    theme::attach_text_context_menu(&resp, &mut self.terminal_stdin_input, true);
+                    keep_terminal_input_focus(
+                        ui,
+                        &resp,
+                        stdin_id,
+                        true,
+                        modal_open,
+                        &mut self.terminal_stdin_input,
+                    );
+                    enter_send = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    input_resp = Some(resp);
+
+                    send_clicked = ui
+                        .add(
+                            theme::primary_button("Send Input", p)
+                                .min_size(egui::Vec2::new(send_w, 28.0)),
+                        )
+                        .clicked();
+                },
+            );
+
+            if send_clicked || enter_send {
+                let line = std::mem::take(&mut self.terminal_stdin_input);
+                self.send_terminal_stdin_line(line);
+                if let Some(resp) = input_resp {
                     resp.request_focus();
                 }
-            });
+            }
         } else {
-            ui.horizontal(|ui| {
-                let (sh_primary, sh_alt) = if cfg!(windows) {
-                    ("PowerShell", "CMD")
-                } else {
-                    ("pwsh", "Shell (sh)")
-                };
-                egui::ComboBox::from_id_salt("terminal_shell_combo")
-                    .selected_text(match self.terminal_shell {
-                        ShellKind::Cmd => sh_alt,
-                        ShellKind::Auto | ShellKind::PowerShell => sh_primary,
-                    })
-                    .width(102.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.terminal_shell,
-                            ShellKind::PowerShell,
-                            sh_primary,
-                        );
-                        ui.selectable_value(&mut self.terminal_shell, ShellKind::Cmd, sh_alt);
-                    });
+            let can_run = !is_running && !self.terminal_input.trim().is_empty();
+            let row_w = ui.available_width();
+            let gap = ui.spacing().item_spacing.x;
+            let row_count = (self.terminal_input.matches('\n').count() + 1).clamp(1, 5);
+            let row_h = if row_count == 1 {
+                28.0
+            } else {
+                row_count as f32 * 16.5 + 12.0
+            };
+            let run_w = theme::button_width(ui, "Run", true);
+            let admin_w = theme::button_width(ui, "Run as Admin", false);
+            let mut run_clicked = false;
+            let mut admin_clicked = false;
+            let mut enter_submit = false;
 
-                let btns_w = 186.0;
-                let input_w = (ui.available_width() - btns_w - 12.0).max(150.0);
-                let input_id = egui::Id::new("terminal_cmd_input");
-                let has_input_focus = ui.memory(|m| m.has_focus(input_id));
-                let is_single_line = !self.terminal_input.contains('\n');
-                let enter_submit = !is_running
-                    && has_input_focus
-                    && !self.terminal_input.trim().is_empty()
-                    && (ui
-                        .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter))
-                        || (is_single_line
+            // Single flat row centered on a 28px baseline; TextEdit inner width accounts for 16px margins so it fits with 0px overflow.
+            ui.allocate_ui_with_layout(
+                egui::Vec2::new(row_w, row_h),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().interact_size.y = 28.0;
+
+                    let (sh_primary, sh_alt) = if cfg!(windows) {
+                        ("PowerShell", "CMD")
+                    } else {
+                        ("pwsh", "Shell (sh)")
+                    };
+                    let combo_resp = egui::ComboBox::from_id_salt("terminal_shell_combo")
+                        .selected_text(match self.terminal_shell {
+                            ShellKind::Cmd => sh_alt,
+                            ShellKind::Auto | ShellKind::PowerShell => sh_primary,
+                        })
+                        .width(96.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.terminal_shell,
+                                ShellKind::PowerShell,
+                                sh_primary,
+                            );
+                            ui.selectable_value(&mut self.terminal_shell, ShellKind::Cmd, sh_alt);
+                        });
+
+                    let actual_combo_w = combo_resp.response.rect.width();
+                    let input_outer_w =
+                        (row_w - actual_combo_w - run_w - admin_w - gap * 3.0).max(60.0);
+                    let input_inner_w = (input_outer_w - 16.0).max(40.0);
+
+                    let input_id = egui::Id::new("terminal_cmd_input");
+                    let has_input_focus = ui.memory(|m| m.has_focus(input_id));
+                    let is_single_line = !self.terminal_input.contains('\n');
+                    enter_submit = !is_running
+                        && has_input_focus
+                        && !self.terminal_input.trim().is_empty()
+                        && (ui.input_mut(|i| {
+                            i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
+                        }) || (is_single_line
                             && ui.input_mut(|i| {
                                 i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
                             })));
 
-                let row_count = (self.terminal_input.matches('\n').count() + 1).clamp(1, 5);
-                let resp = ui.add_enabled(
-                    !is_running,
-                    egui::TextEdit::multiline(&mut self.terminal_input)
-                        .id(input_id)
-                        .desired_rows(row_count)
-                        .hint_text("Enter command (Shift+Enter: newline, ↑/↓: history)")
-                        .font(egui::TextStyle::Monospace)
-                        .margin(Margin::symmetric(8, 5))
-                        .desired_width(input_w),
-                );
-                theme::attach_text_context_menu(&resp, &mut self.terminal_input, !is_running);
-                keep_terminal_input_focus(
-                    ui,
-                    &resp,
-                    input_id,
-                    !is_running,
-                    modal_open,
-                    &mut self.terminal_input,
-                );
+                    let resp = ui.add_enabled(
+                        !is_running,
+                        egui::TextEdit::multiline(&mut self.terminal_input)
+                            .id(input_id)
+                            .desired_rows(row_count)
+                            .hint_text("Enter command (Shift+Enter: newline, ↑/↓: history)")
+                            .font(egui::TextStyle::Monospace)
+                            .margin(Margin::symmetric(8, 6))
+                            .desired_width(input_inner_w),
+                    );
+                    theme::attach_text_context_menu(&resp, &mut self.terminal_input, !is_running);
+                    keep_terminal_input_focus(
+                        ui,
+                        &resp,
+                        input_id,
+                        !is_running,
+                        modal_open,
+                        &mut self.terminal_input,
+                    );
 
-                if resp.changed() {
-                    self.terminal_history_cursor = None;
-                }
+                    if resp.changed() {
+                        self.terminal_history_cursor = None;
+                    }
 
-                if !is_running
-                    && resp.has_focus()
-                    && (self.terminal_history_cursor.is_some()
-                        || !self.terminal_input.contains('\n'))
-                    && !self.terminal_cmd_history.is_empty()
-                {
-                    let up = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
-                    let down = ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
-                    let mut navigated = false;
+                    if !is_running
+                        && resp.has_focus()
+                        && (self.terminal_history_cursor.is_some()
+                            || !self.terminal_input.contains('\n'))
+                        && !self.terminal_cmd_history.is_empty()
+                    {
+                        let up = ui.input(|i| i.key_pressed(egui::Key::ArrowUp));
+                        let down = ui.input(|i| i.key_pressed(egui::Key::ArrowDown));
+                        let mut navigated = false;
 
-                    if up {
-                        match self.terminal_history_cursor {
-                            None => {
-                                self.terminal_history_draft = self.terminal_input.clone();
-                                let idx = self.terminal_cmd_history.len() - 1;
-                                self.terminal_history_cursor = Some(idx);
-                                self.terminal_input = self.terminal_cmd_history[idx].clone();
+                        if up {
+                            match self.terminal_history_cursor {
+                                None => {
+                                    self.terminal_history_draft = self.terminal_input.clone();
+                                    let idx = self.terminal_cmd_history.len() - 1;
+                                    self.terminal_history_cursor = Some(idx);
+                                    self.terminal_input = self.terminal_cmd_history[idx].clone();
+                                    navigated = true;
+                                }
+                                Some(idx) if idx > 0 => {
+                                    let next = idx - 1;
+                                    self.terminal_history_cursor = Some(next);
+                                    self.terminal_input = self.terminal_cmd_history[next].clone();
+                                    navigated = true;
+                                }
+                                _ => {}
+                            }
+                        } else if down {
+                            if let Some(idx) = self.terminal_history_cursor {
+                                if idx + 1 < self.terminal_cmd_history.len() {
+                                    let next = idx + 1;
+                                    self.terminal_history_cursor = Some(next);
+                                    self.terminal_input = self.terminal_cmd_history[next].clone();
+                                } else {
+                                    self.terminal_history_cursor = None;
+                                    self.terminal_input = self.terminal_history_draft.clone();
+                                }
                                 navigated = true;
                             }
-                            Some(idx) if idx > 0 => {
-                                let next = idx - 1;
-                                self.terminal_history_cursor = Some(next);
-                                self.terminal_input = self.terminal_cmd_history[next].clone();
-                                navigated = true;
-                            }
-                            _ => {}
                         }
-                    } else if down {
-                        if let Some(idx) = self.terminal_history_cursor {
-                            if idx + 1 < self.terminal_cmd_history.len() {
-                                let next = idx + 1;
-                                self.terminal_history_cursor = Some(next);
-                                self.terminal_input = self.terminal_cmd_history[next].clone();
-                            } else {
-                                self.terminal_history_cursor = None;
-                                self.terminal_input = self.terminal_history_draft.clone();
-                            }
-                            navigated = true;
+
+                        if navigated {
+                            let end_c = self.terminal_input.chars().count();
+                            let mut st =
+                                egui::text_edit::TextEditState::load(ui.ctx(), input_id)
+                                    .unwrap_or_default();
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                                egui::text::CCursor::new(end_c),
+                            )));
+                            st.store(ui.ctx(), input_id);
                         }
                     }
 
-                    if navigated {
-                        let end_c = self.terminal_input.chars().count();
-                        let mut st = egui::text_edit::TextEditState::load(ui.ctx(), input_id)
-                            .unwrap_or_default();
-                        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
-                            egui::text::CCursor::new(end_c),
-                        )));
-                        st.store(ui.ctx(), input_id);
-                    }
-                }
+                    run_clicked = ui
+                        .add_enabled(
+                            can_run,
+                            theme::primary_button("Run", p)
+                                .min_size(egui::Vec2::new(run_w, 28.0)),
+                        )
+                        .clicked();
+                    admin_clicked = ui
+                        .add_enabled(
+                            can_run,
+                            egui::Button::new("Run as Admin")
+                                .min_size(egui::Vec2::new(admin_w, 28.0)),
+                        )
+                        .on_hover_text(
+                            "Launch this command in an elevated Administrator prompt (UAC on Windows)",
+                        )
+                        .clicked();
+                },
+            );
 
-                let can_run = !is_running && !self.terminal_input.trim().is_empty();
-                let run_clicked = ui
-                    .add_enabled(can_run, theme::primary_button("Run", p))
-                    .clicked();
-                let admin_clicked = ui
-                    .add_enabled(can_run, egui::Button::new("Run as Admin"))
-                    .on_hover_text(
-                        "Launch this command in an elevated Administrator prompt (UAC on Windows)",
-                    )
-                    .clicked();
-
-                if run_clicked || enter_submit {
-                    let cmd = self.terminal_input.replace("\r\n", "\n").trim().to_string();
-                    self.terminal_input.clear();
-                    self.spawn_manual_terminal_command(cmd, ctx.clone());
-                } else if admin_clicked {
-                    let cmd = self.terminal_input.replace("\r\n", "\n").trim().to_string();
-                    self.terminal_input.clear();
-                    self.run_terminal_command_as_admin(cmd);
-                }
-            });
+            if run_clicked || enter_submit {
+                let cmd = self.terminal_input.replace("\r\n", "\n").trim().to_string();
+                self.terminal_input.clear();
+                self.spawn_manual_terminal_command(cmd, ctx.clone());
+            } else if admin_clicked {
+                let cmd = self.terminal_input.replace("\r\n", "\n").trim().to_string();
+                self.terminal_input.clear();
+                self.run_terminal_command_as_admin(cmd);
+            }
         }
     }
 

@@ -68,9 +68,9 @@ impl AiPatchApp {
                             let clear_w = if self.recent_projects_filter.is_empty() {
                                 0.0
                             } else {
-                                30.0
+                                26.0 + ui.spacing().item_spacing.x
                             };
-                            let search_w = (ui.available_width() - clear_w - 4.0).max(160.0);
+                            let search_w = (ui.available_width() - clear_w).max(160.0);
                             let s_resp = ui.add(
                                 egui::TextEdit::singleline(&mut self.recent_projects_filter)
                                     .hint_text("Search projects by name or path...")
@@ -431,37 +431,42 @@ impl AiPatchApp {
                         .size(12.5),
                 );
                 ui.horizontal(|ui| {
-                    let parent_str = self.clone_parent_dir.to_string_lossy().to_string();
-                    let mut readonly_dir = parent_str;
-                    ui.add_enabled(
-                        false,
-                        egui::TextEdit::singleline(&mut readonly_dir)
-                            .margin(Margin::symmetric(8, 5))
-                            .desired_width((ui.available_width() - 95.0).max(160.0)),
-                    );
-                    if ui
-                        .add_enabled(!self.cloning_in_progress, egui::Button::new("Browse..."))
-                        .clicked()
-                    {
-                        if let Some(dir) = rfd::FileDialog::new()
-                            .set_directory(&self.clone_parent_dir)
-                            .pick_folder()
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(!self.cloning_in_progress, egui::Button::new("Browse..."))
+                            .clicked()
                         {
-                            self.clone_parent_dir = dir;
+                            if let Some(dir) = rfd::FileDialog::new()
+                                .set_directory(&self.clone_parent_dir)
+                                .pick_folder()
+                            {
+                                self.clone_parent_dir = dir;
+                            }
                         }
-                    }
+                        let parent_str = self.clone_parent_dir.to_string_lossy().to_string();
+                        let mut readonly_dir = parent_str;
+                        ui.add_enabled(
+                            false,
+                            egui::TextEdit::singleline(&mut readonly_dir)
+                                .margin(Margin::symmetric(8, 5))
+                                .desired_width(ui.available_width().max(140.0)),
+                        );
+                    });
                 });
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
+                    let col_w =
+                        ((ui.available_width() - ui.spacing().item_spacing.x) * 0.5).max(120.0);
                     ui.vertical(|ui| {
+                        ui.set_width(col_w);
                         ui.label(RichText::new("Folder Name:").strong().size(12.0));
                         let f_resp = ui.add_enabled(
                             !self.cloning_in_progress,
                             egui::TextEdit::singleline(&mut self.clone_folder_name)
                                 .hint_text("auto-detected")
                                 .margin(Margin::symmetric(8, 5))
-                                .desired_width(215.0),
+                                .desired_width(col_w),
                         );
                         let f_ctx = theme::attach_text_context_menu(
                             &f_resp,
@@ -472,15 +477,15 @@ impl AiPatchApp {
                             self.clone_folder_edited = !self.clone_folder_name.trim().is_empty();
                         }
                     });
-                    ui.add_space(10.0);
                     ui.vertical(|ui| {
+                        ui.set_width(col_w);
                         ui.label(RichText::new("Branch (optional):").strong().size(12.0));
                         let br_resp = ui.add_enabled(
                             !self.cloning_in_progress,
                             egui::TextEdit::singleline(&mut self.clone_branch)
                                 .hint_text("default branch")
                                 .margin(Margin::symmetric(8, 5))
-                                .desired_width(215.0),
+                                .desired_width(col_w),
                         );
                         theme::attach_text_context_menu(
                             &br_resp,
@@ -671,22 +676,25 @@ impl AiPatchApp {
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut prompt.draft)
-                                .password(!prompt.show_password)
-                                .hint_text("Enter ZIP password...")
-                                .margin(Margin::symmetric(10, 6))
-                                .desired_width((ui.available_width() - 62.0).max(160.0)),
-                        );
-                        if resp.lost_focus()
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            && !prompt.draft.is_empty()
-                        {
+                        let mut enter_pw = false;
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let eye = if prompt.show_password { "Hide" } else { "Show" };
+                            if ui.button(eye).clicked() {
+                                prompt.show_password = !prompt.show_password;
+                            }
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut prompt.draft)
+                                    .password(!prompt.show_password)
+                                    .hint_text("Enter ZIP password...")
+                                    .margin(Margin::symmetric(10, 6))
+                                    .desired_width(ui.available_width().max(140.0)),
+                            );
+                            enter_pw = resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                && !prompt.draft.is_empty();
+                        });
+                        if enter_pw {
                             submit = Some(Some(prompt.draft.clone()));
-                        }
-                        let eye = if prompt.show_password { "Hide" } else { "Show" };
-                        if ui.button(eye).clicked() {
-                            prompt.show_password = !prompt.show_password;
                         }
                     });
                     ui.add_space(14.0);

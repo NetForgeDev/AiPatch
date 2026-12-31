@@ -779,19 +779,6 @@ impl AiPatchApp {
                 let avail_w = ui.available_width();
                 if avail_w >= 710.0 {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Search:").color(p.text_secondary).size(13.0));
-                        let input_w = (avail_w - 430.0).clamp(140.0, 300.0);
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.patch_filter)
-                                .hint_text("Filter by file, NEW / EDIT / GET / RUN...")
-                                .margin(Margin::symmetric(10, 6))
-                                .desired_width(input_w),
-                        );
-                        theme::attach_text_context_menu(&resp, &mut self.patch_filter, true);
-                        if !self.patch_filter.is_empty() && theme::icon_clear_button(ui, p) {
-                            self.patch_filter.clear();
-                        }
-
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("Deselect All").clicked() {
                                 for idx in 0..plan.previews.len() {
@@ -822,6 +809,37 @@ impl AiPatchApp {
                                     .color(p.text_secondary)
                                     .size(12.0),
                             );
+
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new("Search:").color(p.text_secondary).size(13.0),
+                                    );
+                                    let clear_reserve = if self.patch_filter.is_empty() {
+                                        0.0
+                                    } else {
+                                        26.0 + ui.spacing().item_spacing.x
+                                    };
+                                    let input_w = (ui.available_width() - clear_reserve).max(120.0);
+                                    let resp = ui.add(
+                                        egui::TextEdit::singleline(&mut self.patch_filter)
+                                            .hint_text("Filter by file, NEW / EDIT / GET / RUN...")
+                                            .margin(Margin::symmetric(10, 6))
+                                            .desired_width(input_w),
+                                    );
+                                    theme::attach_text_context_menu(
+                                        &resp,
+                                        &mut self.patch_filter,
+                                        true,
+                                    );
+                                    if !self.patch_filter.is_empty()
+                                        && theme::icon_clear_button(ui, p)
+                                    {
+                                        self.patch_filter.clear();
+                                    }
+                                },
+                            );
                         });
                     });
                 } else {
@@ -830,9 +848,9 @@ impl AiPatchApp {
                         let clear_reserve = if self.patch_filter.is_empty() {
                             0.0
                         } else {
-                            32.0
+                            26.0 + ui.spacing().item_spacing.x
                         };
-                        let input_w = (ui.available_width() - clear_reserve - 6.0).max(120.0);
+                        let input_w = (ui.available_width() - clear_reserve).max(120.0);
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.patch_filter)
                                 .hint_text("Filter by file, NEW / EDIT / GET / RUN...")
@@ -1243,15 +1261,18 @@ impl AiPatchApp {
                 ui.label(RichText::new(hint).color(p.text_secondary).size(13.0));
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {
-                    ui.add_space((ui.available_width() - 260.0).max(0.0) * 0.5);
-                    if ui.add(theme::primary_button("Paste Clipboard", p)).clicked() {
-                        self.paste_patch_from_clipboard(ctx);
-                    }
                     let raw_btn_lbl = if self.show_raw_editor {
                         "Close Raw Editor"
                     } else {
                         "Open Raw Editor"
                     };
+                    let pair_w = theme::button_width(ui, "Paste Clipboard", true)
+                        + ui.spacing().item_spacing.x
+                        + theme::button_width(ui, raw_btn_lbl, false);
+                    ui.add_space((ui.available_width() - pair_w).max(0.0) * 0.5);
+                    if ui.add(theme::primary_button("Paste Clipboard", p)).clicked() {
+                        self.paste_patch_from_clipboard(ctx);
+                    }
                     if ui.button(raw_btn_lbl).clicked() {
                         self.show_raw_editor = !self.show_raw_editor;
                     }

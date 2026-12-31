@@ -13,6 +13,21 @@ pub fn primary_button(text: &str, p: &FluentPalette) -> egui::Button<'static> {
     .corner_radius(CornerRadius::same(6))
 }
 
+/// Measures exact outer width of a button using the active font and spacing (eliminates magic widths).
+pub fn button_width(ui: &mut egui::Ui, label: &str, strong: bool) -> f32 {
+    let mut rt = egui::RichText::new(label);
+    if strong {
+        rt = rt.strong();
+    }
+    let galley = egui::WidgetText::from(rt).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    galley.size().x + ui.spacing().button_padding.x * 2.0
+}
+
 /// Shared semantic danger action button (Stop / Cancel / Delete / Reset).
 pub fn danger_button(text: &str, p: &FluentPalette) -> egui::Button<'static> {
     egui::Button::new(
