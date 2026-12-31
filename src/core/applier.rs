@@ -908,12 +908,7 @@ fn execute_planned_action(action: &PlannedAction) -> Result<(), String> {
             abs_path,
             new_content,
             ..
-        } => {
-            if let Some(parent) = abs_path.parent() {
-                fs::create_dir_all(parent).map_err(|e| format!("Failed to create folder: {e}"))?;
-            }
-            fs::write(abs_path, new_content).map_err(|e| format!("Failed to write file: {e}"))
-        }
+        } => crate::core::write_file_atomic(abs_path, new_content),
         PlannedAction::DeletePath { abs_path, .. } => {
             if abs_path.is_dir() {
                 fs::remove_dir_all(abs_path).map_err(|e| format!("Failed to delete folder: {e}"))

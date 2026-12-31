@@ -334,6 +334,16 @@ where
                     out_file
                         .flush()
                         .map_err(|e| format!("Failed flushing download file: {e}"))?;
+                    if is_download_incomplete(downloaded, total_bytes) {
+                        if attempt < 2 && !control.is_cancelled() {
+                            attempt += 1;
+                            break;
+                        }
+                        let expected = total_bytes.unwrap_or(0);
+                        return Err(format!(
+                            "Download incomplete: connection closed at {downloaded} / {expected} bytes."
+                        ));
+                    }
                     on_tick(DownloadPhase::Downloading, downloaded, total_bytes, 0);
                     return Ok(downloaded);
                 }
@@ -381,6 +391,10 @@ where
     }
 }
 
+fn is_download_incomplete(downloaded: u64, total_bytes: Option<u64>) -> bool {
+    total_bytes.is_some_and(|expected| downloaded < expected)
+}
+
 fn make_temp_download_path(abs_dest: &Path, extract: bool) -> Result<PathBuf, String> {
     let parent = if extract {
         abs_dest.parent().unwrap_or(abs_dest)
@@ -425,5 +439,12 @@ mod tests {
         assert!(validate_download_url("https://example.com/a.zip").is_ok());
         assert!(validate_download_url("file:///C:/Windows/win.ini").is_err());
         assert!(validate_download_url("https://example.com/bad url").is_err());
+    }
+
+    #[test]
+    fn detects_premature_download_eof() {
+        assert!(is_download_incomplete(512, Some(1024)));
+        assert!(!is_download_incomplete(1024, Some(1024)));
+        assert!(!is_download_incomplete(512, None));
     }
 }

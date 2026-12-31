@@ -252,7 +252,10 @@ fn verify_asset_sha256(
         .map_err(|e| format!("Failed reading SHA256SUMS.txt: {e}"))?;
 
     let Some(expected) = parse_sha256sums_for_asset(&sums_text, name) else {
-        return Ok(());
+        let _ = fs::remove_file(file_path);
+        return Err(format!(
+            "SHA256SUMS.txt does not contain a checksum entry for '{name}' (aborted safely)."
+        ));
     };
     let actual = sha256::sha256_file_hex(file_path)
         .map_err(|e| format!("Failed computing SHA-256 checksum: {e}"))?;

@@ -735,8 +735,7 @@ impl AppConfig {
             let profile = ProjectProfile::from_config(self);
             let json = serde_json::to_string_pretty(&profile)
                 .map_err(|e| format!("Failed to serialize project profile: {e}"))?;
-            fs::write(&prof_path, json)
-                .map_err(|e| format!("Failed to write {}: {e}", prof_path.display()))?;
+            crate::core::write_file_atomic(&prof_path, json)?;
         }
         self.save()
     }
@@ -782,7 +781,7 @@ impl AppConfig {
         let path = self.config_file_path();
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("Failed to serialize config: {e}"))?;
-        fs::write(&path, json).map_err(|e| format!("Failed to write {}: {e}", path.display()))?;
+        crate::core::write_file_atomic(&path, json)?;
 
         // Sync bootstrap pointer so CustomFolder is found on next startup while Portable stays self-contained
         let ptr_path = Self::pointer_file_path();
@@ -795,7 +794,7 @@ impl AppConfig {
                     custom_dir: custom.clone(),
                 };
                 if let Ok(pjson) = serde_json::to_string_pretty(&ptr) {
-                    let _ = fs::write(&ptr_path, pjson);
+                    let _ = crate::core::write_file_atomic(&ptr_path, pjson);
                 }
             }
             _ => {

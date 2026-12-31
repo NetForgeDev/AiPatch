@@ -276,7 +276,8 @@ fn build_shell_command(command: &str, shell: CommandShell, default_shell: ShellK
             .filter(|l| !l.is_empty())
             .collect::<Vec<_>>()
             .join(" && ");
-        c.args(["/D", "/C", &format!("chcp 65001 >nul & {joined}")]);
+        // Use raw_arg so inner quotes (`echo "hi"`) aren't escaped as `\"` which cmd.exe misparses.
+        c.raw_arg(format!("/D /C \"chcp 65001 >nul & {joined}\""));
         c
     } else {
         let mut c = Command::new("powershell.exe");

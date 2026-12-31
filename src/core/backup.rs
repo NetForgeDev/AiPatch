@@ -1,5 +1,5 @@
 use crate::config::AppConfig;
-use crate::core::ResultCtx;
+use crate::core::{write_file_atomic, ResultCtx};
 use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -292,7 +292,7 @@ fn write_manifest_and_details(snap_dir: &Path, manifest: &BackupManifest) -> Res
         operations: manifest.operations.clone(),
     };
     let djson = serde_json::to_string_pretty(&details).ctx("Failed to serialize backup details")?;
-    fs::write(snap_dir.join("details.json"), djson).ctx("Failed to write backup details")
+    write_file_atomic(&snap_dir.join("details.json"), djson)
 }
 
 fn write_index_manifest(snap_dir: &Path, manifest: &BackupManifest) -> Result<(), String> {
@@ -323,7 +323,7 @@ fn write_index_manifest(snap_dir: &Path, manifest: &BackupManifest) -> Result<()
         details_loaded: false,
     };
     let json = serde_json::to_string_pretty(&index).ctx("Failed to serialize backup manifest")?;
-    fs::write(snap_dir.join("manifest.json"), json).ctx("Failed to write backup manifest")
+    write_file_atomic(&snap_dir.join("manifest.json"), json)
 }
 
 /// Lazily loads `raw_patch` and `before_preview`/`after_preview` from `details.json` (or legacy `manifest.json`).
