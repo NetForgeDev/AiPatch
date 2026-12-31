@@ -1,6 +1,7 @@
 pub mod applier;
 pub mod applier_fix;
 pub mod applier_match;
+pub mod applier_vfs;
 pub mod archive;
 pub mod backup;
 pub mod diff;
