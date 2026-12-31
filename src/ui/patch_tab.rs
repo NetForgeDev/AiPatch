@@ -398,7 +398,7 @@ impl AiPatchApp {
                     p,
                 ) {
                     if clicked == 0 {
-                        self.active_tab = ActiveTab::Terminal;
+                        self.switch_tab(ActiveTab::Terminal, ctx);
                     } else {
                         self.cancel_active_execution();
                     }
@@ -429,7 +429,7 @@ impl AiPatchApp {
                             if !self.terminal_lines.is_empty()
                                 && ui.button("Open Terminal").clicked()
                             {
-                                self.active_tab = ActiveTab::Terminal;
+                                self.switch_tab(ActiveTab::Terminal, ctx);
                             }
                             if ui.button("Copy Errors for AI").clicked() {
                                 let report = if let Some(last_cmd_err) =
@@ -897,16 +897,20 @@ impl AiPatchApp {
                                 theme::fluent_card(p).show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     ui.horizontal(|ui| {
-                                        if theme::fluent_checkbox(ui, &mut included, "", p)
-                                            .on_hover_text("Include or skip this change when applying")
-                                            .changed()
-                                        {
-                                            if included {
-                                                self.excluded_patch_indices.remove(&idx);
-                                            } else {
-                                                self.excluded_patch_indices.insert(idx);
+                                        ui.add_enabled_ui(!self.applying_patch, |ui| {
+                                            if theme::fluent_checkbox(ui, &mut included, "", p)
+                                                .on_hover_text(
+                                                    "Include or skip this change when applying",
+                                                )
+                                                .changed()
+                                            {
+                                                if included {
+                                                    self.excluded_patch_indices.remove(&idx);
+                                                } else {
+                                                    self.excluded_patch_indices.insert(idx);
+                                                }
                                             }
-                                        }
+                                        });
 
                                         let (fg, bg) = theme::op_badge_colors(item.badge, p);
                                         theme::badge(ui, item.badge, fg, bg);
@@ -1032,6 +1036,13 @@ impl AiPatchApp {
                                                         | crate::core::model::PatchOp::Delete {
                                                             path,
                                                         } => path.clone(),
+                                                        crate::core::model::PatchOp::PackRequest {
+                                                            items,
+                                                            ..
+                                                        } => items
+                                                            .first()
+                                                            .map(|i| i.path.clone())
+                                                            .unwrap_or_else(|| "@@PACK".into()),
                                                         _ => item.title.clone(),
                                                     })
                                                     .unwrap_or_else(|| item.title.clone());
@@ -1081,89 +1092,81 @@ impl AiPatchApp {
                                                             item.diff_lines.len(),
                                                             |ui, range| {
                                                                 for line_idx in range {
-                                                                    match &item.diff_lines[line_idx]
-                                                                    {
-                                                                        DiffLine::Context(t)
-                                                                            if t == "···" =>
+                                                                    let (prefix, text, col, bg) =
+                                                                        match &item.diff_lines
+                                                                            [line_idx]
                                                                         {
-                                                                            ui.label(
-                                                                                RichText::new(
+                                                                            DiffLine::Context(t)
+                                                                                if t == "···" =>
+                                                                            {
+                                                                                (
+                                                                                    "",
                                                                                     "── ··· ──",
+                                                                                    p.accent,
+                                                                                    None,
                                                                                 )
-                                                                                .monospace()
-                                                                                .size(11.5)
-                                                                                .color(p.accent)
-                                                                                .strong(),
-                                                                            );
-                                                                        }
-                                                                        DiffLine::Context(t) => {
-                                                                            ui.label(
-                                                                                RichText::new(
-                                                                                    format!(
-                                                                                        "   {t}"
-                                                                                    ),
-                                                                                )
-                                                                                .monospace()
-                                                                                .size(12.0)
-                                                                                .color(
-                                                                                    p.text_secondary,
-                                                                                ),
-                                                                            );
-                                                                        }
-                                                                        DiffLine::Added(t) => {
-                                                                            egui::Frame::new()
-                                                                                .fill(p.success_bg)
-                                                                                .corner_radius(
+                                                                            }
+                                                                            DiffLine::Context(
+                                                                                t,
+                                                                            ) => (
+                                                                                "   ",
+                                                                                t.as_str(),
+                                                                                p.text_secondary,
+                                                                                None,
+                                                                            ),
+                                                                            DiffLine::Added(t) => (
+                                                                                "+  ",
+                                                                                t.as_str(),
+                                                                                p.success,
+                                                                                Some(p.success_bg),
+                                                                            ),
+                                                                            DiffLine::Removed(
+                                                                                t,
+                                                                            ) => (
+                                                                                "-  ",
+                                                                                t.as_str(),
+                                                                                p.danger,
+                                                                                Some(p.danger_bg),
+                                                                            ),
+                                                                        };
+                                                                    let galley = ui.fonts_mut(|f| {
+                                                                        f.layout_no_wrap(
+                                                                            format!(
+                                                                                "{prefix}{text}"
+                                                                            ),
+                                                                            egui::FontId::monospace(
+                                                                                12.0,
+                                                                            ),
+                                                                            col,
+                                                                        )
+                                                                    });
+                                                                    let desired_w = (galley.size().x
+                                                                        + 14.0)
+                                                                        .max(ui.available_width());
+                                                                    let (rect, _) = ui
+                                                                        .allocate_exact_size(
+                                                                            egui::Vec2::new(
+                                                                                desired_w, 20.0,
+                                                                            ),
+                                                                            egui::Sense::hover(),
+                                                                        );
+                                                                    if ui.is_rect_visible(rect) {
+                                                                        if let Some(bg_col) = bg {
+                                                                            ui.painter()
+                                                                                .rect_filled(
+                                                                                    rect,
                                                                                     CornerRadius::same(3),
-                                                                                )
-                                                                                .inner_margin(
-                                                                                    Margin::symmetric(6, 1),
-                                                                                )
-                                                                                .show(ui, |ui| {
-                                                                                    ui.set_min_width(
-                                                                                        ui.available_width(),
-                                                                                    );
-                                                                                    ui.label(
-                                                                                        RichText::new(
-                                                                                            format!(
-                                                                                                "+  {t}"
-                                                                                            ),
-                                                                                        )
-                                                                                        .monospace()
-                                                                                        .size(12.0)
-                                                                                        .color(
-                                                                                            p.success,
-                                                                                        ),
-                                                                                    );
-                                                                                });
+                                                                                    bg_col,
+                                                                                );
                                                                         }
-                                                                        DiffLine::Removed(t) => {
-                                                                            egui::Frame::new()
-                                                                                .fill(p.danger_bg)
-                                                                                .corner_radius(
-                                                                                    CornerRadius::same(3),
-                                                                                )
-                                                                                .inner_margin(
-                                                                                    Margin::symmetric(6, 1),
-                                                                                )
-                                                                                .show(ui, |ui| {
-                                                                                    ui.set_min_width(
-                                                                                        ui.available_width(),
-                                                                                    );
-                                                                                    ui.label(
-                                                                                        RichText::new(
-                                                                                            format!(
-                                                                                                "-  {t}"
-                                                                                            ),
-                                                                                        )
-                                                                                        .monospace()
-                                                                                        .size(12.0)
-                                                                                        .color(
-                                                                                            p.danger,
-                                                                                        ),
-                                                                                    );
-                                                                                });
-                                                                        }
+                                                                        let pos = egui::pos2(
+                                                                            rect.left() + 6.0,
+                                                                            rect.center().y
+                                                                                - galley.size().y
+                                                                                    * 0.5,
+                                                                        );
+                                                                        ui.painter()
+                                                                            .galley(pos, galley, col);
                                                                     }
                                                                 }
                                                             },

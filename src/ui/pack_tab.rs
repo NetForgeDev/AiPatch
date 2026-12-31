@@ -357,8 +357,10 @@ impl AiPatchApp {
                                                 PackRow::File { depth, .. } => *depth,
                                             };
 
+                                            let row_w = ui.available_width();
+                                            let left_max = (row_w - 178.0).max(90.0);
                                             let row_resp = ui.allocate_ui_with_layout(
-                                                Vec2::new(ui.available_width(), row_height),
+                                                Vec2::new(row_w, row_height),
                                                 egui::Layout::left_to_right(egui::Align::Center),
                                                 |ui| match &pack_rows[r_idx] {
                                                     PackRow::Folder {
@@ -384,34 +386,52 @@ impl AiPatchApp {
                                                             theme::CheckState::Partial
                                                         };
 
-                                                        ui.add_space(4.0 + *depth as f32 * 18.0);
-                                                        if theme::folder_arrow_button(
-                                                            ui, *expanded, p,
-                                                        ) {
-                                                            if *expanded {
-                                                                self.collapsed_pack_folders
-                                                                    .insert(full_path.clone());
-                                                            } else {
-                                                                self.collapsed_pack_folders
-                                                                    .remove(full_path);
-                                                            }
-                                                        }
-                                                        if theme::fluent_tristate_checkbox(
-                                                            ui,
-                                                            state,
-                                                            RichText::new(format!("{name}/"))
-                                                                .monospace()
-                                                                .strong()
-                                                                .color(p.accent),
-                                                            p,
-                                                        ) {
-                                                            let target =
-                                                                state != theme::CheckState::Checked;
-                                                            for &i in file_indices {
-                                                                self.project_files[i].selected =
-                                                                    target;
-                                                            }
-                                                        }
+                                                        ui.allocate_ui_with_layout(
+                                                            Vec2::new(left_max, row_height),
+                                                            egui::Layout::left_to_right(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                ui.set_clip_rect(
+                                                                    ui.max_rect()
+                                                                        .intersect(ui.clip_rect()),
+                                                                );
+                                                                ui.add_space(
+                                                                    4.0 + *depth as f32 * 18.0,
+                                                                );
+                                                                if theme::folder_arrow_button(
+                                                                    ui, *expanded, p,
+                                                                ) {
+                                                                    if *expanded {
+                                                                        self.collapsed_pack_folders
+                                                                            .insert(
+                                                                                full_path.clone(),
+                                                                            );
+                                                                    } else {
+                                                                        self.collapsed_pack_folders
+                                                                            .remove(full_path);
+                                                                    }
+                                                                }
+                                                                if theme::fluent_tristate_checkbox(
+                                                                    ui,
+                                                                    state,
+                                                                    RichText::new(format!(
+                                                                        "{name}/"
+                                                                    ))
+                                                                    .monospace()
+                                                                    .strong()
+                                                                    .color(p.accent),
+                                                                    p,
+                                                                ) {
+                                                                    let target = state
+                                                                        != theme::CheckState::Checked;
+                                                                    for &i in file_indices {
+                                                                        self.project_files[i]
+                                                                            .selected = target;
+                                                                    }
+                                                                }
+                                                            },
+                                                        );
                                                         ui.with_layout(
                                                             egui::Layout::right_to_left(
                                                                 egui::Align::Center,
@@ -456,12 +476,26 @@ impl AiPatchApp {
                                                         depth,
                                                     } => {
                                                         let f = &mut self.project_files[*file_idx];
-                                                        ui.add_space(*depth as f32 * 18.0 + 26.0);
-                                                        theme::fluent_checkbox(
-                                                            ui,
-                                                            &mut f.selected,
-                                                            RichText::new(name).monospace(),
-                                                            p,
+                                                        ui.allocate_ui_with_layout(
+                                                            Vec2::new(left_max, row_height),
+                                                            egui::Layout::left_to_right(
+                                                                egui::Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                ui.set_clip_rect(
+                                                                    ui.max_rect()
+                                                                        .intersect(ui.clip_rect()),
+                                                                );
+                                                                ui.add_space(
+                                                                    *depth as f32 * 18.0 + 26.0,
+                                                                );
+                                                                theme::fluent_checkbox(
+                                                                    ui,
+                                                                    &mut f.selected,
+                                                                    RichText::new(name).monospace(),
+                                                                    p,
+                                                                );
+                                                            },
                                                         );
                                                         ui.with_layout(
                                                             egui::Layout::right_to_left(

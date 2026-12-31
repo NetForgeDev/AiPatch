@@ -279,6 +279,9 @@ pub struct AiPatchApp {
 
     // Terminal tab state
     pub(super) terminal_lines: Vec<TerminalLogLine>,
+    pub(super) terminal_rev: u64,
+    pub(super) cached_terminal_text: String,
+    cached_terminal_rev: u64,
     pub(super) terminal_input: String,
     pub(super) terminal_shell: ShellKind,
     pub(super) terminal_running: bool,
@@ -498,6 +501,9 @@ impl AiPatchApp {
             download_paused: false,
             last_apply_errors: Vec::new(),
             terminal_lines: Vec::new(),
+            terminal_rev: 0,
+            cached_terminal_text: String::new(),
+            cached_terminal_rev: 0,
             terminal_input: String::new(),
             terminal_shell: initial_terminal_shell,
             terminal_running: false,
@@ -1719,6 +1725,27 @@ impl AiPatchApp {
             let drop_n = self.terminal_lines.len() - MAX_TERMINAL_LINES;
             self.terminal_lines.drain(0..drop_n);
         }
+        self.terminal_rev = self.terminal_rev.wrapping_add(1);
+    }
+
+    pub(super) fn clear_terminal_lines(&mut self) {
+        self.terminal_lines.clear();
+        self.terminal_rev = self.terminal_rev.wrapping_add(1);
+        self.cached_terminal_text.clear();
+        self.cached_terminal_rev = self.terminal_rev;
+        self.terminal_auto_scroll = true;
+    }
+
+    pub(super) fn ensure_terminal_text_cache(&mut self) {
+        if self.cached_terminal_rev != self.terminal_rev {
+            self.cached_terminal_text = self
+                .terminal_lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.cached_terminal_rev = self.terminal_rev;
+        }
     }
 
     fn push_terminal_chunk(&mut self, chunk: CommandOutputChunk) {
@@ -1868,6 +1895,8 @@ impl AiPatchApp {
         self.file_filter = self.config.pack_last_filter.clone();
         self.sync_ignore_texts();
         self.active_fix_targets.clear();
+        self.queued_patches.clear();
+        self.show_patch_queue = false;
         self.collapsed_pack_folders.clear();
         self.selected_history_ids.clear();
         self.expanded_snapshot_id = None;
@@ -2536,6 +2565,16 @@ impl AiPatchApp {
         });
     }
 
+    /// Shared tab switcher so sidebar clicks, shortcuts, and cross-tab links stay DRY.
+    pub(super) fn switch_tab(&mut self, tab: ActiveTab, ctx: &egui::Context) {
+        self.active_tab = tab;
+        if tab == ActiveTab::ContextPack && !self.files_loaded && !self.scanning_files {
+            self.spawn_scan_project_files(ctx.clone());
+        } else if tab == ActiveTab::History {
+            self.spawn_refresh_history(ctx.clone());
+        }
+    }
+
     fn render_sidebar(&mut self, ctx: &egui::Context, p: &FluentPalette) {
         egui::SidePanel::left("fluent_nav_rail")
             .resizable(false)
@@ -2607,16 +2646,7 @@ impl AiPatchApp {
                     .corner_radius(CornerRadius::same(6));
 
                     if ui.add(btn).clicked() {
-                        self.active_tab = tab;
-                        if tab == ActiveTab::ContextPack
-                            && !self.files_loaded
-                            && !self.scanning_files
-                        {
-                            self.spawn_scan_project_files(ctx.clone());
-                        }
-                        if tab == ActiveTab::History {
-                            self.spawn_refresh_history(ctx.clone());
-                        }
+                        self.switch_tab(tab, ctx);
                     }
                     ui.add_space(3.0);
                 }
@@ -2780,10 +2810,11 @@ impl AiPatchApp {
                         }
                     }
 
-                    if ui
-                        .button("EXE Folder")
-                        .on_hover_text("Use portable executable directory")
-                        .clicked()
+                    if !AppConfig::is_installed_mode()
+                        && ui
+                            .button("EXE Folder")
+                            .on_hover_text("Use portable executable directory")
+                            .clicked()
                     {
                         self.switch_project_root(AppConfig::exe_dir(), true);
                     }
@@ -2891,7 +2922,9 @@ impl eframe::App for AiPatchApp {
 
         // Global shortcuts: Ctrl/Cmd+1..7 for tabs and Ctrl/Cmd+Enter to Apply in Patch tab.
         let has_modal = self.show_clone_dialog
+            || self.show_recent_projects
             || self.confirm_action.is_some()
+            || self.reapply_error_dialog.is_some()
             || self.oversize_prompt.is_some()
             || self.archive_password_prompt.is_some();
         if !has_modal {
@@ -2909,13 +2942,7 @@ impl eframe::App for AiPatchApp {
                 .find_map(|(key, tab)| i.consume_key(egui::Modifiers::COMMAND, key).then_some(tab))
             });
             if let Some(tab) = nav_shortcut {
-                self.active_tab = tab;
-                if tab == ActiveTab::ContextPack && !self.files_loaded && !self.scanning_files {
-                    self.spawn_scan_project_files(ctx.clone());
-                }
-                if tab == ActiveTab::History {
-                    self.spawn_refresh_history(ctx.clone());
-                }
+                self.switch_tab(tab, ctx);
             }
             if self.active_tab == ActiveTab::Patch
                 && !self.applying_patch

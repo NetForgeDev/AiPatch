@@ -631,12 +631,27 @@ impl AiPatchApp {
                                                         {
                                                             let active =
                                                                 self.selected_history_op_idx == idx;
-                                                            let lbl = format!(
+                                                            let full_lbl = format!(
                                                                 "[{}] {}",
                                                                 op.badge, op.target
                                                             );
+                                                            let short_lbl: String =
+                                                                if full_lbl.chars().count() > 44 {
+                                                                    format!(
+                                                                        "{}…",
+                                                                        full_lbl
+                                                                            .chars()
+                                                                            .take(43)
+                                                                            .collect::<String>()
+                                                                    )
+                                                                } else {
+                                                                    full_lbl.clone()
+                                                                };
                                                             if ui
-                                                                .add(theme::pill_button(&lbl, active, p))
+                                                                .add(theme::pill_button(
+                                                                    &short_lbl, active, p,
+                                                                ))
+                                                                .on_hover_text(&full_lbl)
                                                                 .clicked()
                                                             {
                                                                 self.selected_history_op_idx = idx;
@@ -781,7 +796,7 @@ impl AiPatchApp {
         if let Some(txt) = reload_patch_text {
             self.raw_input = txt;
             self.refresh_preview();
-            self.active_tab = super::app::ActiveTab::Patch;
+            self.switch_tab(super::app::ActiveTab::Patch, ctx);
             self.notify("Loaded patch into Patch Applier.", false);
         }
     }
@@ -844,7 +859,7 @@ impl AiPatchApp {
             if load_in_applier {
                 self.raw_input = raw_patch;
                 self.refresh_preview();
-                self.active_tab = super::app::ActiveTab::Patch;
+                self.switch_tab(super::app::ActiveTab::Patch, ctx);
             }
             if close_err {
                 self.reapply_error_dialog = None;

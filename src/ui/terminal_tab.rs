@@ -323,8 +323,7 @@ impl AiPatchApp {
             });
 
         if clear_req {
-            self.terminal_lines.clear();
-            self.terminal_auto_scroll = true;
+            self.clear_terminal_lines();
             ctx.data_mut(|d| d.insert_temp(egui::Id::new(PREV_OFFSET_ID), 0.0_f32));
             ctx.request_repaint();
         }
@@ -643,12 +642,17 @@ impl AiPatchApp {
         copy_req: &mut Option<(String, &'static str)>,
         clear_req: &mut bool,
     ) {
-        let full_text = self.collect_terminal_text();
+        self.ensure_terminal_text_cache();
         let line_meta: Vec<(TerminalLineKind, Vec<TerminalSpan>)> = self
             .terminal_lines
             .iter()
             .map(|l| (l.kind, l.spans.clone()))
             .collect();
+        let last_err_txt = has_err
+            .then(|| self.collect_last_terminal_error())
+            .flatten();
+        let last_run_txt = self.collect_last_terminal_run();
+        let full_text = self.cached_terminal_text.as_str();
         let dark_mode = self.config.dark_mode;
         let p_copy = *p;
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
@@ -719,11 +723,6 @@ impl AiPatchApp {
             ui.fonts_mut(|f| f.layout_job(job))
         };
 
-        let last_err_txt = has_err
-            .then(|| self.collect_last_terminal_error())
-            .flatten();
-        let last_run_txt = self.collect_last_terminal_run();
-
         let scroll = egui::ScrollArea::vertical()
             .id_salt("terminal_log_scroll")
             .max_height(max_h)
@@ -732,7 +731,7 @@ impl AiPatchApp {
 
         let mut dragging_text_sel = false;
         let scroll_out = scroll.show(ui, |ui| {
-            let mut readonly_slice = full_text.as_str();
+            let mut readonly_slice = full_text;
             let resp = ui.add(
                 egui::TextEdit::multiline(&mut readonly_slice)
                     .id(egui::Id::new("terminal_output_view"))
@@ -756,7 +755,7 @@ impl AiPatchApp {
                 {
                     if let Some((s, e)) = preserved_sel {
                         *copy_req = Some((
-                            theme::slice_by_char_range(&full_text, s, e).to_string(),
+                            theme::slice_by_char_range(full_text, s, e).to_string(),
                             "Selected terminal text copied!",
                         ));
                     }
@@ -773,7 +772,7 @@ impl AiPatchApp {
                     }
                 }
                 if ui.button("Copy All Output").clicked() {
-                    *copy_req = Some((full_text.clone(), "Full terminal log copied!"));
+                    *copy_req = Some((full_text.to_string(), "Full terminal log copied!"));
                 }
                 if ui.button("Select All").clicked() {
                     theme::select_all_in_text_edit(ui, resp.id, total_chars);

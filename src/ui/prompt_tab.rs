@@ -289,6 +289,17 @@ impl AiPatchApp {
                     }
                 });
 
+                if self.config.prompt_include_run && !self.config.allow_shell_commands {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "Note: @@RUN execution is currently OFF — enable 'Allow @@RUN' in Settings or Terminal when you want patches to run commands.",
+                        )
+                        .size(11.0)
+                        .color(p.warning),
+                    );
+                }
+
                 ui.add_space(6.0);
                 let est_tokens = self.config.effective_prompt().len() / 4;
                 ui.horizontal(|ui| {

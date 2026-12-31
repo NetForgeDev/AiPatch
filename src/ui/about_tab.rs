@@ -498,5 +498,5 @@ fn render_inline_markdown_line(ui: &mut egui::Ui, line: &str, p: &FluentPalette)
         }
     }
 
-    ui.label(job);
+    ui.add(egui::Label::new(job).wrap());
 }

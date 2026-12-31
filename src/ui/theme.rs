@@ -654,11 +654,14 @@ pub fn fluent_modal<R>(
     p: &FluentPalette,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) {
+    // Keep width fixed while allowing vertical growth so multi-line warnings never clip footer buttons.
     egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-        .fixed_size(size)
+        .default_size(size)
+        .min_width(size[0])
+        .max_width(size[0])
         .frame(
             Frame::new()
                 .fill(p.card_bg)
@@ -1661,6 +1664,35 @@ pub fn select_all_in_text_edit(ui: &mut egui::Ui, id: egui::Id, text_char_len: u
 
 /// Attaches a standard Windows-style right-click menu (Cut, Copy, Paste, Select All, Clear) to any TextEdit.
 /// Returns `true` if `text` was modified by Cut, Paste, or Clear.
+fn clipboard_set_retry(ctx: &egui::Context, text: &str) {
+    record_internal_copy(ctx, text);
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        if let Ok(mut cb) = arboard::Clipboard::new() {
+            if cb.set_text(text.to_string()).is_ok() {
+                return;
+            }
+        }
+    }
+    ctx.copy_text(text.to_string());
+}
+
+fn clipboard_get_retry() -> Option<String> {
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        if let Ok(mut cb) = arboard::Clipboard::new() {
+            if let Ok(txt) = cb.get_text() {
+                return Some(txt);
+            }
+        }
+    }
+    None
+}
+
 pub fn attach_text_context_menu(resp: &egui::Response, text: &mut String, editable: bool) -> bool {
     let mut modified = false;
     let total_chars = text.chars().count();
@@ -1686,8 +1718,7 @@ pub fn attach_text_context_menu(resp: &egui::Response, text: &mut String, editab
                 let b0 = char_to_byte_idx(text, sel_start_c);
                 let b1 = char_to_byte_idx(text, sel_end_c);
                 let copied = text[b0..b1].to_string();
-                record_internal_copy(ui.ctx(), &copied);
-                ui.ctx().copy_text(copied);
+                clipboard_set_retry(ui.ctx(), &copied);
                 text.replace_range(b0..b1, "");
                 if let Some(mut st) = egui::text_edit::TextEditState::load(ui.ctx(), resp.id) {
                     st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
@@ -1696,8 +1727,7 @@ pub fn attach_text_context_menu(resp: &egui::Response, text: &mut String, editab
                     st.store(ui.ctx(), resp.id);
                 }
             } else {
-                record_internal_copy(ui.ctx(), text);
-                ui.ctx().copy_text(text.clone());
+                clipboard_set_retry(ui.ctx(), text);
                 text.clear();
             }
             modified = true;
@@ -1711,11 +1741,9 @@ pub fn attach_text_context_menu(resp: &egui::Response, text: &mut String, editab
                 let b0 = char_to_byte_idx(text, sel_start_c);
                 let b1 = char_to_byte_idx(text, sel_end_c);
                 let copied = text[b0..b1].to_string();
-                record_internal_copy(ui.ctx(), &copied);
-                ui.ctx().copy_text(copied);
+                clipboard_set_retry(ui.ctx(), &copied);
             } else {
-                record_internal_copy(ui.ctx(), text);
-                ui.ctx().copy_text(text.clone());
+                clipboard_set_retry(ui.ctx(), text);
             }
         }
 
@@ -1723,31 +1751,27 @@ pub fn attach_text_context_menu(resp: &egui::Response, text: &mut String, editab
             .add_enabled(editable, egui::Button::new("Paste"))
             .clicked()
         {
-            if let Ok(mut cb) = arboard::Clipboard::new() {
-                if let Ok(clip) = cb.get_text() {
-                    if !clip.is_empty() {
-                        let insert_chars = clip.chars().count();
-                        let new_cursor_c = if let Some(r) = sel_range {
-                            let [a, b] = r.sorted_cursors();
-                            let b0 = char_to_byte_idx(text, a.index);
-                            let b1 = char_to_byte_idx(text, b.index);
-                            text.replace_range(b0..b1, &clip);
-                            a.index + insert_chars
-                        } else {
-                            let base_c = text.chars().count();
-                            text.push_str(&clip);
-                            base_c + insert_chars
-                        };
-                        if let Some(mut st) =
-                            egui::text_edit::TextEditState::load(ui.ctx(), resp.id)
-                        {
-                            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
-                                egui::text::CCursor::new(new_cursor_c),
-                            )));
-                            st.store(ui.ctx(), resp.id);
-                        }
-                        modified = true;
+            if let Some(clip) = clipboard_get_retry() {
+                if !clip.is_empty() {
+                    let insert_chars = clip.chars().count();
+                    let new_cursor_c = if let Some(r) = sel_range {
+                        let [a, b] = r.sorted_cursors();
+                        let b0 = char_to_byte_idx(text, a.index);
+                        let b1 = char_to_byte_idx(text, b.index);
+                        text.replace_range(b0..b1, &clip);
+                        a.index + insert_chars
+                    } else {
+                        let base_c = text.chars().count();
+                        text.push_str(&clip);
+                        base_c + insert_chars
+                    };
+                    if let Some(mut st) = egui::text_edit::TextEditState::load(ui.ctx(), resp.id) {
+                        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(
+                            egui::text::CCursor::new(new_cursor_c),
+                        )));
+                        st.store(ui.ctx(), resp.id);
                     }
+                    modified = true;
                 }
             }
         }

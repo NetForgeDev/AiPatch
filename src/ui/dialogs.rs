@@ -96,9 +96,10 @@ impl AiPatchApp {
                         let q = self.recent_projects_filter.trim().to_lowercase();
                         let mut shown_recent = 0usize;
 
+                        let pop_max_h = (ctx.content_rect().height() - 210.0).clamp(150.0, 340.0);
                         egui::ScrollArea::vertical()
                             .id_salt("recent_projects_scroll")
-                            .max_height(360.0)
+                            .max_height(pop_max_h)
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 for (idx, path_str) in recents.iter().enumerate() {

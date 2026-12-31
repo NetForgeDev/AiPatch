@@ -18,14 +18,35 @@ impl AiPatchApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Reset to Defaults").clicked() {
                     let saved_prompt = self.config.custom_prompt.clone();
+                    let saved_synced_prompt = self.config.synced_default_prompt.clone();
+                    let saved_prompt_hash = self.config.last_seen_builtin_prompt_hash;
                     let saved_last_dir = self.config.last_project_dir.clone();
+                    let saved_recent = self.config.recent_projects.clone();
+                    let saved_storage = self.config.storage_location.clone();
+                    let saved_tokens = self.config.total_tokens_saved;
+                    let saved_patches = self.config.total_patches_applied;
+                    let saved_presets = self.config.pack_presets.clone();
+                    let saved_favs = self.config.terminal_favorites.clone();
+
                     self.config = AppConfig::default_for_environment();
                     self.config.custom_prompt = saved_prompt;
+                    self.config.synced_default_prompt = saved_synced_prompt;
+                    self.config.last_seen_builtin_prompt_hash = saved_prompt_hash;
                     self.config.last_project_dir = saved_last_dir;
+                    self.config.recent_projects = saved_recent;
+                    self.config.storage_location = saved_storage;
+                    self.config.total_tokens_saved = saved_tokens;
+                    self.config.total_patches_applied = saved_patches;
+                    self.config.pack_presets = saved_presets;
+                    self.config.terminal_favorites = saved_favs;
+                    self.prompt_draft = self.config.effective_prompt();
                     self.sync_ignore_texts();
                     self.save_config();
                     self.files_loaded = false;
-                    self.notify("Settings reset to defaults.", false);
+                    self.notify(
+                        "Settings reset to defaults (history, storage & stats preserved).",
+                        false,
+                    );
                 }
             });
         });
