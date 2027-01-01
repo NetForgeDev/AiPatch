@@ -83,10 +83,14 @@ impl AiPatchApp {
         let undo_enabled = !is_applying && !self.running_history_op;
         let has_backup = self.last_backup.is_some();
         let needed_w = if has_backup { 680.0 } else { 600.0 };
+        self.handle_patch_shortcuts(ctx, can_apply, has_shell, errored_ops, total_ops);
+
         let apply_tip = if blocked_by_terminal {
             "Stop or wait for the active Terminal command before applying @@RUN"
+        } else if has_shell {
+            "Apply changes (Ctrl+Enter — required for @@RUN patches)"
         } else {
-            "Apply changes (Ctrl+Enter)"
+            "Apply changes (Enter or Ctrl+Enter)"
         };
 
         let mut actions = Vec::with_capacity(4);
@@ -97,10 +101,18 @@ impl AiPatchApp {
             actions.push(theme::TabBtn::normal("Clear").enabled(!is_applying));
         }
         let paste_idx = actions.len();
-        actions.push(theme::TabBtn::normal("Paste Clipboard").enabled(!is_applying));
+        actions.push(
+            theme::TabBtn::normal("Paste Clipboard")
+                .enabled(!is_applying)
+                .tooltip("Paste patch from clipboard (Ctrl+V when not editing text)"),
+        );
         if has_backup {
             undo_idx = Some(actions.len());
-            actions.push(theme::TabBtn::normal("Undo Last").enabled(undo_enabled));
+            actions.push(
+                theme::TabBtn::normal("Undo Last")
+                    .enabled(undo_enabled)
+                    .tooltip("Undo last applied patch (Ctrl+Alt+Z)"),
+            );
         }
         let apply_idx = actions.len();
         actions.push(
@@ -125,7 +137,8 @@ impl AiPatchApp {
                 }
             },
             |ui| {
-                theme::fluent_checkbox(ui, &mut self.show_raw_editor, "Raw Editor", p);
+                theme::fluent_checkbox(ui, &mut self.show_raw_editor, "Raw Editor", p)
+                    .on_hover_text("Toggle Raw Patch Editor (Ctrl+E)");
             },
             &actions,
         ) {
@@ -542,6 +555,7 @@ impl AiPatchApp {
                         let resp = ui.add_enabled(
                             !self.applying_patch,
                             egui::TextEdit::multiline(&mut self.raw_input)
+                                .id(egui::Id::new("raw_patch_editor_input"))
                                 .desired_rows(10)
                                 .desired_width(f32::INFINITY)
                                 .layouter(&mut layouter),
@@ -824,7 +838,10 @@ impl AiPatchApp {
                                     let input_w = (ui.available_width() - clear_reserve).max(120.0);
                                     let resp = ui.add(
                                         egui::TextEdit::singleline(&mut self.patch_filter)
-                                            .hint_text("Filter by file, NEW / EDIT / GET / RUN...")
+                                            .id(egui::Id::new("patch_search_input"))
+                                            .hint_text(
+                                                "Filter by file, NEW / EDIT / GET / RUN... (Ctrl+F)",
+                                            )
                                             .margin(Margin::symmetric(10, 6))
                                             .desired_width(input_w),
                                     );
@@ -853,7 +870,8 @@ impl AiPatchApp {
                         let input_w = (ui.available_width() - clear_reserve).max(120.0);
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.patch_filter)
-                                .hint_text("Filter by file, NEW / EDIT / GET / RUN...")
+                                .id(egui::Id::new("patch_search_input"))
+                                .hint_text("Filter by file, NEW / EDIT / GET / RUN... (Ctrl+F)")
                                 .margin(Margin::symmetric(10, 6))
                                 .desired_width(input_w),
                         );
@@ -1038,32 +1056,12 @@ impl AiPatchApp {
                                                 }
                                             } else {
                                                 ui.add_space(4.0);
-                                                let real_target = self
-                                                    .current_doc
-                                                    .as_ref()
-                                                    .and_then(|d| d.operations.get(idx))
-                                                    .map(|op| match op {
-                                                        crate::core::model::PatchOp::NewFile {
-                                                            path,
-                                                            ..
-                                                        }
-                                                        | crate::core::model::PatchOp::EditFile {
-                                                            path,
-                                                            ..
-                                                        }
-                                                        | crate::core::model::PatchOp::Delete {
-                                                            path,
-                                                        } => path.clone(),
-                                                        crate::core::model::PatchOp::PackRequest {
-                                                            items,
-                                                            ..
-                                                        } => items
-                                                            .first()
-                                                            .map(|i| i.path.clone())
-                                                            .unwrap_or_else(|| "@@PACK".into()),
-                                                        _ => item.title.clone(),
-                                                    })
-                                                    .unwrap_or_else(|| item.title.clone());
+                                                let real_target = Self::real_target_for_op(
+                                                    self.current_doc
+                                                        .as_ref()
+                                                        .and_then(|d| d.operations.get(idx)),
+                                                    &item.title,
+                                                );
                                                 if ui
                                                     .button("Copy File & Error for AI")
                                                     .on_hover_text(
@@ -1228,6 +1226,162 @@ impl AiPatchApp {
         }
     }
 
+    /// Centralized, collision-free keyboard shortcuts for Patch Applier.
+    fn handle_patch_shortcuts(
+        &mut self,
+        ctx: &egui::Context,
+        can_apply: bool,
+        has_shell: bool,
+        errored_ops: usize,
+        total_ops: usize,
+    ) {
+        let modal_open = self.show_clone_dialog
+            || self.show_recent_projects
+            || self.confirm_action.is_some()
+            || self.reapply_error_dialog.is_some()
+            || self.oversize_prompt.is_some()
+            || self.archive_password_prompt.is_some();
+        if modal_open || egui::Popup::is_any_open(ctx) {
+            return;
+        }
+
+        let raw_id = egui::Id::new("raw_patch_editor_input");
+        let search_id = egui::Id::new("patch_search_input");
+        let focused = ctx.memory(|m| m.focused());
+        let text_focused = focused == Some(raw_id) || focused == Some(search_id);
+        let any_focused = focused.is_some();
+        let cmd_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        let cmd_alt = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+
+        // Apply: Ctrl+Enter always works; plain Enter only applies safe non-@@RUN patches when nothing is focused.
+        if can_apply && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter))
+        {
+            self.execute_current_plan(ctx.clone(), false);
+            return;
+        }
+        if can_apply
+            && !has_shell
+            && !any_focused
+            && !ctx.input(|i| i.pointer.any_down())
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+        {
+            self.execute_current_plan(ctx.clone(), false);
+            return;
+        }
+
+        if errored_ops > 0 && ctx.input_mut(|i| i.consume_key(cmd_shift, egui::Key::E)) {
+            self.patch_errors_only = !self.patch_errors_only;
+            ctx.request_repaint();
+            return;
+        }
+
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E)) {
+            self.show_raw_editor = !self.show_raw_editor;
+            ctx.request_repaint();
+            return;
+        }
+
+        if ctx.input_mut(|i| i.consume_key(cmd_shift, egui::Key::C)) {
+            if self.parse_error.is_some() {
+                let report = self.parse_error_report.clone().unwrap_or_else(|| {
+                    format!(
+                        "Parse Error: {}",
+                        self.parse_error.clone().unwrap_or_default()
+                    )
+                });
+                let est_tok = report.len() / 4;
+                if self.set_clipboard_text(&report) {
+                    self.notify(
+                        format!("Copied compact parse error context (~{est_tok} tok) for AI!"),
+                        false,
+                    );
+                }
+            } else if errored_ops >= 2 {
+                self.copy_all_errors_for_ai();
+            } else if errored_ops == 1 {
+                let single = self.current_plan.as_ref().and_then(|pl| {
+                    pl.previews.iter().enumerate().find_map(|(idx, it)| {
+                        if let OpStatus::Error(err) = &it.status {
+                            Some((idx, it.title.clone(), err.clone()))
+                        } else {
+                            None
+                        }
+                    })
+                });
+                if let Some((idx, title, err)) = single {
+                    if applier::op_is_blocked_by_settings(&err) {
+                        self.notify(
+                            "This operation is blocked by Settings — enable it instead of sending to AI.",
+                            false,
+                        );
+                    } else {
+                        let target = Self::real_target_for_op(
+                            self.current_doc
+                                .as_ref()
+                                .and_then(|d| d.operations.get(idx)),
+                            &title,
+                        );
+                        self.copy_error_context_for_ai(idx, &target, &err);
+                    }
+                }
+            }
+            ctx.request_repaint();
+            return;
+        }
+
+        if total_ops > 0
+            && focused != Some(raw_id)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+        {
+            ctx.memory_mut(|m| m.request_focus(search_id));
+            return;
+        }
+
+        if !text_focused
+            && !self.applying_patch
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::V))
+        {
+            self.paste_patch_from_clipboard(ctx);
+            ctx.request_repaint();
+            return;
+        }
+
+        if !self.applying_patch
+            && !self.running_history_op
+            && self.last_backup.is_some()
+            && ctx.input_mut(|i| i.consume_key(cmd_alt, egui::Key::Z))
+        {
+            self.undo_last_backup_async(ctx.clone());
+            ctx.request_repaint();
+            return;
+        }
+
+        if !self.applying_patch
+            && !self.queued_patches.is_empty()
+            && ctx.input_mut(|i| i.consume_key(cmd_shift, egui::Key::Q))
+        {
+            self.restore_queued_patch(self.queued_patches.len() - 1);
+            ctx.request_repaint();
+            return;
+        }
+
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if focused == Some(search_id) || !self.patch_filter.is_empty() {
+                self.patch_filter.clear();
+                if focused == Some(search_id) {
+                    ctx.memory_mut(|m| m.surrender_focus(search_id));
+                }
+            } else if self.patch_errors_only {
+                self.patch_errors_only = false;
+            } else if !self.active_fix_targets.is_empty() {
+                self.active_fix_targets.clear();
+            } else if self.show_raw_editor {
+                self.show_raw_editor = false;
+            }
+            ctx.request_repaint();
+        }
+    }
+
     fn clear_patch_state(&mut self) {
         self.raw_input.clear();
         self.excluded_patch_indices.clear();
@@ -1239,6 +1393,22 @@ impl AiPatchApp {
         self.parse_error = None;
         self.parse_error_line = None;
         self.parse_error_report = None;
+    }
+
+    fn real_target_for_op(op: Option<&crate::core::model::PatchOp>, fallback: &str) -> String {
+        use crate::core::model::PatchOp;
+        match op {
+            Some(
+                PatchOp::NewFile { path, .. }
+                | PatchOp::EditFile { path, .. }
+                | PatchOp::Delete { path },
+            ) => path.clone(),
+            Some(PatchOp::PackRequest { items, .. }) => items
+                .first()
+                .map(|i| i.path.clone())
+                .unwrap_or_else(|| "@@PACK".into()),
+            _ => fallback.to_string(),
+        }
     }
 
     fn render_empty_patch_state(

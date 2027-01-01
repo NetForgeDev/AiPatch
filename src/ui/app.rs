@@ -239,6 +239,8 @@ pub(super) struct TimeoutWarningState {
     pub(super) elapsed_secs: u64,
 }
 
+pub(super) const MAX_TERMINAL_LINES: usize = 4_000;
+
 pub struct AiPatchApp {
     pub(super) config: AppConfig,
     pub(super) project_root: PathBuf,
@@ -282,6 +284,7 @@ pub struct AiPatchApp {
     pub(super) terminal_rev: u64,
     pub(super) cached_terminal_text: String,
     cached_terminal_rev: u64,
+    pub(super) terminal_lines_trimmed: bool,
     pub(super) terminal_input: String,
     pub(super) terminal_shell: ShellKind,
     pub(super) terminal_running: bool,
@@ -504,6 +507,7 @@ impl AiPatchApp {
             terminal_rev: 0,
             cached_terminal_text: String::new(),
             cached_terminal_rev: 0,
+            terminal_lines_trimmed: false,
             terminal_input: String::new(),
             terminal_shell: initial_terminal_shell,
             terminal_running: false,
@@ -1722,18 +1726,21 @@ impl AiPatchApp {
         kind: TerminalLineKind,
         spans: Vec<TerminalSpan>,
     ) {
-        const MAX_TERMINAL_LINES: usize = 4_000;
+        const TRIM_BATCH: usize = 250;
         self.terminal_lines
             .push(TerminalLogLine { text, kind, spans });
-        if self.terminal_lines.len() > MAX_TERMINAL_LINES {
+        // Trim in batches so heavy build logs avoid shifting 4,000 items on every single line.
+        if self.terminal_lines.len() > MAX_TERMINAL_LINES + TRIM_BATCH {
             let drop_n = self.terminal_lines.len() - MAX_TERMINAL_LINES;
             self.terminal_lines.drain(0..drop_n);
+            self.terminal_lines_trimmed = true;
         }
         self.terminal_rev = self.terminal_rev.wrapping_add(1);
     }
 
     pub(super) fn clear_terminal_lines(&mut self) {
         self.terminal_lines.clear();
+        self.terminal_lines_trimmed = false;
         self.terminal_rev = self.terminal_rev.wrapping_add(1);
         self.cached_terminal_text.clear();
         self.cached_terminal_rev = self.terminal_rev;
@@ -2956,28 +2963,6 @@ impl eframe::App for AiPatchApp {
             });
             if let Some(tab) = nav_shortcut {
                 self.switch_tab(tab, ctx);
-            }
-            if self.active_tab == ActiveTab::Patch
-                && !self.applying_patch
-                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter))
-            {
-                let ready = self.current_plan.as_ref().is_some_and(|pl| {
-                    let has_shell = applier::plan_has_shell_commands(pl);
-                    let selected: Vec<_> = pl
-                        .previews
-                        .iter()
-                        .enumerate()
-                        .filter(|(idx, _)| !self.excluded_patch_indices.contains(idx))
-                        .collect();
-                    !selected.is_empty()
-                        && selected
-                            .iter()
-                            .all(|(_, it)| !matches!(it.status, OpStatus::Error(_)))
-                        && !(has_shell && self.terminal_running)
-                });
-                if ready {
-                    self.execute_current_plan(ctx.clone(), false);
-                }
             }
         }
 

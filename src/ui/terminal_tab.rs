@@ -248,11 +248,26 @@ impl AiPatchApp {
                                     .color(p.text_secondary),
                             );
                             if has_logs {
-                                ui.label(
-                                    RichText::new(format!("{} lines", self.terminal_lines.len()))
+                                let lines_lbl = if self.terminal_lines_trimmed {
+                                    format!("{} lines (capped)", self.terminal_lines.len())
+                                } else {
+                                    format!("{} lines", self.terminal_lines.len())
+                                };
+                                let lines_resp = ui.label(
+                                    RichText::new(lines_lbl)
                                         .size(11.0)
-                                        .color(p.text_secondary),
+                                        .color(if self.terminal_lines_trimmed {
+                                            p.warning
+                                        } else {
+                                            p.text_secondary
+                                        }),
                                 );
+                                if self.terminal_lines_trimmed {
+                                    lines_resp.on_hover_text(format!(
+                                        "Older lines were trimmed automatically past {} lines to keep rendering fast and memory bounded.",
+                                        crate::ui::app::MAX_TERMINAL_LINES
+                                    ));
+                                }
                                 if !self.terminal_auto_scroll {
                                     theme::badge(ui, "PAUSED", p.warning, p.warning_bg);
                                 }
