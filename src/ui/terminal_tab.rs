@@ -39,36 +39,6 @@ impl AiPatchApp {
                     self.cancel_active_execution();
                 }
 
-                let expand_lbl = if self.terminal_expanded {
-                    "Restore"
-                } else {
-                    "Expand"
-                };
-                if ui
-                    .button(expand_lbl)
-                    .on_hover_text("Expand or restore the Terminal log area (Esc to restore)")
-                    .clicked()
-                {
-                    self.terminal_expanded = !self.terminal_expanded;
-                }
-
-                if ui
-                    .add_enabled(has_logs, egui::Button::new("Clear"))
-                    .on_hover_text("Clear terminal log")
-                    .clicked()
-                {
-                    clear_req = true;
-                }
-
-                if ui
-                    .add_enabled(has_logs, egui::Button::new("Copy All"))
-                    .on_hover_text("Copy the entire Terminal history")
-                    .clicked()
-                {
-                    let combined = self.collect_terminal_text();
-                    self.copy_with_feedback(&combined, "Full terminal log copied!");
-                }
-
                 let (copy_lbl, copy_tip) = if has_err {
                     (
                         "Copy Last Error",
@@ -221,51 +191,25 @@ impl AiPatchApp {
                 ui.set_min_width(ui.available_width());
                 ui.set_min_height((log_avail_h - 14.0).max(146.0));
 
-                // Fixed-height toolbar so showing/hiding PAUSED and Jump ↓ never shifts the separator or log text.
+                // Draw right-side controls first so left status/command truncates to the exact remaining width with zero overlap.
+                let mut copy_all_req = false;
+                let expand_lbl = if self.terminal_expanded {
+                    "Restore"
+                } else {
+                    "Expand"
+                };
                 ui.allocate_ui_with_layout(
                     egui::Vec2::new(ui.available_width(), 24.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
+                    egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
-                    ui.label(
-                        RichText::new("Output")
-                            .strong()
-                            .size(12.0)
-                            .color(p.text_secondary),
-                    );
-                    if has_logs {
-                        ui.label(
-                            RichText::new(format!("{} lines", self.terminal_lines.len()))
-                                .size(11.0)
-                                .color(p.text_secondary),
-                        );
-                        if !self.terminal_auto_scroll {
-                            theme::badge(ui, "PAUSED", p.warning, p.warning_bg);
-                        }
-                    }
-                    if let Some(active) = &active_cmd_opt {
-                        ui.label(RichText::new("•").color(p.card_border));
-                        let short: String = if active.chars().count() > 48 {
-                            format!("{}…", active.chars().take(47).collect::<String>())
-                        } else {
-                            active.clone()
-                        };
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(short)
-                                    .monospace()
-                                    .size(11.5)
-                                    .color(p.accent),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(active);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if theme::fluent_checkbox(
                             ui,
                             &mut self.terminal_auto_scroll,
                             "Auto-scroll",
                             p,
+                        )
+                        .on_hover_text(
+                            "Keep scrolled to latest output (enabling jumps to bottom)",
                         )
                         .changed()
                             && self.terminal_auto_scroll
@@ -273,19 +217,68 @@ impl AiPatchApp {
                             jump_to_bottom_req = true;
                             ctx.request_repaint();
                         }
-                        if has_logs
-                            && !self.terminal_auto_scroll
-                            && theme::compact_button(ui, "Jump ↓", true)
-                                .on_hover_text("Scroll to latest output and resume Auto-scroll")
-                                .clicked()
+                        ui.label(RichText::new("|").color(p.card_border));
+                        if theme::compact_button(ui, expand_lbl, true)
+                            .on_hover_text(
+                                "Expand or restore the Terminal log area (Esc to restore)",
+                            )
+                            .clicked()
                         {
-                            self.terminal_auto_scroll = true;
-                            jump_to_bottom_req = true;
-                            ctx.request_repaint();
+                            self.terminal_expanded = !self.terminal_expanded;
                         }
-                    });
+                        if theme::compact_button(ui, "Clear", has_logs)
+                            .on_hover_text("Clear terminal log")
+                            .clicked()
+                        {
+                            clear_req = true;
+                        }
+                        if theme::compact_button(ui, "Copy All", has_logs)
+                            .on_hover_text("Copy the entire Terminal history")
+                            .clicked()
+                        {
+                            copy_all_req = true;
+                        }
+
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                            ui.label(
+                                RichText::new("Output")
+                                    .strong()
+                                    .size(12.0)
+                                    .color(p.text_secondary),
+                            );
+                            if has_logs {
+                                ui.label(
+                                    RichText::new(format!("{} lines", self.terminal_lines.len()))
+                                        .size(11.0)
+                                        .color(p.text_secondary),
+                                );
+                                if !self.terminal_auto_scroll {
+                                    theme::badge(ui, "PAUSED", p.warning, p.warning_bg);
+                                }
+                            }
+                            if let Some(active) = &active_cmd_opt {
+                                if ui.available_width() > 36.0 {
+                                    ui.label(RichText::new("•").color(p.card_border));
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(active)
+                                                .monospace()
+                                                .size(11.5)
+                                                .color(p.accent),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(active);
+                                }
+                            }
+                        });
                     },
                 );
+                if copy_all_req {
+                    let combined = self.collect_terminal_text();
+                    self.copy_with_feedback(&combined, "Full terminal log copied!");
+                }
 
                 ui.add_space(4.0);
                 ui.separator();

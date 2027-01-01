@@ -33,6 +33,9 @@ impl AiPatchApp {
                     theme::badge(ui, "AI", p.accent_text, p.accent);
                     ui.label(RichText::new("AiPatch").size(22.0).strong());
                     theme::badge(ui, &format!("v{APP_VERSION}"), p.accent, p.accent_soft);
+                    if updater::is_prerelease_version(APP_VERSION) {
+                        theme::badge(ui, "PRE-RELEASE", p.warning, p.warning_bg);
+                    }
                     let mode_lbl = if AppConfig::is_installed_mode() {
                         "INSTALLED"
                     } else {
@@ -150,18 +153,52 @@ impl AiPatchApp {
                     });
                 });
 
+                ui.add_space(8.0);
+                let mut pre_changed = theme::fluent_checkbox(
+                    ui,
+                    &mut self.config.include_prereleases,
+                    "Include Pre-releases (Beta / RC)",
+                    p,
+                )
+                .on_hover_text(
+                    "Opt into early preview builds (e.g. v2.7.0-beta.1). Already-installed pre-release builds automatically check the preview channel until upgraded to stable.",
+                )
+                .changed();
+                if pre_changed {
+                    self.save_config();
+                    pre_changed = !self.checking_app_update && !self.installing_app_update;
+                    if pre_changed {
+                        self.spawn_check_app_update(true, ctx.clone());
+                    }
+                }
+
                 if let Some(rel) = self.available_release.clone() {
                     ui.add_space(10.0);
                     ui.separator();
                     ui.add_space(8.0);
 
                     ui.horizontal(|ui| {
-                        theme::badge(ui, "NEW RELEASE", p.success, p.success_bg);
-                        ui.label(
-                            RichText::new(format!("Version {} is ready to install", rel.version))
+                        if rel.prerelease {
+                            theme::badge(ui, "PRE-RELEASE", p.warning, p.warning_bg);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Preview {} is ready to test",
+                                    rel.version
+                                ))
                                 .strong()
                                 .size(14.0),
-                        );
+                            );
+                        } else {
+                            theme::badge(ui, "NEW RELEASE", p.success, p.success_bg);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Version {} is ready to install",
+                                    rel.version
+                                ))
+                                .strong()
+                                .size(14.0),
+                            );
+                        }
                     });
 
                     ui.add_space(6.0);
@@ -227,6 +264,8 @@ impl AiPatchApp {
                         if has_update_asset {
                             let label = if self.installing_app_update {
                                 "Downloading & Updating..."
+                            } else if rel.prerelease {
+                                "Download & Install Pre-release (Restart)"
                             } else {
                                 "Download & Install Update (Restart)"
                             };

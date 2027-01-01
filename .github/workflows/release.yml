@@ -167,6 +167,7 @@ jobs:
           merge-multiple: true
 
       - name: Generate SHA256SUMS.txt & Release Notes
+        id: meta
         shell: pwsh
         run: |
           $files = Get-ChildItem -Path "release" -File | Sort-Object Name
@@ -180,6 +181,11 @@ jobs:
 
           $tag = $env:GITHUB_REF_NAME
           if (-not $tag) { $tag = "dev" }
+          $isPrerelease = ($tag -match '^v?\d+\.\d+\.\d+-')
+          if ($env:GITHUB_OUTPUT) {
+            "is_prerelease=$($isPrerelease.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding ascii
+          }
+          Write-Host "Release tag: $tag (prerelease=$isPrerelease)"
           $prevTag = $null
           if ($tag -ne "dev") {
             $prevTag = git describe --tags --abbrev=0 "$tag^" 2>$null
@@ -214,6 +220,9 @@ jobs:
           $shaBlock = (Get-Content "release\SHA256SUMS.txt" -Raw).Trim()
           $sections = @()
           $sections += "## What's Changed in $tag"
+          if ($isPrerelease) {
+            $sections += "> **Pre-Release Build:** This is a preview release intended for early testing. Stable users remain on the latest non-prerelease version unless **Include Pre-releases** is enabled in AiPatch."
+          }
           if ($highlights) { $sections += $highlights }
           if ($features) { $sections += "### New Features`n$features" }
           if ($fixes)    { $sections += "### Bug Fixes`n$fixes" }
@@ -246,6 +255,8 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           body_path: release/NOTES.md
+          prerelease: ${{ steps.meta.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ steps.meta.outputs.is_prerelease == 'true' && 'false' || 'true' }}
           files: |
             release/AiPatch-Windows-x64-Portable.exe
             release/AiPatch-Windows-x64-Setup.exe

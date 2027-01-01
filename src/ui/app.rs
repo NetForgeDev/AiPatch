@@ -603,8 +603,9 @@ impl AiPatchApp {
         }
         let tx = self.bg_tx.clone();
         let proxy = self.config.proxy.clone();
+        let include_pre = self.config.include_prereleases;
         std::thread::spawn(move || {
-            let result = updater::check_app_update(&proxy);
+            let result = updater::check_app_update(&proxy, include_pre);
             let _ = tx.send(BgEvent::AppUpdateChecked { silent, result });
             ctx.request_repaint();
         });
@@ -717,8 +718,11 @@ impl AiPatchApp {
                     self.checking_app_update = false;
                     match result {
                         Ok(Some(rel)) => {
-                            self.last_update_status =
-                                format!("New version {} is available!", rel.version);
+                            self.last_update_status = if rel.prerelease {
+                                format!("New pre-release {} is available!", rel.version)
+                            } else {
+                                format!("New version {} is available!", rel.version)
+                            };
                             self.available_release = Some(rel);
                         }
                         Ok(None) => {
@@ -2769,16 +2773,25 @@ impl AiPatchApp {
                     // Subtle update badge shown only when a newer GitHub release is detected
                     if let Some(rel) = self.available_release.clone() {
                         ui.add_space(8.0);
-                        let upd_btn = egui::Button::new(
-                            RichText::new(format!("Update {} Available", rel.version))
-                                .color(p.accent)
-                                .strong()
-                                .size(12.0),
-                        )
-                        .min_size(Vec2::new(180.0, 32.0))
-                        .fill(p.accent_soft)
-                        .stroke(Stroke::new(1.0_f32, p.accent))
-                        .corner_radius(CornerRadius::same(6));
+                        let (lbl, fg, bg) = if rel.prerelease {
+                            (
+                                format!("Pre-release {}", rel.version),
+                                p.warning,
+                                p.warning_bg,
+                            )
+                        } else {
+                            (
+                                format!("Update {} Available", rel.version),
+                                p.accent,
+                                p.accent_soft,
+                            )
+                        };
+                        let upd_btn =
+                            egui::Button::new(RichText::new(lbl).color(fg).strong().size(12.0))
+                                .min_size(Vec2::new(180.0, 32.0))
+                                .fill(bg)
+                                .stroke(Stroke::new(1.0_f32, fg))
+                                .corner_radius(CornerRadius::same(6));
 
                         if ui.add(upd_btn).clicked() {
                             self.active_tab = ActiveTab::About;

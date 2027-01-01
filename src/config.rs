@@ -251,6 +251,7 @@ pub struct AppConfig {
     pub recent_projects: Vec<String>,
     pub storage_location: StorageLocation,
     pub check_updates_on_startup: bool,
+    pub include_prereleases: bool,
     pub per_project_settings: bool,
     pub history_current_project_only: bool,
 
@@ -468,6 +469,7 @@ impl Default for AppConfig {
             recent_projects: Vec::new(),
             storage_location: StorageLocation::PortableNextToExe,
             check_updates_on_startup: true,
+            include_prereleases: false,
             per_project_settings: true,
             history_current_project_only: true,
 

@@ -26,6 +26,10 @@ fn github_latest_release_api() -> String {
     format!("https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest")
 }
 
+fn github_releases_list_api() -> String {
+    format!("https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases?per_page=20")
+}
+
 fn github_prompt_raw_url() -> String {
     format!("https://raw.githubusercontent.com/{GITHUB_OWNER}/{GITHUB_REPO}/main/PROMPT.md")
 }
@@ -35,6 +39,7 @@ pub struct ReleaseInfo {
     pub version: String,
     pub notes: String,
     pub html_url: String,
+    pub prerelease: bool,
     pub exe_download_url: Option<String>,
     pub exe_asset_name: Option<String>,
     pub installer_download_url: Option<String>,
@@ -62,6 +67,10 @@ struct GhRelease {
     tag_name: String,
     html_url: String,
     body: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     assets: Vec<GhAsset>,
 }
 
@@ -97,40 +106,91 @@ fn with_appended_ext(path: &std::path::Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// Standard SemVer comparison (e.g. v1.0.1 > 1.0.0)
-pub fn is_newer_version(latest: &str, current: &str) -> bool {
-    let parse = |s: &str| -> (u64, u64, u64) {
-        let clean = s.trim().trim_start_matches('v').trim_start_matches('V');
-        let clean = clean.split('-').next().unwrap_or(clean);
-        let mut parts = clean.split('.');
-        let major = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-        let minor = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-        let patch = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-        (major, minor, patch)
-    };
-    parse(latest) > parse(current)
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PreId {
+    Numeric(u64),
+    AlphaNum(String),
 }
 
-/// Checks GitHub Releases for a newer version of AiPatch
-pub fn check_app_update(proxy: &ProxyConfig) -> Result<Option<ReleaseInfo>, String> {
-    let agent = net::build_http_agent(proxy, 12)?;
-    let body = agent
-        .get(&github_latest_release_api())
-        .header("User-Agent", &format!("AiPatch/{APP_VERSION}"))
-        .header("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| net::sanitize_error_text(&format!("GitHub check failed: {e}"), proxy))?
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| format!("Failed reading GitHub response: {e}"))?;
-
-    let rel: GhRelease =
-        serde_json::from_str(&body).map_err(|e| format!("Invalid GitHub JSON: {e}"))?;
-
-    if !is_newer_version(&rel.tag_name, APP_VERSION) {
-        return Ok(None);
+impl Ord for PreId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        match (self, other) {
+            (PreId::Numeric(a), PreId::Numeric(b)) => a.cmp(b),
+            (PreId::Numeric(_), PreId::AlphaNum(_)) => Ordering::Less,
+            (PreId::AlphaNum(_), PreId::Numeric(_)) => Ordering::Greater,
+            (PreId::AlphaNum(a), PreId::AlphaNum(b)) => a.cmp(b),
+        }
     }
+}
 
+impl PartialOrd for PreId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_semver(s: &str) -> (u64, u64, u64, Option<Vec<PreId>>) {
+    let clean = s.trim().trim_start_matches('v').trim_start_matches('V');
+    let without_build = clean.split('+').next().unwrap_or(clean);
+    let (core, pre_raw) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (without_build, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+
+    let pre = pre_raw.filter(|p| !p.trim().is_empty()).map(|p| {
+        p.split('.')
+            .map(|tok| {
+                let t = tok.trim();
+                if let Ok(n) = t.parse::<u64>() {
+                    PreId::Numeric(n)
+                } else {
+                    PreId::AlphaNum(t.to_ascii_lowercase())
+                }
+            })
+            .collect()
+    });
+    (major, minor, patch, pre)
+}
+
+fn cmp_semver(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (ma1, mi1, p1, pre1) = parse_semver(a);
+    let (ma2, mi2, p2, pre2) = parse_semver(b);
+    match (ma1, mi1, p1).cmp(&(ma2, mi2, p2)) {
+        Ordering::Equal => match (&pre1, &pre2) {
+            (None, None) => Ordering::Equal,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(_), None) => Ordering::Less,
+            (Some(x), Some(y)) => {
+                for (ix, iy) in x.iter().zip(y.iter()) {
+                    match ix.cmp(iy) {
+                        Ordering::Equal => continue,
+                        ord => return ord,
+                    }
+                }
+                x.len().cmp(&y.len())
+            }
+        },
+        ord => ord,
+    }
+}
+
+/// Returns true if a version string contains a SemVer pre-release tag (e.g. `2.7.0-beta.1`).
+pub fn is_prerelease_version(version: &str) -> bool {
+    parse_semver(version).3.is_some()
+}
+
+/// Full SemVer 2.0 comparison supporting pre-releases (`2.7.0 > 2.7.0-rc.1 > 2.7.0-beta.2 > 2.7.0-beta.1`).
+pub fn is_newer_version(latest: &str, current: &str) -> bool {
+    cmp_semver(latest, current) == std::cmp::Ordering::Greater
+}
+
+fn release_to_info(rel: GhRelease) -> ReleaseInfo {
     let (exe_pair, installer_pair) = select_platform_assets(&rel.assets);
     let sha256sums_url = rel
         .assets
@@ -138,7 +198,8 @@ pub fn check_app_update(proxy: &ProxyConfig) -> Result<Option<ReleaseInfo>, Stri
         .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
         .map(|a| a.browser_download_url.clone());
 
-    Ok(Some(ReleaseInfo {
+    ReleaseInfo {
+        prerelease: rel.prerelease || is_prerelease_version(&rel.tag_name),
         version: rel.tag_name,
         notes: rel
             .body
@@ -149,7 +210,54 @@ pub fn check_app_update(proxy: &ProxyConfig) -> Result<Option<ReleaseInfo>, Stri
         installer_download_url: installer_pair.as_ref().map(|(u, _)| u.clone()),
         installer_asset_name: installer_pair.map(|(_, n)| n),
         sha256sums_url,
-    }))
+    }
+}
+
+/// Checks GitHub Releases for a newer version of AiPatch.
+/// Pre-releases are included when opted in OR when already running a pre-release build
+/// so testers smoothly progress from beta/rc to the final stable release.
+pub fn check_app_update(
+    proxy: &ProxyConfig,
+    include_prereleases: bool,
+) -> Result<Option<ReleaseInfo>, String> {
+    let agent = net::build_http_agent(proxy, 12)?;
+    let use_prereleases = include_prereleases || is_prerelease_version(APP_VERSION);
+    let url = if use_prereleases {
+        github_releases_list_api()
+    } else {
+        github_latest_release_api()
+    };
+
+    let body = agent
+        .get(&url)
+        .header("User-Agent", &format!("AiPatch/{APP_VERSION}"))
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| net::sanitize_error_text(&format!("GitHub check failed: {e}"), proxy))?
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("Failed reading GitHub response: {e}"))?;
+
+    if !use_prereleases {
+        let rel: GhRelease =
+            serde_json::from_str(&body).map_err(|e| format!("Invalid GitHub JSON: {e}"))?;
+        if rel.draft || rel.prerelease || !is_newer_version(&rel.tag_name, APP_VERSION) {
+            return Ok(None);
+        }
+        return Ok(Some(release_to_info(rel)));
+    }
+
+    let releases: Vec<GhRelease> =
+        serde_json::from_str(&body).map_err(|e| format!("Invalid GitHub JSON: {e}"))?;
+    let best = releases
+        .into_iter()
+        .filter(|r| !r.draft)
+        .max_by(|a, b| cmp_semver(&a.tag_name, &b.tag_name));
+
+    match best {
+        Some(rel) if is_newer_version(&rel.tag_name, APP_VERSION) => Ok(Some(release_to_info(rel))),
+        _ => Ok(None),
+    }
 }
 
 type AssetRef = Option<(String, String)>;
@@ -614,5 +722,19 @@ mod tests {
         assert!(is_newer_version("2.0.0", "1.9.9"));
         assert!(!is_newer_version("v1.0.0", "1.0.0"));
         assert!(!is_newer_version("v0.9.9", "1.0.0"));
+    }
+
+    #[test]
+    fn semver_prerelease_ordering_works() {
+        assert!(is_prerelease_version("2.7.0-beta.1"));
+        assert!(!is_prerelease_version("2.7.0"));
+        assert!(is_newer_version("v2.7.0-beta.1", "2.6.9"));
+        assert!(is_newer_version("v2.7.0-beta.2", "2.7.0-beta.1"));
+        assert!(is_newer_version("v2.7.0-beta.10", "2.7.0-beta.2"));
+        assert!(is_newer_version("v2.7.0-rc.1", "2.7.0-beta.10"));
+        assert!(is_newer_version("v2.7.0", "2.7.0-rc.1"));
+        assert!(!is_newer_version("v2.7.0-beta.1", "2.7.0"));
+        assert!(!is_newer_version("v2.6.9", "2.7.0-beta.1"));
+        assert!(!is_newer_version("v2.7.0-beta.1", "2.7.0-beta.1"));
     }
 }

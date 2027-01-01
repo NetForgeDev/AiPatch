@@ -723,6 +723,14 @@ impl AiPatchApp {
                         ui.separator();
                         changed |= theme::setting_toggle_row(
                             ui,
+                            "Include Pre-releases (Beta / RC)",
+                            "Opt into preview builds when checking for updates (pre-release installs always track preview -> stable automatically).",
+                            &mut self.config.include_prereleases,
+                            p,
+                        );
+                        ui.separator();
+                        changed |= theme::setting_toggle_row(
+                            ui,
                             "Start in Executable Directory",
                             "Automatically target the folder where AiPatch.exe is located.",
                             &mut self.config.default_to_exe_dir,
